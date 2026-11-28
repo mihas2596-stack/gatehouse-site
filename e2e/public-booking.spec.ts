@@ -67,9 +67,13 @@ test("mobile quote is submitted once, survives reload and follows setup to verif
   await page.getByLabel(/I agree to photos/).check();
   await page.getByRole("button", { name: "Review my request" }).click();
   await page.getByLabel(/I agree to the Terms/).check();
-  await page.getByRole("button", { name: /Continue to Stripe/ }).click();
-  await expect(page.getByRole("heading", { name: /One last step/ })).toBeVisible();
-  await page.getByRole("button", { name: /Continue to Stripe/ }).click();
+  const submitRequest = page.getByRole("button", { name: "Submit my request", exact: true });
+  await expect(submitRequest).toHaveAccessibleDescription("After you submit, you’ll save your card with Stripe.");
+  await submitRequest.click();
+  await expect(page.getByRole("heading", { name: "Request received", exact: true })).toBeVisible();
+  expect(submitted).toBe(1);
+  expect(checkout).toBe(0);
+  await page.getByRole("button", { name: "Save my card with Stripe", exact: true }).click();
   await expect(page.getByText("Card saved. $0 charged today.")).toBeVisible();
   await expect(page.getByRole("link", { name: "View my visit" })).toHaveAttribute("href", /visit\?bt=fixture-visit/);
   expect(submitted).toBe(1);

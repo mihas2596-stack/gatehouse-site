@@ -58,7 +58,7 @@ describe("MA-06 quote draft restore", () => {
     // Not the review step: the visitor must re-give consent on step 2.
     expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Your request" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Continue to Stripe — $0 today" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Submit my request" })).not.toBeInTheDocument();
     // The rest of the form is still restored.
     expect(screen.getByLabelText("Your name *")).toHaveValue("Test Person");
     expect(screen.getByLabelText("Email *")).toHaveValue("test@example.com");
@@ -98,7 +98,7 @@ describe("MA-06 quote draft restore", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
     expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/I agree to the/));
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Stripe — $0 today" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit my request" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const firstCall = fetchMock.mock.calls[0] as unknown as [string, { body: string }] | undefined;
     expect(firstCall).toBeDefined();
@@ -117,7 +117,7 @@ describe("MA-06 quote draft restore", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
     expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
     // Terms is the only consent on step 3 and it is unchecked.
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Stripe — $0 today" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit my request" }));
     expect(screen.getByText("Please agree to the Terms of Service and Privacy Policy.")).toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
   });

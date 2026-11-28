@@ -95,7 +95,7 @@ describe("half bathrooms", () => {
     // Step 3 names the half baths in the home summary.
     expect(screen.getByText(/2 half bathrooms/)).toBeInTheDocument();
     fireEvent.click(document.getElementById("b-terms")!);
-    fireEvent.click(screen.getByRole("button", { name: "Continue to Stripe — $0 today" }));
+    fireEvent.click(screen.getByRole("button", { name: "Submit my request" }));
     await waitFor(() => {
       expect(calls.some((c) => c.url === "/api/send-contact-email")).toBe(true);
     });

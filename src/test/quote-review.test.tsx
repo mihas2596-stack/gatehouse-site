@@ -96,16 +96,16 @@ describe("booking price confirmation", () => {
     fireEvent.click(document.getElementById("b-photo")!);
     fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
     fireEvent.click(document.getElementById("b-terms")!);
-    expect(screen.getByRole("button", { name: "Continue to Stripe — $0 today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
     // Editing the price leaves step 3: the save button is gone until the
     // request is reviewed again, with answers preserved.
     fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
     fireEvent.click(screen.getByRole("button", { name: "Back to price" }));
-    expect(screen.queryByRole("button", { name: "Continue to Stripe — $0 today" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Submit my request" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "4" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     expect(screen.getByLabelText("Your name *")).toHaveValue("Test Person");
     fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByRole("button", { name: "Continue to Stripe — $0 today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
   });
 });

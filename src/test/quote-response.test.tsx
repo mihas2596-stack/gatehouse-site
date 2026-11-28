@@ -29,7 +29,7 @@ function request(beds: number, response: object, ok = true) {
   fireEvent.click(screen.getByLabelText(/I agree to photos/));
   fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
   fireEvent.click(screen.getByLabelText(/I agree to the Terms/));
-  fireEvent.click(screen.getByRole("button", { name: beds > 5 ? "Request my custom quote" : "Continue to Stripe — $0 today" }));
+  fireEvent.click(screen.getByRole("button", { name: beds > 5 ? "Request my custom quote" : "Submit my request" }));
   return fetchMock;
 }
 

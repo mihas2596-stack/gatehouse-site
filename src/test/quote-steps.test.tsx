@@ -70,7 +70,7 @@ describe("quote steps", () => {
     expect(screen.queryByText(/does not change if we resend a message, publish a new report version, or change the date or cleaner/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Entry instructions/)).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/Gate code, where the key is/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue to Stripe — $0 today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
   });
 
   it("add extras are grouped, priced, and none are pre-selected", () => {
@@ -227,7 +227,7 @@ describe("quote steps", () => {
     expect(screen.getByRole("button", { name: "Edit details" })).toBeInTheDocument();
     fireEvent.click(screen.getByText("View all details"));
     expect(screen.getByText(/I’ll be home/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Continue to Stripe — $0 today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
   });
 
   it("city is required on step 2", () => {
@@ -310,7 +310,7 @@ describe("quote steps", () => {
     expect(screen.getByText("next scheduled billing time")).toBeInTheDocument();
     expect(screen.queryByText("$0 charged today.")).not.toBeInTheDocument();
     expect(screen.queryByText(/We.ll send a private photo report after your cleaning\. You can approve it to pay\. If you haven.t approved or reported an issue, we.ll charge your card automatically 24 hours after we send the report\./)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue to Stripe — $0 today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
 

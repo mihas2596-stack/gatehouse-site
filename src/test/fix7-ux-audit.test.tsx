@@ -104,7 +104,7 @@ describe("fix7 — UX audit fixes", () => {
     fireEvent.click(consent);
     expect(consent).toBeChecked();
     expect(screen.getByText("Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Continue to Stripe — $0 today" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Continue to save card/ })).not.toBeInTheDocument();
   });
 
