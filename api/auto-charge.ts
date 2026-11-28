@@ -130,6 +130,21 @@ async function reminderBouncedAfter(bookingId: string, afterIso: string, bounceE
     return false;
   }
 }
+
+async function checkReminderVisit(bookingId?: string): Promise<{ blocked: boolean; visitId: string | null }> {
+  if (!bookingId || !dbConfigured()) return { blocked: false, visitId: null };
+  // A verified reply can record an issue on the visit before Stripe reflects it.
+  const result = await dbSelectStrict<Pick<BookingRow, "id" | "issue_open" | "issue_ever">>(
+    "gh_visits",
+    `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1&select=id,issue_open,issue_ever`,
+  );
+  const visit = result.rows[0];
+  return {
+    blocked: !result.ok || visit?.issue_open === true || visit?.issue_ever === true,
+    visitId: visit?.id ?? null,
+  };
+}
+
 const evStr = (ev: BookingEvent | null, key: string): string =>
   ev && typeof ev.detail?.[key] === "string" ? (ev.detail[key] as string) : "";
 async function findCustomerByEmail(
@@ -625,6 +640,8 @@ export default async function handler(req: Req, res: Res) {
         if (sentMs + 20 * 3600 * 1000 <= now) continue;
         if (!c.email) continue;
         try {
+          const visit = await checkReminderVisit(m["gh_booking_id"]);
+          if (visit.blocked) continue;
           // The report link needs a fresh booking token.
           const key = createHash("sha256")
             .update(`gatehouse-booking-link:${process.env["BOOKING_LINK_SECRET"] || STRIPE_SECRET_KEY}`)
@@ -672,11 +689,7 @@ export default async function handler(req: Req, res: Res) {
               ...(m["gh_booking_id"] ? { "metadata[gh_early_reminder_for]": m["gh_booking_id"] } : {}),
             });
             if (m["gh_booking_id"]) {
-              const vrows = await dbSelect<{ id: string }>(
-                "gh_visits",
-                `booking_id=eq.${encodeURIComponent(m["gh_booking_id"])}&order=visit_no.desc&limit=1`,
-              );
-              await logEvent(vrows[0]?.id ?? null, m["gh_booking_id"], "system", "early_reminder_sent", sentEmailId ? { email_id: sentEmailId } : {});
+              await logEvent(visit.visitId, m["gh_booking_id"], "system", "early_reminder_sent", sentEmailId ? { email_id: sentEmailId } : {});
             }
             earlyReminded++;
           }
@@ -717,6 +730,8 @@ export default async function handler(req: Req, res: Res) {
         if (sentMs + 20 * 3600 * 1000 > now) continue;
         if (!c.email) continue;
         try {
+          const visit = await checkReminderVisit(m["gh_booking_id"]);
+          if (visit.blocked) continue;
           // The report link needs a fresh booking token.
           const key = createHash("sha256")
             .update(`gatehouse-booking-link:${process.env["BOOKING_LINK_SECRET"] || STRIPE_SECRET_KEY}`)
@@ -767,11 +782,7 @@ export default async function handler(req: Req, res: Res) {
               ...(m["gh_booking_id"] ? { "metadata[gh_reminder_for]": m["gh_booking_id"] } : {}),
             });
             if (m["gh_booking_id"]) {
-              const vrows = await dbSelect<{ id: string }>(
-                "gh_visits",
-                `booking_id=eq.${encodeURIComponent(m["gh_booking_id"])}&order=visit_no.desc&limit=1`,
-              );
-              await logEvent(vrows[0]?.id ?? null, m["gh_booking_id"], "system", "reminder_sent", sentEmailId ? { email_id: sentEmailId } : {});
+              await logEvent(visit.visitId, m["gh_booking_id"], "system", "reminder_sent", sentEmailId ? { email_id: sentEmailId } : {});
               remindedThisRun.add(m["gh_booking_id"]);
             }
             reminded++;

@@ -172,6 +172,53 @@ describe("early reminder (4h after report)", () => {
     expect(resendCalls).toHaveLength(0);
   });
 
+  it.each([
+    { hours: 5, issueOpen: true },
+    { hours: 21, issueOpen: true },
+    { hours: 5, issueOpen: false },
+    { hours: 21, issueOpen: false },
+  ])("skips reminders at $hours hours when only the visit records the issue (open: $issueOpen)", async ({ hours, issueOpen }) => {
+    const sentAt = hoursAgo(hours);
+    store = [cust({ gh_report_sent_at: sentAt })];
+    dbRows = [{ ...visitRow(sentAt), issue_open: issueOpen, issue_ever: true }];
+
+    const res = response();
+    await autoChargeHandler(cronReq(), res);
+
+    expect(res.code).toBe(200);
+    expect(res.body).toMatchObject({ early_reminded: 0, reminded: 0, charged: 0 });
+    expect(resendCalls).toHaveLength(0);
+    expect(dbEvents.filter(row => ["early_reminder_sent", "reminder_sent"].includes(String(row["event"])))).toHaveLength(0);
+  });
+
+  it.each([5, 21])("waits at %s hours if the visit's complaint status cannot be checked", async (hours) => {
+    const sentAt = hoursAgo(hours);
+    store = [cust({ gh_report_sent_at: sentAt })];
+    dbRows = [visitRow(sentAt)];
+    const original = globalThis.fetch;
+    let visitUnavailable = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (visitUnavailable && url.pathname.endsWith("/gh_visits") && url.searchParams.get("order") === "visit_no.desc") {
+        return Response.json({}, { status: 503 });
+      }
+      return original(input, init);
+    }));
+
+    const res = response();
+    await autoChargeHandler(cronReq(), res);
+
+    expect(res.code).toBe(200);
+    expect(res.body).toMatchObject({ early_reminded: 0, reminded: 0 });
+    expect(resendCalls).toHaveLength(0);
+
+    visitUnavailable = false;
+    const retry = response();
+    await autoChargeHandler(cronReq(), retry);
+    expect(retry.body[hours === 5 ? "early_reminded" : "reminded"]).toBe(1);
+    expect(resendCalls).toHaveLength(1);
+  });
+
   it("does not duplicate on a second run after the early flag is set", async () => {
     store = [cust({ gh_early_reminded_at: new Date().toISOString() })];
     const res = response();
