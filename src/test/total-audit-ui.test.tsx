@@ -93,7 +93,7 @@ describe("visit cancelled during card setup", () => {
     { path: "/save-card", Page: SaveCard, booking: card, button: "Use Visa ending in ••••4242 for this booking" },
     { path: "/thank-you", Page: ThankYou, booking: card, button: "Use this card for this booking" },
     { path: "/save-card", Page: SaveCard, booking: { first: "184" }, button: "Add card" },
-    { path: "/thank-you", Page: ThankYou, booking: { first: "184" }, button: "Continue to Stripe — $0 today" },
+    { path: "/thank-you", Page: ThankYou, booking: { first: "184" }, button: "Save my card with Stripe" },
   ])("shows the cancellation when $button is clicked at $path", async ({ path, Page, booking, button }) => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, booking }) })

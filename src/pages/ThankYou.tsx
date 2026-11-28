@@ -527,7 +527,7 @@ const ThankYou = () => {
       <div className="text-center">
         <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
         <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">
-          {failed ? "Your card wasn't saved" : "One last step: save your card"}
+          {failed ? "Your card wasn't saved" : "Request received"}
         </h1>
         {emailNotice}
       </div>
@@ -541,8 +541,8 @@ const ThankYou = () => {
         </p>
       ) : (
         <p className="mb-8 text-base leading-relaxed">
-          Saving your card costs $0 today and doesn&apos;t book anything by itself. We confirm your
-          date by email within one business day after you add it. For cleaning, payment is taken
+          Save your card to continue. There&apos;s no charge today. We&apos;ll email you within one business day
+          after you save your card with an update on your requested date. For cleaning, payment is taken
           when you approve the photo report, or at the next scheduled billing time after your 24-hour review window if you
           haven&apos;t reported an issue.
         </p>
@@ -563,7 +563,7 @@ const ThankYou = () => {
         ) : failed ? (
           "Try saving your card again"
         ) : (
-          "Continue to Stripe — $0 today"
+          "Save my card with Stripe"
         )}
       </Button>
       <p className="mt-3 text-center text-sm text-muted-foreground">

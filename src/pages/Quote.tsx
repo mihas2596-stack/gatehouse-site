@@ -803,7 +803,7 @@ const Quote = () => {
           </p>
           <div className="mt-5 max-w-md mx-auto">
             <p className="text-center text-sm font-semibold" aria-current="step">
-              Step {step} of 3 · {step === 1 ? "Your home & price" : step === 2 ? "Your visit" : "Review & save card"}
+              Step {step} of 3 · {step === 1 ? "Your home & price" : step === 2 ? "Your visit" : "Review your request"}
             </p>
             <div
               className="mt-2 flex gap-1.5"
@@ -1397,13 +1397,14 @@ const Quote = () => {
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
               <p className="mt-2 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
               <div className="mt-5">
-                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
+                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting
                     ? "Sending..."
                     : !canProceed
                       ? "Enter a ZIP in our service area"
-                      : isLargeHome ? "Request my custom quote" : "Continue to Stripe — $0 today"}
+                      : isLargeHome ? "Request my custom quote" : "Submit my request"}
                 </Button>
+                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-muted-foreground">After you submit, you’ll save your card with Stripe.</p>}
               </div>
               <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </>)}
