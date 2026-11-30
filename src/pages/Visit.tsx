@@ -438,7 +438,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   const isWaived = rep.state === "waived";
   // Rooms that appear in the report, for the issue-form room picker —
   // only real rooms, plus "Other / not listed" (shared IssueForm).
-  const reportRooms = Array.from(new Set((rep.photo_items ?? []).map((p) => p.room).filter(Boolean) as string[]));
+  const reportRooms = Array.from(new Set([...(rep.checklist?.rooms ?? []).map((r) => r.name), ...(rep.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
   // H17: "before" photos may be absent (e.g. QA-era reports) — say so
   // instead of letting the client compare a "before" that isn't there.
   const hasAfterPhotos = (rep.photo_items ?? []).some((p) => p.kind === "after");

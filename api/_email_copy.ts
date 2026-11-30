@@ -43,7 +43,7 @@ export function reportEmail(options: {
 }): { text: string; html: string } {
   const amount = options.amount || "the visit amount shown on your report";
   const paragraphs = [
-    "Your cleaning is finished. Open your photos and checklist below.",
+    "Your cleaning is finished. Open your room-by-room results and any photos you allowed.",
     `If everything looks good, choose "Approve & pay" on your report. This charges your card ${amount} immediately.`,
     options.autoChargeBlocked
       ? "Automatic charging is blocked for this visit because an issue was reported. Closing the issue does not restart it. You choose when to approve the report and pay."

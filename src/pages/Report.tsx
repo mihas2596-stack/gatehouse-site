@@ -550,7 +550,7 @@ const Report = () => {
   );
 
   // Rooms that appear in the report, for the issue-form room picker.
-  const reportRooms = Array.from(new Set((data?.photo_items ?? []).map((p) => p.room).filter(Boolean) as string[]));
+  const reportRooms = Array.from(new Set([...(data?.checklist?.rooms ?? []).map((r) => r.name), ...(data?.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
 
   return (
     <div className="page-shell min-h-[80vh] bg-background">

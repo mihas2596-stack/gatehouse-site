@@ -1,3 +1,4 @@
+import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // /api/report — client-facing photo-report portal endpoint.
 //
 // The client reaches /report?bt=<booking token> from the "your report is
@@ -39,9 +40,6 @@ export { isFutureVisitDate };
 // one email, so its metadata may describe a different booking. gh_visits
 // (pinned at submission) and gh_events (per-booking journal) win for any
 // booking the customer is not currently bound to.
-type ChecklistItem = { label: string; done: boolean };
-type ChecklistRoom = { name: string; items: ChecklistItem[]; skip_reason?: string };
-type Checklist = { rooms: ChecklistRoom[]; problem_note?: string; submitted_at?: string };
 type BookingRow = {
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; report_sent_at: string | null;
@@ -62,6 +60,7 @@ type BookingRow = {
   reclean_cleaner_name?: string | null;
   reclean_status?: string | null;
   checklist?: Checklist | null;
+  no_photo_zones?: string | null;
   stripe_customer_id?: string | null;
   cleaner_profile?: unknown;
 };
@@ -786,7 +785,13 @@ export default async function handler(req: Req, res: Res) {
     // failed to load (with a retry) instead of showing an empty
     // report as if the cleaning had no photos.
     let dbPhotosFailed = false;
-    if (meta["gh_rp_source"] === "db" && dbConfigured()) {
+    const zones = row?.no_photo_zones ?? meta["gh_no_photo_zones"] ?? "";
+    const previous = row?.report_status !== "sent" && row?.report_sent_at ? row.checklist?.previous_report : null;
+    const canReadReport = payload.preview === true || Boolean(meta["gh_report_sent_at"]);
+    const visibleRooms = previous?.rooms ?? row?.checklist?.rooms ?? [];
+    const allowedPhoto = (roomName: string) => !roomPhotosBlocked({ rooms: visibleRooms }, zones, roomName) &&
+      !roomPhotosBlocked(row?.checklist, zones, roomName);
+    if (canReadReport && meta["gh_rp_source"] === "db" && dbConfigured()) {
       try {
         const vrowsRes = await dbSelectStrict<{ id: string }>(
           "gh_visits",
@@ -810,7 +815,7 @@ export default async function handler(req: Req, res: Res) {
             } else {
               const items: PhotoItem[] = [];
               for (const r of photosRes.rows) {
-                if (r.kind === "client") continue; // customer-submitted photos are not part of the report
+                if (r.kind === "client" || !allowedPhoto(r.room) || (previous && !previous.paths.includes(r.storage_path))) continue; // customer-submitted photos are not part of the report
                 const url = await storageSignDownload(r.storage_path, 24 * 3600);
                 // Cabinets audit (fix 6): the grid loads a small
                 // variant; the full size is requested only for zoom.
@@ -886,7 +891,7 @@ export default async function handler(req: Req, res: Res) {
         ? autoChargeDeadlineMs(sentAt, meta["gh_confirmed_date"] || row?.visit_date || "")
         : null;
       const deadline = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
-      const items = dbPhotoItems ?? readPhotoItems(meta);
+      const items = canReadReport ? dbPhotoItems ?? readPhotoItems(meta).filter((p) => allowedPhoto(p.room ?? "")) : [];
       const amountCents = parseInt(
         meta["gh_report_amount_cents"] ? meta["gh_report_amount_cents"] : meta["gh_first_price_cents"] ?? "",
         10,
@@ -925,7 +930,7 @@ export default async function handler(req: Req, res: Res) {
         // Rooms the client asked not to photograph (comma-separated in
         // gh_no_photo_zones) — the client report labels them explicitly
         // instead of silently omitting them.
-        no_photo_zones: (meta["gh_no_photo_zones"] ?? "").split(",").map((z) => z.trim()).filter(Boolean),
+        no_photo_zones: Array.from(new Set([...zones.split(",").map((z) => z.trim()).filter(Boolean), ...visibleRooms.filter((r) => r.no_photos).map((r) => r.name)])),
         amount: Number.isFinite(amountCents) && amountCents > 0 ? money(String(amountCents)) : null,
         amount_cents: Number.isFinite(amountCents) && amountCents > 0 ? amountCents : null,
         report_sent_at: sentAt,
@@ -980,7 +985,7 @@ export default async function handler(req: Req, res: Res) {
         issue_decision: issueDecision,
         // §10/§11: the cleaner's completed checklist travels with the
         // report — the client sees what was actually done, room by room.
-        checklist: row?.checklist ?? null,
+        checklist: canReadReport && visibleRooms.length ? { rooms: customerRooms(visibleRooms) } : null,
         resolution: meta["gh_issue_resolved_at"]
           ? {
               resolved_at: meta["gh_issue_resolved_at"],
