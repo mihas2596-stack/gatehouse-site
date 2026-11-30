@@ -1,3 +1,4 @@
+import { sendReportEmail } from "./_report_delivery.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 // Cleaner cabinet API — one token-scoped visit per link.
 //   GET  /api/cleaner?ct=...            → visit view (scope, checklist, photos)
@@ -686,7 +687,7 @@ async function view(visit: VisitRow, restricted = false) {
     },
     // MA-03: a legacy row with no stored checklist gets the standard
     // scope seeded (derived, not written) — see effectiveChecklist.
-    checklist: { ...effectiveChecklist(visit), previous_report: undefined },
+    checklist: { ...effectiveChecklist(visit), previous_report: undefined, delivery: undefined },
     // M2: the revision the next checklist save must echo back, or a
     // 409 tells it the row moved first.
     checklist_revision: visit.updated_at ?? null,
@@ -903,17 +904,11 @@ async function publishReportToClient(
     const renderedReportEmail = reportEmail({
       firstName, link,
       amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
-      deadline, autoChargeBlocked: visit.issue_ever === true || visit.issue_open === true ||
+      deadline: "", autoChargeBlocked: visit.issue_ever === true || visit.issue_open === true ||
         meta["gh_issue_ever"] === "1" || (await dbSelect<{ id: number }>("gh_events", `visit_id=eq.${visit.id}&event=eq.issue_opened&limit=1`)).length > 0,
     });
     try {
-      const resp = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${RESEND_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
+      const resp = await sendReportEmail(visit.id, visit.checklist, sentAt, RESEND_API_KEY, JSON.stringify({
           from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
           to: [custEmail],
           reply_to: reportReplyAddress(visit.id) ?? "hello@gatehousehomecleaning.com",
@@ -921,9 +916,7 @@ async function publishReportToClient(
           subject: "Your cleaning report is ready",
           text: renderedReportEmail.text,
           html: renderedReportEmail.html,
-        }),
-        signal: AbortSignal.timeout(15000),
-      });
+        }));
       emailSent = resp.ok;
       if (resp.ok) {
         try {
@@ -1498,7 +1491,7 @@ export default async function handler(req: Req, res: Res) {
         }
         return json(200, { ok: true, published: false, held: true });
       }
-      const published = await publishReportToClient(visit, photos);
+      const published = await publishReportToClient({ ...visit, checklist }, photos);
       if (published.status === "already_published") {
         // RA14: the owner published from the review queue while this
         // Finish was in flight. One publication exists — this call

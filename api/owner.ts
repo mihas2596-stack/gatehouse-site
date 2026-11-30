@@ -92,6 +92,7 @@ function annotateVisit(
   const active = Boolean(cleaner_token_hash) && (!expires || Date.parse(expires) > Date.now());
   return {
     ...rest,
+    ...(v.checklist ? { checklist: { ...(v.checklist as Checklist), delivery: undefined, previous_report: undefined } } : {}),
     cleaner_concern_open: (v.checklist as Checklist | null)?.concerns?.some((c) => !c.decision) ?? false,
     cleaner_link_issued: Boolean(cleaner_token_hash),
     cleaner_link_active: active,

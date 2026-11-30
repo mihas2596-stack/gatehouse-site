@@ -1,3 +1,4 @@
+import { retryReportEmail, sendReportEmail } from "./_report_delivery.js";
 import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
@@ -3160,6 +3161,32 @@ export default async function handler(req: Req, res: Res) {
             return json(200, { ok: true, state: "report_sent", already_sent: true, email_sent: true, journal_repaired: true });
           }
         }
+        if (visitRow.report_status === "sent" && visitRow.report_bounced && !visitRow.report_email_id && visitRow.checklist?.rooms?.some((r) => r.result)) {
+          const original = visitRow.checklist.delivery;
+          if (original && original.at === visitRow.report_sent_at) {
+            if (visitRow.issue_open || meta["gh_issue_open"] === "1") return json(409, { ok: false, error: "issue_open" });
+            const key = process.env.RESEND_API_KEY;
+            if (!key) return json(502, { ok: false, error: "report_email_failed" });
+            const replay = await retryReportEmail(visitRow.id, original, key);
+            if (!replay.id) return json(502, { ok: false, error: replay.error });
+            const firstConfirmedAt = new Date().toISOString();
+            const fixed = await dbUpdateCount("gh_visits", `id=eq.${visitRow.id}&report_status=eq.sent&report_sent_at=eq.${encodeURIComponent(original.at)}&report_bounced=eq.true&report_email_id=is.null&issue_open=neq.true`,
+              { report_email_id: replay.id, report_bounced: false, report_sent_at: firstConfirmedAt });
+            if (fixed < 0) return json(502, { ok: false, error: "report_email_tracking_failed" });
+            if (fixed === 0) {
+              const actual = await latestVisit(bookingId);
+              if (!actual?.report_bounced && actual?.report_email_id === replay.id) return json(200, { ok: true, already_sent: true, email_sent: true });
+              return json(409, { ok: false, error: "report_state_changed" });
+            }
+            await logEvent(visitRow.id, bookingId, "owner", "report_sent", { email_sent: true, retry: true, version: parseInt(meta["gh_report_version"] || "1", 10) });
+            await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
+              "metadata[gh_report_sent_at]": firstConfirmedAt, "metadata[gh_report_email_id]": replay.id, "metadata[gh_report_bounced]": "",
+            });
+            return json(200, { ok: true, state: "report_sent", email_sent: true });
+          }
+          // The other publisher may still be recording its immutable email.
+          if (Date.now() - Date.parse(visitRow.report_sent_at ?? "") < 60000) return json(409, { ok: false, error: "report_delivery_in_progress" });
+        }
         if (visitRow.report_status === "sent" && visitRow.checklist?.rooms?.some((r) => r.result) &&
             visitRow.report_email_id && !visitRow.report_bounced) {
           return json(200, { ok: true, state: "report_sent", already_sent: true, email_sent: true });
@@ -3414,16 +3441,10 @@ export default async function handler(req: Req, res: Res) {
           const renderedReportEmail = reportEmail({
             firstName, link,
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
-            deadline, autoChargeBlocked: row ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",
+            deadline: visitRow?.checklist?.rooms?.some((r) => r.result) ? "" : deadline, autoChargeBlocked: row ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",
           });
           try {
-            const resp = await fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${RESEND_API_KEY}`,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
+            const resp = await sendReportEmail(visitRow?.id ?? "", visitRow?.checklist ?? null, sentAt, RESEND_API_KEY, JSON.stringify({
                 from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
                 to: [custEmail],
                 reply_to: reportReplyAddress(visitRow?.id) ?? "hello@gatehousehomecleaning.com",
@@ -3431,9 +3452,7 @@ export default async function handler(req: Req, res: Res) {
                 subject: "Your cleaning report is ready",
                 text: renderedReportEmail.text,
                 html: renderedReportEmail.html,
-              }),
-              signal: AbortSignal.timeout(15000),
-            });
+              }));
             emailSent = resp.ok;
             if (resp.ok) {
               // Capture the Resend message id so a later confirmed bounce

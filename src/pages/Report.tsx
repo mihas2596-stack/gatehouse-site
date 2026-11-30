@@ -455,13 +455,13 @@ const Report = () => {
   // issue must still be able to see what was cleaned.
   const reportPhotos = (
     <>
-      {data?.photo_items && data.photo_items.length > 0 ? (
+      {data && ((data.photo_items?.length ?? 0) > 0 || ((data.checklist?.rooms.length ?? 0) > 0 && !data.photos?.length)) ? (
         <div className="mb-6">
           {partialNote ? (
             <p className="text-sm text-muted-foreground mb-4 text-left">{partialNote}</p>
           ) : null}
           <ReportContent
-            photoItems={data.photo_items}
+            photoItems={data.photo_items ?? []}
             checklist={data.checklist}
             excludedRooms={data.no_photo_zones ?? []}
             renderPhoto={(p: PhotoItem, _i, ctx) => (

@@ -140,6 +140,8 @@ const humanActionError = (error: unknown): string => {
   switch (code) {
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
+    case "report_delivery_in_progress": return "Email delivery is in progress. Refresh the visit in a minute.";
+    case "delivery_lookup_required": return "The email provider could not confirm delivery. Check the message in Resend before sending another copy. Automatic payment is paused.";
     case "checklist_stale":
       return "This visit changed in another tab — refresh the visit and try again.";
     case "needs_reminder_confirm":
