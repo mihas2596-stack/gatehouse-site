@@ -46,7 +46,7 @@ const open = () => render(<StrictMode><HelmetProvider><MemoryRouter initialEntri
 describe("cleaner editor with delayed network responses", () => {
   it("offers no photo controls in a restricted room and explains the alternative", async () => {
     const { container } = open();
-    await screen.findByRole("radio", { name: "Complete" });
+    (await screen.findAllByRole("radio", { name: "Complete" }))[0];
     const room = [...container.querySelectorAll("details")].find((e) => e.querySelector("summary")?.textContent?.startsWith("Bedrooms"))!;
     expect(room.querySelectorAll('input[type="file"]')).toHaveLength(0);
     expect(room.textContent).toContain("No photos in this room.");
@@ -54,7 +54,7 @@ describe("cleaner editor with delayed network responses", () => {
 
   it("photo refresh does not replace unsaved checklist edits with an older snapshot", async () => {
     const { container } = open();
-    const checkbox = await screen.findByRole("radio", { name: "Complete" });
+    const checkbox = (await screen.findAllByRole("radio", { name: "Complete" }))[0];
     fireEvent.click(checkbox);
     expect(screen.getByText("Saving…")).toBeInTheDocument();
     const oldReads = reads;
@@ -66,7 +66,7 @@ describe("cleaner editor with delayed network responses", () => {
   it("Finish waits for the queued save instead of publishing before it completes", async () => {
     delaySaves = true;
     open();
-    fireEvent.click(await screen.findByRole("radio", { name: "Complete" }));
+    fireEvent.click((await screen.findAllByRole("radio", { name: "Complete" }))[0]);
     fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
     await waitFor(() => expect(holdSave).not.toBeNull());
     expect(posts.filter((p) => p.action === "submit")).toHaveLength(0);

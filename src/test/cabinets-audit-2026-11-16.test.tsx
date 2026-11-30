@@ -359,13 +359,13 @@ describe("cleaner published report (cabinets audit fix 5)", () => {
       visit: { ...(cleanerBase().visit as Record<string, unknown>), window: "flexible" },
     };
     openCleaner();
-    await screen.findByRole("radio", { name: "Complete" });
+    await screen.findAllByRole("radio", { name: "Complete" });
     expect(screen.getByText(/Arrival window to be agreed/)).toBeInTheDocument();
   });
 
   it("Call / Text Gatehouse and Refresh are 44px tap zones", async () => {
     openCleaner();
-    await screen.findByRole("radio", { name: "Complete" });
+    await screen.findAllByRole("radio", { name: "Complete" });
     const call = screen.getByRole("link", { name: "Call Gatehouse (owner Nick)" });
     expect(call.className).toContain("min-h-[44px]");
     const text = screen.getByRole("link", { name: "Text Gatehouse" });

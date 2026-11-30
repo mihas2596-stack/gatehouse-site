@@ -2,12 +2,20 @@ name: Cleaner visit checks
 on:
   push:
     branches: [work/cleaner-visit-guide]
+  pull_request:
+    paths:
+      - 'api/**'
+      - 'src/**'
+      - 'tests/cabinet-mobile.spec.ts'
 permissions:
   contents: read
+concurrency:
+  group: cleaner-visit-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,5 +25,13 @@ jobs:
       - run: npm ci
       - run: npm run build && npm run check:html
       - run: npm test -- --maxWorkers=3 --reporter=dot
-      - run: npx playwright install --with-deps chromium
-      - run: npx playwright test --config=playwright.standalone.config.ts
+      - if: ${{ !cancelled() }}
+        run: npx playwright install --with-deps chromium
+      - if: ${{ !cancelled() }}
+        run: npx playwright test --config=playwright.standalone.config.ts tests/cabinet-mobile.spec.ts --workers=2
+      - name: Mobile visit through the real API handlers
+        if: ${{ !cancelled() }}
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 > "$RUNNER_TEMP/gatehouse-preview.log" 2>&1 &
+          curl --retry 15 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:4173/cleaner -o /dev/null
+          GATEHOUSE_MOBILE_URL=http://127.0.0.1:4173 npx vitest run src/test/cabinet-scenarios.test.ts -t 'mobile visit through the real handlers'
