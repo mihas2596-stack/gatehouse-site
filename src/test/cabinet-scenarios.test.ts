@@ -280,7 +280,7 @@ function baseRow(over: Partial<Row> = {}): Row {
     status: "requested", report_status: "none", amount_cents: 20000,
     visit_date: VISIT_DATE, window: "midday", cleaner_name: null, cleaner_id: null,
     issue_open: false, issue_ever: false, report_bounced: false, report_sent_at: null,
-    checklist: null, ...over,
+    checklist: checklist(), ...over,
   };
 }
 
@@ -306,8 +306,8 @@ function basePhotos(): Row[] {
 function checklist() {
   return {
     rooms: [
-      { name: "Kitchen", items: [{ label: "Wipe counters", done: true }] },
-      { name: "Bathrooms", items: [{ label: "Scrub sink", done: true }] },
+      { name: "Kitchen", result: "complete" as const, items: [{ label: "Wipe counters", done: true }] },
+      { name: "Bathrooms", result: "complete" as const, items: [{ label: "Scrub sink", done: true }] },
     ],
   };
 }
@@ -437,7 +437,7 @@ describe("full cabinet chain", () => {
     expect(issued.body.state).toBe("issue_open");
     expect(rows[0]["issue_open"]).toBe(true);
 
-    const returned = await BA({ action: "return_report", booking_id: BID, note: "Fix the floor, please" });
+    const returned = await BA({ action: "return_report", booking_id: BID, correction_room: "Kitchen", note: "Fix the floor, please" });
     expect(returned.code).toBe(200);
     expect(rows[0]["report_status"]).toBe("returned");
     expect(rows[0]["report_sent_at"]).toBeTruthy();
@@ -449,7 +449,10 @@ describe("full cabinet chain", () => {
 
     const resubmitted = await CL({ ct, action: "submit", checklist: checklist() });
     expect(resubmitted.code).toBe(200);
-    expect(resubmitted.body.published).toBe(true);
+    expect(resubmitted.body.held).toBe(true);
+    expect(piCalls).toHaveLength(0);
+    const published = await BA({ action: "send_report", booking_id: BID });
+    expect(published.code).toBe(200);
     expect(customers[0].metadata["gh_report_version"]).toBe("2");
 
     const rep = await RPGET();
@@ -535,7 +538,7 @@ describe("full cabinet chain", () => {
     const stale = await CL({ ct, action: "submit", checklist: checklist() });
     expect(stale.body["error"]).toBe("invalid_link");
 
-    const returned = await BA({ action: "return_report", booking_id: BID, note: "Re-clean the kitchen floor, please" });
+    const returned = await BA({ action: "return_report", booking_id: BID, correction_room: "Kitchen", note: "Re-clean the kitchen floor, please" });
     expect(returned.code).toBe(200);
     expect(rows[0]["report_status"]).toBe("returned");
 

@@ -79,7 +79,7 @@ function makeRow(overrides: Row = {}): Row {
     cleaner_link_version: null,
     cleaner_link_issuance: null,
     cleaner_profile: null,
-    checklist: { rooms: [{ name: "Kitchen", items: [{ label: "Counters cleaned", done: true }], skip_reason: "Client declined photos" }] },
+    checklist: { rooms: [{ name: "Kitchen", items: [{ label: "Counters cleaned", done: true }], result: "complete", no_photos: true }] },
     issue_open: true,
     issue_ever: true,
     amount_cents: 14900,

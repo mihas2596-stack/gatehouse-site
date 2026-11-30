@@ -41,32 +41,17 @@ describe("checklist sanitizing (server never trusts the cleaner payload)", () =>
   });
 });
 
-describe("submit gate: every room needs a before and an after photo, or a skip reason", () => {
-  const checklist = {
-    rooms: [
-      { name: "Kitchen", items: [] },
-      { name: "Bathroom", items: [], skip_reason: "Not part of this visit" },
-      { name: "Bedroom", items: [] },
-    ],
-  };
-  it("blocks rooms with neither photo nor reason", () => {
-    expect(missingRooms(checklist, [{ room: "Kitchen", kind: "after" }])).toEqual(["Kitchen", "Bedroom"]);
-  });
-  it("a before-photo alone does not satisfy a room", () => {
+describe("submission readiness", () => {
+  const checklist = { rooms: [
+    { name: "Kitchen", result: "complete" as const, items: [] },
+    { name: "Bathroom", result: "skipped" as const, skip_reason: "Client requested privacy", client_requested_skip: true, items: [] },
+    { name: "Bedroom", result: "partial" as const, skip_reason: "Couldn't move the wardrobe", items: [] },
+  ] };
+  it("requires an after photo for each cleaned room", () => {
+    expect(missingRooms(checklist, [])).toEqual(["Kitchen", "Bedroom"]);
     expect(missingRooms(checklist, [{ room: "Kitchen", kind: "before" }])).toEqual(["Kitchen", "Bedroom"]);
-  });
-  it("an after-photo alone does not satisfy a room", () => {
-    expect(missingRooms(checklist, [{ room: "Kitchen", kind: "after" }])).toEqual(["Kitchen", "Bedroom"]);
-  });
-  it("passes when all rooms are covered", () => {
-    expect(
-      missingRooms(checklist, [
-        { room: "Kitchen", kind: "before" },
-        { room: "Kitchen", kind: "after" },
-        { room: "Bedroom", kind: "before" },
-        { room: "Bedroom", kind: "after" },
-      ]),
-    ).toEqual([]);
+    expect(missingRooms(checklist, [{ room: "Kitchen", kind: "after" }])).toEqual(["Bedroom"]);
+    expect(missingRooms(checklist, [{ room: "Kitchen", kind: "after" }], "Bedroom")).toEqual([]);
   });
 });
 

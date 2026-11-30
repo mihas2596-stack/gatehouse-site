@@ -1,56 +1,26 @@
 // @vitest-environment node
-// Cleaner report rules: a room is complete only with a BEFORE photo AND an
-// AFTER photo, or a documented exception (skip reason) or the room being on
-// the client's do-not-photograph list. A before photo alone never completes
-// a room, and neither does an after photo alone. The checklist the cleaner
-// sends is sanitized server-side.
 import { describe, it, expect } from "vitest";
 import { missingRooms, sanitizeChecklist } from "../../api/cleaner";
 
-const checklist = {
-  rooms: [
-    { name: "Kitchen", items: [{ label: "Counters wiped", done: true }] },
-    { name: "Bathrooms", items: [{ label: "Mirror cleaned", done: false }] },
-    { name: "Bedrooms", items: [{ label: "Bed made", done: true }], skip_reason: "Client declined photos" },
-  ],
-};
-
-describe("missingRooms", () => {
-  it("requires both a before and an after photo", () => {
-    const missing = missingRooms(checklist, [
-      { room: "Kitchen", kind: "before" },
-      { room: "Kitchen", kind: "after" },
-      { room: "Bathrooms", kind: "after" },
-    ]);
-    expect(missing).toEqual(["Bathrooms"]);
+const done = { name: "Kitchen", items: [], result: "complete" as const };
+const after = [{ room: "Kitchen", kind: "after" }];
+describe("room outcomes", () => {
+  it("requires an explicit outcome even with a photo or a no-photo restriction", () => {
+    const legacy = { rooms: [{ name: "Kitchen", items: [{ label: "Sink", done: true }] }] };
+    expect(missingRooms(legacy, after)).toEqual(["Kitchen"]);
+    expect(missingRooms(legacy, [], "Kitchen")).toEqual(["Kitchen"]);
   });
-
-  it("a before photo alone does not complete a room", () => {
-    const missing = missingRooms(checklist, [
-      { room: "Kitchen", kind: "before" },
-      { room: "Bathrooms", kind: "before" },
-      { room: "Bathrooms", kind: "after" },
-    ]);
-    expect(missing).toEqual(["Kitchen"]);
+  it("requires one after photo for a cleaned room and honors photo restrictions", () => {
+    expect(missingRooms({ rooms: [done] }, after)).toEqual([]);
+    expect(missingRooms({ rooms: [done] }, [{ room: "Kitchen", kind: "before" }])).toEqual(["Kitchen"]);
+    expect(missingRooms({ rooms: [done] }, [], "Kitchen")).toEqual([]);
+    expect(missingRooms({ rooms: [done] }, [{ room: "Bathroom", kind: "after" }])).toEqual(["Kitchen"]);
   });
-
-  it("accepts a documented exception instead of photos", () => {
-    const missing = missingRooms(checklist, [
-      { room: "Kitchen", kind: "before" },
-      { room: "Kitchen", kind: "after" },
-      { room: "Bathrooms", kind: "before" },
-      { room: "Bathrooms", kind: "after" },
-    ]);
-    expect(missing).toEqual([]);
-  });
-
-  it("excuses rooms on the do-not-photograph list", () => {
-    const missing = missingRooms(checklist, [], "Kitchen");
-    expect(missing).toEqual(["Bathrooms"]);
-  });
-
-  it("blocks every room with neither photo nor reason", () => {
-    expect(missingRooms(checklist, [])).toEqual(["Kitchen", "Bathrooms"]);
+  it("requires a reason for partial or skipped work", () => {
+    for (const result of ["partial", "skipped"] as const) {
+      expect(missingRooms({ rooms: [{ ...done, result }] }, after)).toEqual(["Kitchen"]);
+      expect(missingRooms({ rooms: [{ ...done, result, skip_reason: "Client asked us to leave the shelf alone" }] }, after)).toEqual([]);
+    }
   });
 });
 

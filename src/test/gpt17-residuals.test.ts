@@ -277,7 +277,7 @@ function baseRow(over: Partial<Row> = {}): Row {
     status: "requested", report_status: "none", amount_cents: 20000,
     visit_date: VISIT_DATE, window: "midday", cleaner_name: null, cleaner_id: null,
     issue_open: false, issue_ever: false, report_bounced: false, report_sent_at: null,
-    checklist: null, ...over,
+    checklist: checklist(), ...over,
   };
 }
 
@@ -303,8 +303,8 @@ function basePhotos(): Row[] {
 function checklist() {
   return {
     rooms: [
-      { name: "Kitchen", items: [{ label: "Wipe counters", done: true }] },
-      { name: "Bathrooms", items: [{ label: "Scrub sink", done: true }] },
+      { name: "Kitchen", result: "complete" as const, items: [{ label: "Wipe counters", done: true }] },
+      { name: "Bathrooms", result: "complete" as const, items: [{ label: "Scrub sink", done: true }] },
     ],
   };
 }
