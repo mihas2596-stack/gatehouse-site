@@ -1,3 +1,4 @@
+import type { Checklist } from "./_room_report.js";
 // Owner view API — read-only lists over the visit database.
 //   GET /api/owner?view=list              → latest visits + photo counts
 //   GET /api/owner?view=detail&visit_id=  → one visit: photos (signed URLs),
@@ -91,6 +92,7 @@ function annotateVisit(
   const active = Boolean(cleaner_token_hash) && (!expires || Date.parse(expires) > Date.now());
   return {
     ...rest,
+    cleaner_concern_open: (v.checklist as Checklist | null)?.concerns?.some((c) => !c.decision) ?? false,
     cleaner_link_issued: Boolean(cleaner_token_hash),
     cleaner_link_active: active,
     cleaner_link_expires: expires,

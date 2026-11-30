@@ -1,3 +1,4 @@
+import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
 // Operator actions for a booking: approve | dispute | resolve | charge | status | confirm | send_report.
@@ -135,7 +136,7 @@ type Res = {
 };
 
 const ActionSchema = z.object({
-  action: z.enum(["invite_next_visit", "owner_cancel", "set_test_booking", "resend_status_email", "set_client_phone", "approve", "dispute", "resolve", "charge", "status", "confirm", "assign_confirm", "approve_request", "resend_confirmation", "resend_owner_notification", "send_report", "decline_date", "set_cleaner", "set_access_notes", "set_access_secret", "charge_fee", "delete_card", "cleaner_link", "get_cleaner_link", "revoke_cleaner_link", "client_link", "return_report", "preview_link", "owner_photo_sign", "owner_photo_register", "owner_photo_delete", "roster_add", "roster_update", "roster_import", "issue_request_payment", "issue_arrange_reclean", "issue_waive_charge", "issue_renotify", "delete_visit"]),
+  action: z.enum(["invite_next_visit", "owner_cancel", "set_test_booking", "resend_status_email", "set_client_phone", "approve", "dispute", "resolve", "charge", "status", "confirm", "assign_confirm", "approve_request", "resend_confirmation", "resend_owner_notification", "send_report", "decline_date", "set_cleaner", "set_access_notes", "set_access_secret", "charge_fee", "delete_card", "cleaner_link", "get_cleaner_link", "revoke_cleaner_link", "client_link", "return_report", "resolve_cleaner_concern", "preview_link", "owner_photo_sign", "owner_photo_register", "owner_photo_delete", "roster_add", "roster_update", "roster_import", "issue_request_payment", "issue_arrange_reclean", "issue_waive_charge", "issue_renotify", "delete_visit"]),
   // Roster actions carry no booking; the handler enforces booking_id
   // for every other action after the roster branch.
   booking_id: z.string().min(1).max(100).optional(),
@@ -157,6 +158,8 @@ const ActionSchema = z.object({
   resolution: z.string().max(1000).optional(),
   // return_report: owner's note back to the cleaner.
   note: z.string().max(1000).optional(),
+  concern_id: z.string().max(80).optional(),
+  correction_room: z.string().max(60).optional(),
   // set_cleaner: name as the client should see it; photo only with the
   // cleaner's permission — the operator supplies it, we store the URL.
   cleaner_name: z.string().max(80).optional(),
@@ -619,7 +622,10 @@ type VisitRowLite = {
   report_sent_at: string | null;
   report_email_id?: string | null;
   issue_open?: boolean | null;
-  checklist: unknown;
+  checklist: Checklist | null;
+  no_photo_zones?: string | null;
+  report_bounced?: boolean | null;
+  updated_at?: string | null;
   visit_date: string | null;
 };
 
@@ -1792,6 +1798,23 @@ export default async function handler(req: Req, res: Res) {
         photos_storage_failed: photosStorageFailed,
         events_deleted: eventsGone,
       });
+    }
+
+    if (action === "resolve_cleaner_concern") {
+      const visit = await latestVisit(bookingId);
+      const details = visit?.checklist;
+      const concern = details?.concerns?.find((c) => c.id === parsed.data.concern_id);
+      const decision = parsed.data.note?.trim();
+      if (!visit || !details || !concern) return json(404, { ok: false, error: "concern_not_found" });
+      if (!decision) return json(400, { ok: false, error: "decision_required" });
+      if (concern.decision) return json(200, { ok: true, already: true });
+      const guard = visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "";
+      const changed = await dbUpdateCount("gh_visits",
+        `id=eq.${visit.id}&report_status=in.(none,draft,returned)&status=neq.cancelled${guard}`,
+        { checklist: { ...details, concerns: details.concerns!.map((c) => c.id === concern.id ? { ...c, decision } : c) } });
+      if (changed !== 1) return json(changed < 0 ? 502 : 409, { ok: false, error: changed < 0 ? "db_error" : "report_state_changed" });
+      await logEvent(visit.id, bookingId, "owner", "cleaner_concern_resolved", { id: concern.id, room: concern.room });
+      return json(200, { ok: true });
     }
 
     const boundCustomer = await findCustomerByBooking(STRIPE_SECRET_KEY, bookingId);
@@ -3063,6 +3086,7 @@ export default async function handler(req: Req, res: Res) {
         if (visitRow.status === "cancelled") {
           return json(409, { ok: false, error: "visit_cancelled", status: visitRow.status });
         }
+        if (visitRow.checklist?.concerns?.some((c) => !c.decision)) return json(409, { ok: false, error: "owner_decision_required" });
         if (visitRow.report_status !== "submitted" && visitRow.report_status !== "sent") {
           return json(409, { ok: false, error: "report_not_ready", report_status: visitRow.report_status });
         }
@@ -3136,17 +3160,28 @@ export default async function handler(req: Req, res: Res) {
             return json(200, { ok: true, state: "report_sent", already_sent: true, email_sent: true, journal_repaired: true });
           }
         }
+        if (visitRow.report_status === "sent" && visitRow.checklist?.rooms?.some((r) => r.result) &&
+            visitRow.report_email_id && !visitRow.report_bounced) {
+          return json(200, { ok: true, state: "report_sent", already_sent: true, email_sent: true });
+        }
         // The stable storage paths of the rebuilt photo set, for the
         // double-send guard below (see the declaration above).
         if (visitRow.report_status === "submitted" || visitRow.report_status === "sent") {
           // Also for an already-sent report: the photo set must be
           // rebuilt from storage so the double-send guard hashes the
           // same stable paths and can recognize a duplicate publish.
-          const dbPhotos = await dbSelect<{ room: string; storage_path: string; note: string | null }>(
+          const photoRead = await dbSelectStrict<{ room: string; storage_path: string; note: string | null; kind: string }>(
             "gh_photos",
             `visit_id=eq.${visitRow.id}&order=created_at.asc&limit=60`,
           );
-          if (dbPhotos.length === 0) {
+          if (!photoRead.ok) return json(502, { ok: false, error: "db_unavailable" });
+          const dbPhotos = photoRead.rows.filter((p) => p.kind !== "client" && !roomPhotosBlocked(visitRow.checklist, visitRow.no_photo_zones, p.room));
+          const rooms = visitRow.checklist?.rooms ?? [];
+          const modern = rooms.some((r) => r.result);
+          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
+            return json(409, { ok: false, error: "rooms_incomplete" });
+          }
+          if (!modern && dbPhotos.length === 0) {
             return json(409, { ok: false, error: "report_has_no_photos" });
           }
           dbPhotoPaths = dbPhotos.map((p) => p.storage_path);
@@ -3155,7 +3190,7 @@ export default async function handler(req: Req, res: Res) {
             const url = await storageSignDownload(dp.storage_path, 95 * 24 * 3600);
             if (url) signed.push({ url, room: dp.room, ...(dp.note ? { note: dp.note } : {}) });
           }
-          if (signed.length === 0) {
+          if (dbPhotos.length && signed.length === 0) {
             return json(502, { ok: false, error: "photo_signing_failed" });
           }
           finalPhotos = signed;
@@ -4489,6 +4524,21 @@ export default async function handler(req: Req, res: Res) {
         return json(409, { ok: false, error: "payment_in_flight" });
       }
       const noteText = (parsed.data.note ?? "").trim();
+      const room = parsed.data.correction_room?.trim();
+      if (room && (!visit.checklist?.rooms?.some((r) => r.name === room) || !noteText)) return json(400, { ok: false, error: "correction_details_required" });
+      if (visit.checklist?.rooms?.some((r) => r.result) && (!room || !noteText)) return json(400, { ok: false, error: "correction_details_required" });
+      let corrected = visit.checklist;
+      if (visit.checklist?.rooms && (room || visit.report_status === "sent")) {
+        let previous = visit.checklist.previous_report;
+        if (visit.report_status === "sent") {
+          const snapshot = await dbSelectStrict<{ storage_path: string }>("gh_photos", `visit_id=eq.${visit.id}&kind=neq.client&limit=200`);
+          if (!snapshot.ok) return json(502, { ok: false, error: "db_unavailable" });
+          previous = { rooms: customerRooms(visit.checklist.rooms), paths: snapshot.rows.map((p) => p.storage_path) };
+        }
+        corrected = { ...visit.checklist, previous_report: previous,
+          ...(room ? { correction: { room, task: noteText } } : {}),
+          rooms: visit.checklist.rooms.map((r) => r.name === room ? { ...r, result: undefined, client_requested_skip: undefined } : r) };
+      }
       // L1: claim the report state this return was decided on — a
       // concurrent return, or a return racing a cleaner re-publish,
       // must not silently overwrite. The claim matches the
@@ -4496,7 +4546,7 @@ export default async function handler(req: Req, res: Res) {
       // or sent with an open issue): if another write moved the row
       // first, the claim loses and the caller gets the current state
       // instead of a success for a return that never landed.
-      const returned = await dbUpdateCount("gh_visits", `id=eq.${visit.id}&report_status=eq.${visit.report_status}`, { report_status: "returned" });
+      const returned = await dbUpdateCount("gh_visits", `id=eq.${visit.id}&report_status=eq.${visit.report_status}`, { report_status: "returned", ...(corrected ? { checklist: corrected } : {}) });
       if (returned === 0) {
         const fresh = await latestVisit(bookingId);
         return json(409, {

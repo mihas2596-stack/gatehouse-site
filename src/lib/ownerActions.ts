@@ -18,6 +18,7 @@ export type AttentionVisit = {
   report_status?: string;
   payment_failed?: boolean;
   issue_open?: boolean;
+  cleaner_concern_open?: boolean;
   entry_agreed?: boolean;
   visit_date?: string | null;
   report_bounced?: boolean;
@@ -109,6 +110,7 @@ export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string
     // issue, which the card still offers to resolve.
     return v.issue_open ? "Resolve the customer issue" : "No action needed";
   }
+  if (v.cleaner_concern_open) return "Respond to the cleaner";
   if (v.issue_open) return "Resolve the customer issue";
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) return "Review the past visit date";
   if (!v.visit_confirmed) {
@@ -141,6 +143,7 @@ export const attentionItems = (v: AttentionVisit): AttentionItem[] => {
     return v.issue_open ? [{ label: "Open to resolve the issue", focus: "report" }] : [];
   }
   const items: AttentionItem[] = [];
+  if (v.cleaner_concern_open) items.push({ label: "Open the cleaner’s concern", focus: "report" });
   if (v.issue_open) items.push({ label: "Open to resolve the issue", focus: "report" });
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) {
     items.push({ label: "Open to review the past visit date", focus: "schedule" });
