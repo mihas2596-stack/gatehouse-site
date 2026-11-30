@@ -6,8 +6,18 @@
  *
  * Shared with the client through its pure re-export. Keep API imports
  * in api/ — this file must stay dependency-free. */
-export const photoBlocked = (zones: string | null | undefined, room: string): boolean =>
-  (zones ?? "").split(",").some((zone) => zone.trim().toLowerCase() === room.trim().toLowerCase());
+export function photoBlocked(zones: string | null | undefined, room: string): boolean {
+  const normal = (value: string) => value.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  const name = normal(room);
+  const family = name.replace(/ \d+$/, "").replace(/s$/, "");
+  return (zones ?? "").split(/[,;\n]/).some((text) => {
+    const zone = normal(text);
+    if (!zone) return false;
+    if (/^(all|any|everywhere|no photos|no photography)$|\b(all rooms|every room|whole (house|home)|entire (house|home)|no photos anywhere)\b/.test(zone)) return true;
+    if (zone === name || (" " + zone + " ").includes(" " + name + " ")) return true;
+    return !/\d/.test(zone) && Boolean(family) && (zone === family || (" " + zone + " ").includes(" " + family + "s "));
+  });
+}
 
 /** Photo kinds. "before"/"after" are the cleaner's work photos;
  * "client" is a photo the client attached to an issue (complaint).

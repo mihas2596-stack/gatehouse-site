@@ -45,8 +45,9 @@ export { isFutureVisitDate };
 // registered are listed from Storage and counted against the cap.
 import { countUnregisteredObjects, storageListObjects, ORPHAN_LIST_MAX } from "./_storage-cleanup.js";
 import { cleanerLinkSecretCandidates, verifyCleanerLinkV2 } from "./_cleaner_link.js";
-import { photoBlocked, isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS } from "./_photo_policy.js";
+import { isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS } from "./_photo_policy.js";
 import { buildWorkRooms } from "./_work_scope.js";
+import { roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
 import { reportEmail } from "./_email_copy.js";
 import { cleanerEntryView, deleteAccess, loadAccess } from "./_visit_access.js";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
@@ -65,9 +66,6 @@ type Res = {
 };
 
 type ChecklistItem = { label: string; done: boolean };
-type ChecklistRoom = { name: string; items: ChecklistItem[]; skip_reason?: string };
-type Checklist = { rooms: ChecklistRoom[]; problem_note?: string; submitted_at?: string };
-
 type VisitRow = {
   id: string;
   booking_id: string;
@@ -135,7 +133,7 @@ const roomSlug = (room: string): string =>
 export function sanitizeChecklist(raw: unknown): Checklist | null {
   if (!raw || typeof raw !== "object") return null;
   const c = raw as { rooms?: unknown; problem_note?: unknown };
-  if (!Array.isArray(c.rooms) || c.rooms.length === 0 || c.rooms.length > 20) return null;
+  if (!Array.isArray(c.rooms) || c.rooms.length === 0 || c.rooms.length > 64) return null;
   const rooms: ChecklistRoom[] = [];
   for (const r of c.rooms as Array<Record<string, unknown>>) {
     // B7: a one-letter "room" is never a real room — it is a split-string
@@ -152,6 +150,13 @@ export function sanitizeChecklist(raw: unknown): Checklist | null {
     if (typeof r.skip_reason === "string" && r.skip_reason.trim()) {
       room.skip_reason = r.skip_reason.slice(0, 200);
     }
+    if (r.result !== undefined) {
+      if (r.result !== "complete" && r.result !== "partial" && r.result !== "skipped") return null;
+      room.result = r.result;
+    }
+    if (room.result === "skipped" && r.client_requested_skip === true) room.client_requested_skip = true;
+    if (r.no_photos === true) room.no_photos = true;
+    if (rooms.some((other) => other.name.toLowerCase() === room.name.toLowerCase())) return null;
     rooms.push(room);
   }
   const out: Checklist = { rooms };
@@ -366,22 +371,24 @@ async function journalRecleanDate(visitId: string): Promise<string | null> {
   return dValid || rValid;
 }
 
-/** Rooms that still block submission: a room needs a before photo AND an after
- * photo, unless it has a skip reason or is on the client's do-not-photograph
- * list. Mirrors the cleaner UI's per-room step rule. */
-export function missingRooms(
-  checklist: Checklist,
-  photos: { room: string; kind: string }[],
-  noPhotoZones: string | null = null,
-): string[] {
-  const missing: string[] = [];
-  for (const room of checklist.rooms ?? []) {
-    if (room.skip_reason || photoBlocked(noPhotoZones, room.name)) continue;
-    const hasBefore = photos.some((ph) => ph.room === room.name && ph.kind === "before");
-    const hasAfter = photos.some((ph) => ph.room === room.name && ph.kind === "after");
-    if (!hasBefore || !hasAfter) missing.push(room.name);
-  }
-  return missing;
+export function missingRooms(checklist: Checklist, photos: { room: string; kind: string }[], zones: string | null = null): string[] {
+  return checklist.rooms.filter((r) => roomNeeds(r, photos, zones)).map((r) => r.name);
+}
+
+// Keep the booked tasks and the owner's decisions when a phone saves an older draft.
+function mergeRoomWork(scope: Checklist, edits: Checklist): Checklist {
+  return { ...scope, problem_note: edits.problem_note, rooms: scope.rooms.map((r) => {
+    const edit = edits.rooms.find((item) => item.name.toLowerCase() === r.name.toLowerCase())!;
+    return { ...edit, name: r.name, items: r.items.map((it) => ({
+      ...it, done: edit.items.find((incoming) => incoming.label === it.label)?.done ?? it.done,
+    })) };
+  }) };
+}
+
+function submissionState(visit: VisitRow) {
+  return { ok: true, already: true, report_status: visit.report_status,
+    published: visit.report_status === "sent", email_sent: visit.report_status === "sent" && visit.report_bounced === false,
+    held: visit.report_status === "submitted" && visit.issue_open === true };
 }
 
 async function photosOf(visitId: string): Promise<PhotoRow[]> {
@@ -528,7 +535,7 @@ async function view(visit: VisitRow, restricted = false) {
   const photos = (await strictSelect<PhotoRow>(
     "gh_photos",
     `visit_id=eq.${visit.id}&order=created_at.asc&limit=200`,
-  )).filter((p) => isCleanerPhotoKind(p.kind));
+  )).filter((p) => isCleanerPhotoKind(p.kind) && !roomPhotosBlocked(visit.checklist, visit.no_photo_zones, p.room));
   const withUrls = await Promise.all(
     photos.map(async (p) => {
       const url = await storageSignDownload(p.storage_path, CLEANER_PHOTO_URL_TTL_SECONDS);
@@ -679,7 +686,7 @@ async function view(visit: VisitRow, restricted = false) {
     },
     // MA-03: a legacy row with no stored checklist gets the standard
     // scope seeded (derived, not written) — see effectiveChecklist.
-    checklist: effectiveChecklist(visit),
+    checklist: { ...effectiveChecklist(visit), previous_report: undefined },
     // M2: the revision the next checklist save must echo back, or a
     // 409 tells it the row moved first.
     checklist_revision: visit.updated_at ?? null,
@@ -697,7 +704,7 @@ async function view(visit: VisitRow, restricted = false) {
     // same rule so the form and the server can never disagree.
     cancelled: visit.status === "cancelled",
     editable: EDITABLE.has(visit.report_status) && visit.status !== "cancelled",
-    owner_note: events[0]?.detail?.note ?? null,
+    owner_note: visit.checklist?.correction ? `${visit.checklist.correction.room} — ${visit.checklist.correction.task}` : events[0]?.detail?.note ?? null,
     // A re-clean the owner agreed (date + the decision text), and the
     // client's original complaint — the cleaner needs both to target
     // the re-clean. Null when no re-clean was agreed / no issue filed.
@@ -822,7 +829,7 @@ async function publishReportToClient(
   if (meta["gh_issue_open"] === "1") return { status: "failed", error: "issue_open" };
   const custEmail = typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "";
   const custName = typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "";
-  const amountCents = visit.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
+  const amountCents = visit.amount_cents ?? 0;
   if (!Number.isFinite(amountCents) || amountCents <= 0) return { status: "failed", error: "quote_missing" };
   const version = (parseInt(meta["gh_report_version"] ?? "0", 10) || 0) + 1;
   const sentAt = new Date().toISOString();
@@ -851,7 +858,7 @@ async function publishReportToClient(
     },
   );
   if (claimed === 0) {
-    const fresh = await dbSelect<{ status: string | null; issue_open: boolean | null }>(
+    const fresh = await dbSelect<{ status: string | null; report_status: string; issue_open: boolean | null }>(
       "gh_visits",
       `id=eq.${visit.id}`,
     );
@@ -859,7 +866,7 @@ async function publishReportToClient(
     // "already published" — it is a held report for the owner queue.
     if (fresh[0]?.issue_open === true) return { status: "failed", error: "issue_open" };
     if (fresh[0]?.status === "cancelled") return { status: "failed", error: "visit_cancelled" };
-    return { status: "already_published" };
+    return fresh[0]?.report_status === "sent" ? { status: "already_published" } : { status: "failed", error: "report_state_changed" };
   }
   if (claimed < 0) return { status: "failed", error: "db_error" };
   const photoHash = createHash("sha256").update(photos.map((p) => p.storage_path).join("|")).digest("hex").slice(0, 16);
@@ -1070,6 +1077,27 @@ export default async function handler(req: Req, res: Res) {
       return json(409, { ok: false, error: "report_locked", report_status: visit.report_status });
     }
 
+    if (action === "contact_gatehouse") {
+      const kind = body.kind, room = body.room;
+      const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
+      const scope = effectiveChecklist(visit);
+      if ((kind !== "damage" && kind !== "room_skipped") || typeof room !== "string" ||
+          !scope.rooms.some((r) => r.name === room) || !note) return json(400, { ok: false, error: "concern_details_required" });
+      const concerns = scope.concerns ?? [];
+      const id = typeof body.concern_id === "string" ? body.concern_id : "";
+      if (!/^[a-zA-Z0-9-]{12,80}$/.test(id)) return json(400, { ok: false, error: "invalid_concern_id" });
+      if (concerns.some((c) => c.id === id)) return json(200, { ok: true, already: true });
+      const concern: CleanerConcern = { id, kind, room, note };
+      const guard = visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "";
+      const saved = await dbUpdateCount("gh_visits", `id=eq.${visit.id}&report_status=in.(none,draft,returned)&status=neq.cancelled${guard}`,
+        { checklist: { ...scope, concerns: [...concerns, concern] } });
+      if (saved !== 1) return json(saved < 0 ? 502 : 409, { ok: false, error: saved < 0 ? "db_error" : "concern_changed" });
+      await logEvent(visit.id, visit.booking_id, "cleaner", "cleaner_concern", { id, kind, room });
+      const emailed = await sendOwnerEmail(visit.id, `Cleaner needs a decision — ${room}`,
+        `${kind === "damage" ? "Item damaged during cleaning" : "Room skipped without client agreement"}\nRoom: ${room}\n${note}\nOpen the visit to send instructions. The report is on hold.`);
+      return json(200, { ok: true, owner_emailed: emailed });
+    }
+
     if (action === "checklist") {
       const checklist = sanitizeChecklist(body["checklist"]);
       if (!checklist) return json(400, { ok: false, error: "invalid_checklist" });
@@ -1078,7 +1106,8 @@ export default async function handler(req: Req, res: Res) {
       // This coarser check runs BEFORE the MB-09 label check below,
       // so a fake checklist keeps its pinned error
       // (checklist_rooms_mismatch) instead of invalid_checklist.
-      const mismatch = checklistRoomMismatch(visit.checklist, checklist);
+      const scope = effectiveChecklist(visit);
+      const mismatch = checklistRoomMismatch(scope, checklist);
       if (mismatch.missing.length > 0 || mismatch.unknown.length > 0) {
         return json(400, { ok: false, error: "checklist_rooms_mismatch", missing: mismatch.missing, unknown: mismatch.unknown });
       }
@@ -1087,7 +1116,7 @@ export default async function handler(req: Req, res: Res) {
       // verbatim in the client's report. Same authority as M1 (the
       // stored checklist); a legacy row with no stored scope fails
       // open, like M1.
-      const unknownLabels = findUnknownChecklistLabels(visit.checklist, checklist);
+      const unknownLabels = findUnknownChecklistLabels(scope, checklist);
       if (unknownLabels.length > 0) {
         return json(400, { ok: false, error: "invalid_checklist", unknown_labels: unknownLabels });
       }
@@ -1104,13 +1133,13 @@ export default async function handler(req: Req, res: Res) {
       // overwrite. No revision sent (old clients) keeps the old
       // report_status-only CAS.
       const casFilter = `id=eq.${visit.id}&report_status=in.(none,draft,returned)` +
-        (expectedRevision && visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "");
+        (visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "");
       // The next editor must receive the revision of its own write, even when
       // another editor saves immediately after it.
       const previousMs = Date.parse(visit.updated_at ?? "");
       const nextRevision = new Date(Math.max(Date.now(), Number.isFinite(previousMs) ? previousMs + 1 : 0)).toISOString();
       const written = await dbUpdateReturning<{ updated_at: string }>("gh_visits", casFilter, {
-        checklist,
+        checklist: mergeRoomWork(scope, checklist),
         report_status: visit.report_status === "none" ? "draft" : visit.report_status,
       }, nextRevision);
       if (!written) return json(502, { ok: false, error: "db_error" });
@@ -1135,7 +1164,7 @@ export default async function handler(req: Req, res: Res) {
       if (!room || (!rooms.includes(room) && room !== "Other areas")) {
         return json(400, { ok: false, error: "invalid_room" });
       }
-      if (photoBlocked(visit.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
+      if (roomPhotosBlocked(visit.checklist, visit.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
       // M5: cap unregistered uploads — objects signed for upload but
       // never registered. Listed from Storage, minus the registered
       // rows: a cleaner who keeps signing without registering cannot
@@ -1162,7 +1191,8 @@ export default async function handler(req: Req, res: Res) {
           return json(400, { ok: false, error: "too_many_unregistered_photos" });
         }
       }
-      const objectPath = `visits/${visit.id}/${roomSlug(room)}/${Date.now()}-${Math.random()
+      const roomTag = createHash("sha256").update(room).digest("hex").slice(0, 12);
+      const objectPath = `visits/${visit.id}/${roomSlug(room)}/${roomTag}-${kind}-${Date.now()}-${Math.random()
         .toString(36)
         .slice(2, 10)}.jpg`;
       const signed = await storageSignUpload(objectPath);
@@ -1187,7 +1217,14 @@ export default async function handler(req: Req, res: Res) {
       if (!scopeRooms.includes(room) && room !== "Other areas") {
         return json(400, { ok: false, error: "invalid_room" });
       }
-      if (photoBlocked(visit.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
+      if (roomPhotosBlocked(visit.checklist, visit.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
+      const prefix = `visits/${visit.id}/${roomSlug(room)}/`;
+      const filename = storagePath.slice(prefix.length);
+      const roomTag = createHash("sha256").update(room).digest("hex").slice(0, 12);
+      const tagged = filename.startsWith(`${roomTag}-${kind}-`) && /^[a-f0-9]{12}-(before|after)-[0-9]+-[a-z0-9]+\.jpg$/.test(filename);
+      // In-flight uploads from the previous release retain their room.
+      const legacy = /^\d+-[a-z0-9]+\.jpg$/.test(filename) && scopeRooms.filter((r) => roomSlug(r) === roomSlug(room)).length === 1;
+      if (!storagePath.startsWith(prefix) || (!tagged && !legacy)) return json(400, { ok: false, error: "invalid_photo" });
       // Server-side validation of the uploaded bytes (type + size): the
       // client uploads straight to Storage, so this is the first point
       // the server sees the file. Anything else is removed again.
@@ -1283,8 +1320,8 @@ export default async function handler(req: Req, res: Res) {
     }
 
     if (action === "submit") {
-      if (visit.report_status === "submitted") {
-        return json(200, { ok: true, already: true });
+      if (visit.report_status === "submitted" || visit.report_status === "sent") {
+        return json(200, submissionState(visit));
       }
       // Payment-date gate (B): the visit has not happened yet — no
       // report may be submitted for a future date. The cleaner can
@@ -1365,24 +1402,31 @@ export default async function handler(req: Req, res: Res) {
       if (postedHasRooms && !sanitized) {
         return json(400, { ok: false, error: "invalid_checklist" });
       }
-      const checklist = sanitized ?? effectiveChecklist(visit);
+      const scope = effectiveChecklist(visit);
+      let checklist = sanitized ?? scope;
       // M1: the submitted room-name set must match the stored work
       // scope exactly — a fake one-room checklist never submits.
       // This coarser check runs BEFORE the MB-09 label check below,
       // so a fake checklist keeps its pinned error
       // (checklist_rooms_mismatch) instead of invalid_checklist.
-      const submitMismatch = checklistRoomMismatch(visit.checklist, checklist);
+      const submitMismatch = checklistRoomMismatch(scope, checklist);
       if (submitMismatch.missing.length > 0 || submitMismatch.unknown.length > 0) {
         return json(400, { ok: false, error: "checklist_rooms_mismatch", missing: submitMismatch.missing, unknown: submitMismatch.unknown });
       }
       // MB-09: labels must come from the visit's stored task-list
       // scope (same authority as M1; a legacy row with no stored
       // scope fails open, like M1).
-      const unknownLabels = findUnknownChecklistLabels(visit.checklist, checklist);
+      const unknownLabels = findUnknownChecklistLabels(scope, checklist);
       if (unknownLabels.length > 0) {
         return json(400, { ok: false, error: "invalid_checklist", unknown_labels: unknownLabels });
       }
-      const photos = await photosOf(visit.id);
+      checklist = mergeRoomWork(scope, checklist);
+      if (checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns))) {
+        return json(409, { ok: false, error: "owner_decision_required" });
+      }
+      const photoRead = await dbSelectStrict<PhotoRow>("gh_photos", `visit_id=eq.${visit.id}&order=created_at.asc&limit=200`);
+      if (!photoRead.ok) return json(502, { ok: false, error: "db_unavailable" });
+      const photos = photoRead.rows.filter((p) => isCleanerPhotoKind(p.kind) && !roomPhotosBlocked(checklist, visit.no_photo_zones, p.room));
       const missing = missingRooms(checklist, photos, visit.no_photo_zones);
       if (missing.length > 0) {
         return json(400, { ok: false, error: "rooms_incomplete", missing });
@@ -1396,7 +1440,7 @@ export default async function handler(req: Req, res: Res) {
       const changed = await dbUpdateCount(
         "gh_visits",
         `id=eq.${visit.id}&report_status=in.(none,draft,returned)&status=neq.cancelled` +
-          (submitRevision && visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : ""),
+          (visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : ""),
         {
           checklist,
           report_status: "submitted",
@@ -1409,7 +1453,7 @@ export default async function handler(req: Req, res: Res) {
         const current = fresh.rows[0];
         if (current?.status === "cancelled") return json(409, { ok: false, error: "visit_not_confirmed" });
         if (current?.report_status === "submitted" || current?.report_status === "sent") {
-          return json(200, { ok: true, already: true });
+          return json(200, submissionState(current));
         }
         if (current && submitRevision && checklistRevisionStale(current.updated_at, submitRevision)) {
           return json(409, { ok: false, error: "checklist_stale", checklist_revision: current.updated_at });
@@ -1441,7 +1485,7 @@ export default async function handler(req: Req, res: Res) {
       // client's report. Exceptions stay with the owner: an open issue
       // holds the report in the review queue, and a failed publish falls
       // back to the same queue instead of starting an invisible clock.
-      const held = visit.issue_open === true;
+      const held = visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
       if (held) {
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
