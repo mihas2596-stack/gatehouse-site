@@ -992,7 +992,7 @@ export default async function handler(req: Req, res: Res) {
         // Quote-time entry preference (non-secret): shown to the client
         // after confirmation and pre-fills the entry form. Secrets stay
         // in gh_visit_access (entry above); this never carries them.
-        entry_choice: row ? {
+        entry_choice: row && (entryAvailable || (!row.report_sent_at && row.report_status !== "submitted" && row.report_status !== "sent")) ? {
           method: row.entry_method ?? null,
           detail: row.entry_detail ?? null,
           notes: row.entry_notes ?? null,

@@ -25,10 +25,11 @@ export type Evt = {
 
 export const SCOPE_ROOMS = ["Kitchen", "Bathroom", "Bedroom", "Living room"];
 
-export function scopeChecklist() {
+export function scopeChecklist(complete = true) {
   return {
     rooms: SCOPE_ROOMS.map((name) => ({
       name,
+      ...(complete ? { result: "complete" as const } : {}),
       items: [{ label: "Cleaned as agreed", done: false }],
     })),
   };
@@ -52,7 +53,7 @@ export function makeRow(overrides: Row = {}): Row {
     cleaner_token_expires: null,
     cleaner_link_version: null,
     cleaner_link_issuance: null,
-    checklist: scopeChecklist(),
+    checklist: scopeChecklist(false),
     issue_open: false,
     issue_ever: false,
     amount_cents: 149,

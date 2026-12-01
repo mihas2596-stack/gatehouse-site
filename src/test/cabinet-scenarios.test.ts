@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import bookingAction from "../../api/booking-action";
+import ownerHandler from "../../api/owner";
 import cleanerHandler from "../../api/cleaner";
 import reportHandler from "../../api/report";
 import visitHandler from "../../api/visit";
@@ -46,6 +47,10 @@ let piFailNext: boolean;
 let resendFail: boolean;
 let resendSubjects: string[];
 let evSeq: number;
+let reportEmailLink: string;
+let acceptedEmails: Map<string, { body: string; id: string }>;
+let loseProviderResponse: boolean;
+let storedImages: Map<string, Buffer>;
 
 function res(code: number, body: unknown) {
   return { ok: code >= 200 && code < 300, status: code, json: async () => body, text: async () => JSON.stringify(body) };
@@ -206,12 +211,32 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     resendSubjects.push(String(body.subject ?? ""));
     if (resendFail) return res(500, { error: "resend down" });
-    return res(200, { id: `email_${resendSubjects.length}` });
+    const key = init?.headers?.["Idempotency-Key"];
+    const original = key && acceptedEmails.get(key);
+    if (original) return original.body === init?.body ? res(200, { id: original.id }) : res(409, { error: "payload changed" });
+    const id = `email_${resendSubjects.length}`;
+    if (key) acceptedEmails.set(key, { body: String(init?.body), id });
+    if (body.subject === "Your cleaning report is ready") {
+      reportEmailLink = String(body.text).split("\n").find((line) => /^https?:\/\/\S+\/visit\?bt=/.test(line)) ?? "";
+      if (loseProviderResponse) { loseProviderResponse = false; throw new Error("response lost after acceptance"); }
+    }
+    return res(200, { id });
   }
 
   if (host.includes("supabase")) {
     // Storage signing (owner send_report signs the report photos
     // into long-lived URLs; the same stub b8 uses).
+    if (u.pathname.includes("/storage/v1/object/upload/sign/") && method === "POST") {
+      return res(200, { url: u.pathname.slice("/storage/v1".length) + "?token=fixture" });
+    }
+    if (u.pathname.includes("/storage/v1/object/list/")) return res(200, []);
+    if (u.pathname.includes("/storage/v1/object/") && (method === "GET" || method === "HEAD")) {
+      const bytes = storedImages.get(u.pathname.split("/report-photos/")[1]);
+      if (!bytes) return new Response(null, { status: 404 });
+      return new Response(method === "HEAD" ? null : new Uint8Array(bytes), {
+        headers: { "Content-Type": "image/jpeg", "Content-Length": String(bytes.length) },
+      });
+    }
     if (u.pathname.includes("/storage/v1/object/sign/")) {
       const tail = u.pathname.split("/object/sign/")[1] ?? "x.jpg";
       return res(200, { signedURL: `/object/sign/${tail}?token=stub` });
@@ -235,6 +260,13 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
         evts.push(inserted);
         return res(201, [inserted]);
       }
+      if (table === "gh_photos") {
+        const existing = photos.find((p) => p.storage_path === body.storage_path);
+        if (existing) return res(200, [existing]);
+        const photo = { ...body, id: "fixture-photo-" + photos.length, created_at: new Date().toISOString() };
+        photos.push(photo);
+        return res(201, [photo]);
+      }
       if (table === "gh_visits") {
         rows.push(body);
         return res(201, [body]);
@@ -242,8 +274,9 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
       return res(201, [body]);
     }
     if (method === "DELETE") {
-      const doomed = applyFilters(rows, u);
-      for (const d of doomed) { const i = rows.indexOf(d); if (i >= 0) rows.splice(i, 1); }
+      const tableRows = table === "gh_visits" ? rows : table === "gh_photos" ? photos : [];
+      const doomed = applyFilters(tableRows, u);
+      for (const d of doomed) { const i = tableRows.indexOf(d); if (i >= 0) tableRows.splice(i, 1); }
       return res(200, doomed);
     }
     if (method === "PATCH") {
@@ -280,7 +313,7 @@ function baseRow(over: Partial<Row> = {}): Row {
     status: "requested", report_status: "none", amount_cents: 20000,
     visit_date: VISIT_DATE, window: "midday", cleaner_name: null, cleaner_id: null,
     issue_open: false, issue_ever: false, report_bounced: false, report_sent_at: null,
-    checklist: null, ...over,
+    checklist: checklist(), ...over,
   };
 }
 
@@ -306,8 +339,8 @@ function basePhotos(): Row[] {
 function checklist() {
   return {
     rooms: [
-      { name: "Kitchen", items: [{ label: "Wipe counters", done: true }] },
-      { name: "Bathrooms", items: [{ label: "Scrub sink", done: true }] },
+      { name: "Kitchen", result: "complete" as const, items: [{ label: "Wipe counters", done: true }] },
+      { name: "Bathrooms", result: "complete" as const, items: [{ label: "Scrub sink", done: true }] },
     ],
   };
 }
@@ -372,6 +405,7 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   rows = []; evts = []; photos = []; customers = [];
+  reportEmailLink = ""; acceptedEmails = new Map(); loseProviderResponse = false; storedImages = new Map();
   piCalls = []; piFailNext = false; resendFail = false; resendSubjects = []; evSeq = 0;
   vi.stubGlobal("fetch", vi.fn(fetchMock));
 });
@@ -437,7 +471,7 @@ describe("full cabinet chain", () => {
     expect(issued.body.state).toBe("issue_open");
     expect(rows[0]["issue_open"]).toBe(true);
 
-    const returned = await BA({ action: "return_report", booking_id: BID, note: "Fix the floor, please" });
+    const returned = await BA({ action: "return_report", booking_id: BID, correction_room: "Kitchen", note: "Fix the floor, please" });
     expect(returned.code).toBe(200);
     expect(rows[0]["report_status"]).toBe("returned");
     expect(rows[0]["report_sent_at"]).toBeTruthy();
@@ -449,7 +483,10 @@ describe("full cabinet chain", () => {
 
     const resubmitted = await CL({ ct, action: "submit", checklist: checklist() });
     expect(resubmitted.code).toBe(200);
-    expect(resubmitted.body.published).toBe(true);
+    expect(resubmitted.body.held).toBe(true);
+    expect(piCalls).toHaveLength(0);
+    const published = await BA({ action: "send_report", booking_id: BID });
+    expect(published.code).toBe(200);
     expect(customers[0].metadata["gh_report_version"]).toBe("2");
 
     const rep = await RPGET();
@@ -489,7 +526,7 @@ describe("full cabinet chain", () => {
     });
     expect(rep.body.amount_cents).toBe(20000);
 
-    const paid = await RP({ action: "approve", seen_publication_id: rep.body.publication_id });
+    const paid = await RP({ action: "approve", resolve_issue: true, seen_publication_id: rep.body.publication_id });
     expect(paid.code).toBe(200);
     expect(paid.body.state).toBe("paid");
     expect(rows[0]["issue_open"]).toBe(false);
@@ -535,7 +572,7 @@ describe("full cabinet chain", () => {
     const stale = await CL({ ct, action: "submit", checklist: checklist() });
     expect(stale.body["error"]).toBe("invalid_link");
 
-    const returned = await BA({ action: "return_report", booking_id: BID, note: "Re-clean the kitchen floor, please" });
+    const returned = await BA({ action: "return_report", booking_id: BID, correction_room: "Kitchen", note: "Re-clean the kitchen floor, please" });
     expect(returned.code).toBe(200);
     expect(rows[0]["report_status"]).toBe("returned");
 
@@ -721,4 +758,234 @@ describe("preview mode (P0-4)", () => {
     expect(live.body.ok).toBe(true);
     expect(piCalls).toHaveLength(1);
   });
+});
+
+describe("visit guide and report delivery", () => {
+  it("retries an owner publication after provider acceptance without sending a second email", async () => {
+    confirmedWorld();
+    Object.assign(rows[0], { report_status: "submitted", status: "report_submitted" });
+    loseProviderResponse = true;
+    const first = await BA({ action: "send_report", booking_id: BID });
+    expect(first.code).toBe(502);
+    expect(rows[0].report_bounced).toBe(true);
+    expect(rows[0].report_status).toBe("submitted");
+    expect(acceptedEmails.size).toBe(1);
+    const retry = await BA({ action: "send_report", booking_id: BID });
+    expect(retry.body).toMatchObject({ ok: true, email_sent: true });
+    expect(acceptedEmails.size).toBe(1);
+    expect(rows[0].report_bounced).toBe(false);
+    const confirmedAt = rows[0].report_sent_at;
+    expect((await BA({ action: "send_report", booking_id: BID })).body.already_sent).toBe(true);
+    expect(rows[0].report_sent_at).toBe(confirmedAt);
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("retries the same accepted email after a lost response and keeps one review window and pinned amount", async () => {
+    const ct = confirmedWorld();
+    loseProviderResponse = true;
+    const first = await CL({ ct, action: "submit", checklist: checklist() });
+    expect(first.code).toBe(200);
+    expect(first.body.email_sent).toBe(false);
+    expect(rows[0].report_bounced).toBe(true);
+    expect(acceptedEmails.size).toBe(1);
+    const recovered = await BA({ action: "send_report", booking_id: BID });
+    expect(recovered.body, JSON.stringify(recovered.body)).toMatchObject({ ok: true, email_sent: true });
+    expect(rows[0].report_bounced).toBe(false);
+    const firstConfirmed = rows[0].report_sent_at;
+    const again = await BA({ action: "send_report", booking_id: BID });
+    expect(again.body.already_sent).toBe(true);
+    expect(acceptedEmails.size).toBe(1);
+    expect(rows[0].report_sent_at).toBe(firstConfirmed);
+    expect(rows[0].amount_cents).toBe(20000);
+    expect(piCalls).toHaveLength(0);
+  });
+});
+
+// Drive the built cabinet in a touch browser. Only vendor services are
+// faked. Every form uses its normal endpoint, verification and payment guards.
+async function mobileWorld() {
+  const { chromium } = await import("@playwright/test");
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
+  const origin = process.env.GATEHOUSE_MOBILE_URL!;
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const apiRoutes = {
+    "/api/cleaner": cleanerHandler, "/api/booking-action": bookingAction, "/api/report": reportHandler,
+    "/api/visit": visitHandler, "/api/owner": ownerHandler, "/api/card-status": cardStatusHandler,
+  };
+  let interruptUpload = true;
+  await context.route("**/*", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.hostname === "test.supabase.co") {
+      const path = url.pathname.split("/report-photos/")[1];
+      if (req.method() === "PUT") {
+        if (interruptUpload) { interruptUpload = false; return route.abort("connectionreset"); }
+        const image = req.postDataBuffer();
+        if (!image?.length) return route.fulfill({ status: 400 });
+        storedImages.set(path, image);
+        return route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" } });
+      }
+      const image = storedImages.get(path);
+      return route.fulfill({ status: 200, contentType: "image/jpeg", body: image ?? Buffer.from([255, 216, 255, 217]) });
+    }
+    if (url.origin !== origin) return route.abort();
+    if (!url.pathname.startsWith("/api/")) {
+      if (req.method() !== "GET") return route.abort();
+      // Load only the public HTML on a live host. The private fixture URL
+      // stays in the browser and cannot reach its server or access logs.
+      if (req.isNavigationRequest() && url.search) {
+        const shell = await route.fetch({ url: origin + url.pathname });
+        return route.fulfill({ response: shell });
+      }
+      return route.continue();
+    }
+    const handler = apiRoutes[url.pathname as keyof typeof apiRoutes];
+    if (!handler) return route.fulfill({ status: 404, json: { error: "unexpected_test_endpoint" } });
+    const r = await call(handler, { method: req.method(), query: Object.fromEntries(url.searchParams),
+      headers: { ...req.headers(), origin: "https://www.gatehousehomecleaning.com" },
+      body: req.method() === "POST" ? req.postDataJSON() : undefined });
+    return route.fulfill({ status: r.code || 500, json: r.body });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  const room = (name: string) => page.locator("details.scroll-mt-24").filter({ has: page.getByText(name, { exact: true }) });
+  const openRoom = async (name: string) => {
+    const panel = room(name);
+    if (await panel.getAttribute("open") === null) await panel.locator("summary").first().click();
+    return panel;
+  };
+  return { browser, context, page, origin, openRoom };
+}
+
+describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("sends a mixed visit from the cleaner link to the client's emailed link", async () => {
+    const ct = confirmedWorld();
+    const scope = ["Kitchen", "Bedroom", "Bathroom", "Office"].map((name) => ({
+      name, items: [{ label: "Check " + name.toLowerCase() + " surfaces", done: false }],
+    }));
+    Object.assign(rows[0], { checklist: { rooms: scope, problem_note: "Private supplies note" },
+      no_photo_zones: "Bedroom", entry_method: "lockbox", entry_notes: "Private lockbox 8426" });
+    photos = [];
+    const { browser, page, origin, openRoom } = await mobileWorld();
+    try {
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      await page.getByRole("heading", { name: "Your cleaning job" }).waitFor();
+      const office = await openRoom("Office");
+      await office.getByLabel("Skipped", { exact: true }).check();
+      await office.getByLabel("What did you skip and why?").fill("Client asked us to leave the office closed.");
+      await office.getByLabel("The client asked me to skip this room").check();
+      await page.getByRole("button", { name: "Visit guide" }).click();
+      for (const name of ["Before the visit", "During the visit", "After the visit"]) {
+        await page.getByRole("heading", { name, exact: true }).waitFor();
+      }
+      await page.getByRole("button", { name: "Close guide" }).click();
+      expect(await office.getAttribute("open")).not.toBeNull();
+      expect(await office.getByRole("textbox").inputValue()).toContain("office closed");
+      const bedroom = await openRoom("Bedroom");
+      await bedroom.getByLabel("Complete", { exact: true }).check();
+      expect(await bedroom.locator('input[type="file"]').count()).toBe(0);
+      expect((await CL({ ct, action: "photo_sign", room: "Bedroom", kind: "after" })).code).toBe(403);
+      const image = await page.evaluate(() => {
+        const c = document.createElement("canvas"); c.width = 160; c.height = 120;
+        c.getContext("2d")!.fillRect(0, 0, 160, 120); return c.toDataURL("image/png").split(",")[1];
+      });
+      const file = { name: "room.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") };
+      const kitchen = await openRoom("Kitchen");
+      await kitchen.getByLabel("Complete", { exact: true }).check();
+      await kitchen.getByLabel("Gallery (after)").setInputFiles(file);
+      await kitchen.getByRole("button", { name: "Retry", exact: true }).click();
+      await kitchen.getByAltText("Kitchen after").waitFor();
+      const bath = await openRoom("Bathroom");
+      await bath.getByLabel("Partially complete").check();
+      await bath.getByLabel("What did you skip and why?").fill("The shower was out of service.");
+      await bath.getByLabel("Gallery (after)").setInputFiles(file);
+      await bath.getByAltText("Bathroom after").waitFor();
+      const finish = page.getByRole("button", { name: "Finish & send report" });
+      await finish.dblclick();
+      await page.getByText(/Report published/).waitFor();
+      expect(photos.map((p) => p.kind)).toEqual(["after", "after"]);
+      expect(acceptedEmails.size).toBe(1);
+      const sentAt = rows[0].report_sent_at;
+      expect((await CL({ ct, action: "submit" })).body.already).toBe(true);
+      expect(rows[0].report_sent_at).toBe(sentAt);
+      expect(resendSubjects.filter((s) => s === "Your cleaning report is ready")).toHaveLength(1);
+      expect(piCalls).toHaveLength(0);
+      const client = new URL(reportEmailLink);
+      await page.goto(origin + client.pathname + client.search + client.hash);
+      await page.getByRole("heading", { name: "Room results" }).waitFor();
+      await page.getByText("The shower was out of service.", { exact: true }).waitFor();
+      await page.getByText("Client asked us to leave the office closed.", { exact: true }).waitFor();
+      await page.goto(origin + "/report" + client.search);
+      await page.getByRole("button", { name: /Approve & pay.*200/ }).waitFor();
+      const data = await RPGET();
+      expect((data.body.photo_items as Row[]).map((p) => p.room).sort()).toEqual(["Bathroom", "Kitchen"]);
+      expect(JSON.stringify(data.body)).not.toMatch(/8426|Private supplies note|sealed/);
+      expect((await VSGET()).body.entry_choice).toBeNull();
+      await page.getByRole("button", { name: "Report an issue", exact: true }).click();
+      await page.getByLabel("Which room?").selectOption("Kitchen");
+      await page.getByLabel("What isn't right?").fill("Please check the kitchen floor.");
+      await page.getByRole("button", { name: "Send — pause payment" }).click();
+      await vi.waitFor(() => expect(rows[0].issue_open).toBe(true));
+      expect((await RP({ action: "approve", seen_publication_id: data.body.publication_id })).code).toBe(409);
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 75000);
+
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("holds damage and an unapproved skip until the owner gives the cleaner instructions", async () => {
+    const ct = confirmedWorld();
+    const { browser, context, page, origin, openRoom } = await mobileWorld();
+    try {
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      const kitchen = await openRoom("Kitchen");
+      await kitchen.getByLabel("Skipped", { exact: true }).check();
+      await kitchen.getByLabel("What did you skip and why?").fill("Kitchen door was locked.");
+      await kitchen.getByRole("button", { name: "Contact Gatehouse" }).click();
+      await kitchen.getByRole("button", { name: "Send to owner" }).click();
+      await kitchen.getByText("Waiting for Gatehouse", { exact: true }).waitFor();
+      const bath = await openRoom("Bathrooms");
+      await bath.getByRole("button", { name: "Contact Gatehouse" }).click();
+      await bath.getByLabel("Message to Gatehouse").fill("I chipped the soap dish.");
+      await bath.getByRole("button", { name: "Send to owner" }).click();
+      await bath.getByText("Waiting for Gatehouse", { exact: true }).waitFor();
+      expect((await CL({ ct, action: "submit" })).body.error).toBe("owner_decision_required");
+      expect((await BA({ action: "send_report", booking_id: BID })).code).toBeGreaterThanOrEqual(400);
+      expect((await RPGET()).body.checklist).toBeNull();
+      expect(rows[0].report_sent_at).toBeNull();
+      expect(acceptedEmails.size).toBe(0);
+      const owner = await context.newPage();
+      await owner.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await owner.goto(origin + "/owner?visit=" + ROW_ID);
+      await owner.getByText("Kitchen door was locked.", { exact: true }).waitFor();
+      for (const [reason, decision] of [["Kitchen door was locked.", "Leave the kitchen closed."], ["I chipped the soap dish.", "I will contact the client. You may finish."]]) {
+        const card = owner.locator("#block-report div.border-amber-500\\/50").filter({ has: owner.getByText(reason, { exact: true }) });
+        await card.getByLabel("Instructions for the cleaner").fill(decision);
+        await card.getByRole("button", { name: "Send decision to cleaner" }).click();
+        await card.getByText("Your response: " + decision, { exact: true }).waitFor();
+      }
+      expect(acceptedEmails.size).toBe(0);
+      await page.getByRole("button", { name: "Refresh", exact: true }).click();
+      await bath.getByText("I will contact the client. You may finish.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Finish & send report" }).click();
+      await page.getByText(/Report published/).waitFor();
+      expect(acceptedEmails.size).toBe(1);
+      expect(JSON.stringify((await RPGET()).body)).not.toContain("soap dish");
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 75000);
+
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("opens an older report with its original task checks and before and after photos", async () => {
+    sentWorld();
+    rows[0].checklist = { rooms: [{ name: "Kitchen", items: [{ label: "Wipe original counters", done: true }] }] };
+    customers[0].metadata.gh_rp_source = "db";
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.goto(origin + "/report?bt=" + bt());
+      await page.getByRole("heading", { name: "What was done" }).waitFor();
+      await page.getByText(/Wipe original counters/).waitFor();
+      const data = await RPGET();
+      expect((data.body.photo_items as Row[]).map((p) => p.kind)).toEqual(["before", "after", "before", "after"]);
+      expect(JSON.stringify(data.body.checklist)).not.toContain('"result"');
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 35000);
 });

@@ -115,25 +115,21 @@ describe("MA-03 legacy row without a checklist (handler)", () => {
     expect(r.body["missing"]).toEqual(SEEDED_NAMES);
   });
 
-  it("submit with no body checklist but photos for every seeded room publishes and heals the row", async () => {
+  it("keeps a legacy room unfinished even if both old photos exist", async () => {
     const env = installEnv({ row: { checklist: null }, photos: seededPhotos() });
-    const r = await env.call({ action: "submit" });
-    expect(r.code).toBe(200);
-    expect(r.body["published"]).toBe(true);
-    const stored = env.rows[0]["checklist"] as { rooms: Array<{ name: string }>; submitted_at?: string };
-    expect(stored.rooms.map((room) => room.name)).toEqual(SEEDED_NAMES);
-    expect(typeof stored.submitted_at).toBe("string");
-    // The CAS wrote report_status "submitted"; auto-publish then moved
-    // it to "sent" — the journal keeps the submission itself.
-    expect(env.rows[0]["report_status"]).toBe("sent");
-    expect(env.events.some((e) => e.event === "report_submitted")).toBe(true);
+    const response = await env.call({ action: "submit" });
+    expect(response.code).toBe(400);
+    expect(response.body.missing).toEqual(SEEDED_NAMES);
+    expect(env.rows[0].checklist).toBeNull();
+    expect(env.events.some((event) => event.event === "report_sent")).toBe(false);
   });
 
   it("submit with the GET-seeded checklist (the UI flow) publishes", async () => {
     const env = installEnv({ row: { checklist: null }, photos: seededPhotos() });
     const got = await env.get();
     expect(got.code).toBe(200);
-    const r = await env.call({ action: "submit", checklist: (got.body["checklist"] as unknown) });
+    const scope = got.body.checklist as ReturnType<typeof seededChecklist>;
+    const r = await env.call({ action: "submit", checklist: { rooms: scope.rooms.map((r) => ({ ...r, result: "complete" })) } });
     expect(r.code).toBe(200);
     expect(r.body["published"]).toBe(true);
   });

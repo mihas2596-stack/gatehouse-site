@@ -256,7 +256,7 @@ describe("MB-05/MB-32: cleaner checklist revision + stale conflicts", () => {
 
   it("autosave sends the loaded revision; a 409 shows reload — never a retry loop", async () => {
     openCleaner();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
+    const checkbox = await screen.findByRole("radio", { name: "Complete" });
     fireEvent.click(checkbox);
     expect(await screen.findByText(/This checklist changed in another tab/)).toBeInTheDocument();
     const save = posts.find((p) => p["action"] === "checklist");
@@ -273,7 +273,7 @@ describe("MB-05/MB-32: cleaner checklist revision + stale conflicts", () => {
     saveBehaviour = "ok";
     submitBehaviour = "offline";
     openCleaner();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Counters wiped" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Complete" }));
     await screen.findByText("All changes saved.");
     const before = reads;
     fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
@@ -285,7 +285,7 @@ describe("MB-05/MB-32: cleaner checklist revision + stale conflicts", () => {
   it("a stale submit names the conflict and offers the reload, not a re-send", async () => {
     saveBehaviour = "ok";
     openCleaner();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Counters wiped" }));
+    fireEvent.click(await screen.findByRole("radio", { name: "Complete" }));
     await screen.findByText("All changes saved.");
     fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
     expect(await screen.findByText(/This checklist changed in another tab/)).toBeInTheDocument();
@@ -297,7 +297,7 @@ describe("MB-05/MB-32: cleaner checklist revision + stale conflicts", () => {
 
   it("MB-30: deleting a photo asks first — one tap never deletes", async () => {
     openCleaner();
-    await screen.findByRole("checkbox", { name: "Counters wiped" });
+    await screen.findByRole("radio", { name: "Complete" });
     const trash = screen.getAllByRole("button", { name: "Remove photo" });
     expect(trash.length).toBeGreaterThan(0);
     fireEvent.click(trash[0]);
@@ -312,12 +312,12 @@ describe("MB-05/MB-32: cleaner checklist revision + stale conflicts", () => {
     const dialog2 = document.querySelector('[role="alertdialog"]')!;
     fireEvent.click(within(dialog2 as HTMLElement).getByRole("button", { name: "Remove photo" }));
     await waitFor(() => expect(posts.filter((p) => p["action"] === "photo_delete")).toHaveLength(1));
-    expect(posts.find((p) => p["action"] === "photo_delete")?.["photo_id"]).toBe("photo-0");
+    expect(posts.find((p) => p["action"] === "photo_delete")?.["photo_id"]).toBe("photo-1");
   });
 
   it("MB-31: a Refresh button reuses load()", async () => {
     openCleaner();
-    await screen.findByRole("checkbox", { name: "Counters wiped" });
+    await screen.findByRole("radio", { name: "Complete" });
     expect(reads).toBe(1);
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(reads).toBe(2));

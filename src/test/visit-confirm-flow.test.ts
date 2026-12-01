@@ -315,9 +315,9 @@ describe("visit confirmation flow", () => {
     await confirmVisit();
     // MA-03: the stored checklist is empty, so the submit seeds the
     // standard scope (Kitchen, Bathrooms, Bedrooms, Living room) and
-    // every seeded room needs a before + after photo.
+    // every seeded room needs an explicit result and one after photo.
     for (const room of ["Kitchen", "Bathrooms", "Bedrooms", "Living room"]) {
-      for (const kind of ["before", "after"]) {
+      for (const kind of ["after"]) {
         photos.push({
           id: `${room}-${kind}`, visit_id: VISIT_ID, room, kind,
           storage_path: `visits/${VISIT_ID}/${room}/${kind}.jpg`,
@@ -326,7 +326,7 @@ describe("visit confirmation flow", () => {
       }
     }
     const r = await clean("POST",
-      { ct: "legacy-cleaner-token-1234567890", action: "submit", checklist: { rooms: [] } },
+      { ct: "legacy-cleaner-token-1234567890", action: "submit", checklist: { rooms: ["Kitchen", "Bathrooms", "Bedrooms", "Living room"].map((name) => ({ name, result: "complete", items: [] })) } },
     );
     expect(r.body["ok"]).toBe(true);
     // The finish now publishes straight to the client (no owner review).

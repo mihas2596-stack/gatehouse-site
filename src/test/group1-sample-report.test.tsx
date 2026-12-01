@@ -12,7 +12,7 @@ describe("sample report copy (group 1d)", () => {
     // Kitchen and Bathroom (the rooms without a photo) render after expanding.
     fireEvent.click(screen.getByRole("button", { name: /Show all rooms/ }));
     expect(
-      screen.getAllByText("Sample checklist shown — a real report also has before and after photos for each room."),
+      screen.getAllByText("Sample checklist shown — your report shows each room’s result and after photos where you allow them."),
     ).toHaveLength(2);
     expect(screen.queryByText(/photos appear here/)).not.toBeInTheDocument();
     expect(screen.queryByText(/in progress/i)).not.toBeInTheDocument();

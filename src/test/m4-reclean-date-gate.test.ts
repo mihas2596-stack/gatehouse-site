@@ -74,14 +74,15 @@ describe("M4 re-clean date gate on submit", () => {
     expect(r.body["reclean"]).toBe(true);
   });
 
-  it("journal re-clean in the past does not block submit", async () => {
+  it("accepts a past journal re-clean and holds it for the owner", async () => {
     const env = installEnv({
       photos: makePhotos(),
       events: journalRecleanEvents(PAST_RECLEAN),
     });
     const r = await env.call({ action: "submit", checklist: scopeChecklist() });
     expect(r.code).toBe(200);
-    expect(r.body["published"]).toBe(true);
+    expect(r.body["published"]).toBe(false);
+    expect(r.body["held"]).toBe(true);
   });
 
   it("a journal reclean_date under a non-reclean decision does not gate", async () => {

@@ -50,7 +50,7 @@ function RoomCard({ name, photo, checks }: { name: string; photo?: { src: string
               <figcaption className="mt-1 text-xs text-muted-foreground">{photo.caption}</figcaption>
             </figure>
           ) : (
-            <p className="mt-1 text-sm text-muted-foreground">Sample checklist shown — a real report also has before and after photos for each room.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Sample checklist shown — your report shows each room’s result and after photos where you allow them.</p>
           )}
           <ul className="mt-2 space-y-1">
             {checks.map((check) => (

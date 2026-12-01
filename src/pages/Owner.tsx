@@ -1,3 +1,5 @@
+import VisitGuide from "@/components/VisitGuide";
+import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
@@ -14,7 +16,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { convertToJpeg } from "@/lib/imageConvert";
-import { photoBlocked } from "@/lib/photoPolicy";
 import { cleanerJobMessage } from "@/lib/cleanerMessage";
 import ClientContact from "@/components/ClientContact";
 import { ZoomablePhoto } from "@/components/ReportContent";
@@ -93,7 +94,8 @@ type Visit = {
   owner_notification?: string | null;
   paid_at: string | null;
   is_test: boolean;
-  checklist: { rooms?: { name: string; items: { label: string; done: boolean }[]; skip_reason?: string }[]; problem_note?: string; submitted_at?: string };
+  checklist: Checklist;
+  cleaner_concern_open?: boolean;
   photo_count?: number;
   // Cabinets audit (fix 2): the client's own complaint attachments,
   // counted separately from the report photos (list endpoint).
@@ -137,6 +139,8 @@ const humanActionError = (error: unknown): string => {
   switch (code) {
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
+    case "report_delivery_in_progress": return "Email delivery is in progress. Refresh the visit in a minute.";
+    case "delivery_lookup_required": return "The email provider could not confirm delivery. Check the message in Resend before sending another copy. Automatic payment is paused.";
     case "checklist_stale":
       return "This visit changed in another tab — refresh the visit and try again.";
     case "needs_reminder_confirm":
@@ -282,6 +286,8 @@ const EVENT_LABELS: Record<string, string> = {
   report_submitted: "Cleaner submitted the report",
   report_sent: "Report sent to the client",
   report_returned: "Report returned to cleaner",
+  cleaner_concern: "Cleaner requested a decision",
+  cleaner_concern_resolved: "Owner responded to the cleaner",
   issue_opened: "Customer issue opened",
   issue_resolved: "Issue resolved",
   payment_failed: "Payment failed",
@@ -422,6 +428,8 @@ const Owner = () => {
     setConfirmDialog(null);
     confirmResolveRef.current(ok);
   };
+  const [concernReplies, setConcernReplies] = useState<Record<string, string>>({});
+  const [correctionRoom, setCorrectionRoom] = useState("");
   const [publishMsg, setPublishMsg] = useState("");
   const [ownerRoom, setOwnerRoom] = useState("Kitchen");
   const [ownerKind, setOwnerKind] = useState<"before" | "after">("after");
@@ -761,7 +769,7 @@ const Owner = () => {
       setClientCopyStatus("");
       setManualCopy(null);
       setPublishMsg("");
-      setReturnNote("");
+      setReturnNote(""); setCorrectionRoom("");
       setIssueReason("");
       setManagePhotos(false);
       setScheduleEditing(false);
@@ -964,7 +972,7 @@ const Owner = () => {
     const uploadVisit = selected;
     const uploadEpoch = visitEpochRef.current;
     const operation = ++operationSeqRef.current;
-    if (photoBlocked(selected.no_photo_zones, ownerRoom)) {
+    if (roomPhotosBlocked(selected.checklist, selected.no_photo_zones, ownerRoom)) {
       setActionMsg("The client asked not to photograph this room. Add a skip reason instead.");
       return;
     }
@@ -1479,6 +1487,7 @@ const Owner = () => {
       <div className={selected ? "mx-auto px-4 pb-6 lg:max-w-7xl" : "max-w-5xl mx-auto px-4 pb-6"}>
         <div className="flex items-center justify-between mb-4">
           <h1 className="font-heading text-3xl font-bold">Visits</h1>
+          <VisitGuide />
           <Button variant="outline" size="sm" onClick={() => void loadList()}>
             <RefreshCw className="w-4 h-4 mr-1" /> Refresh
           </Button>
@@ -2593,6 +2602,21 @@ const Owner = () => {
                   {` — Cleaning report: ${reportPhotoCount} photo${reportPhotoCount === 1 ? "" : "s"}`}
                   {` · Issue attachments: ${issuePhotoCount === 0 ? "none" : `${issuePhotoCount} photo${issuePhotoCount === 1 ? "" : "s"}`}`}
                 </p>
+                {v.checklist?.concerns?.map((c) => <div key={c.id} className="mb-3 rounded-xl border border-amber-500/50 p-3">
+                  <h4 className="font-semibold">{c.room} · {c.kind === "damage" ? "Item damaged" : "Room skipped without client agreement"}</h4>
+                  <p>{c.note}</p>
+                  {c.decision ? <p className="mt-2">Your response: {c.decision}</p> : <>
+                    <p className="my-2 text-sm">Client report on hold. Give the cleaner instructions for this room.</p>
+                    <label className="block">Instructions for the cleaner
+                      <input className="mt-1 min-h-11 w-full rounded-lg border px-3" maxLength={500} value={concernReplies[c.id] ?? ""}
+                        onChange={(e) => setConcernReplies({ ...concernReplies, [c.id]: e.target.value })} />
+                    </label>
+                    <Button className="mt-2" disabled={!!acting || !concernReplies[c.id]?.trim()} onClick={() =>
+                      void runAction("Resolve cleaner concern", { action: "resolve_cleaner_concern", booking_id: v.booking_id, concern_id: c.id, note: concernReplies[c.id] })}>
+                      Send decision to cleaner
+                    </Button>
+                  </>}
+                </div>)}
                 {v.checklist?.problem_note && (
                   <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-3 mb-3">
                     <p className="text-sm font-semibold">Cleaner&apos;s note</p>
@@ -2602,7 +2626,7 @@ const Owner = () => {
                 {rooms.length > 0 && (
                   <div className="mb-3">
                     <p className="text-sm">
-                      {rooms.map((r) => `${r.name} ${r.items.filter((i) => i.done).length}/${r.items.length}`).join(" · ")}
+                      {rooms.map((r) => r.result ? `${r.name}: ${roomResults[r.result]}` : `${r.name} ${r.items.filter((i) => i.done).length}/${r.items.length}`).join(" · ")}
                     </p>
                     <details>
                       <summary className="text-sm underline text-muted-foreground cursor-pointer">View checklist</summary>
@@ -2711,11 +2735,11 @@ const Owner = () => {
                         disabled={acting !== ""}
                         onClick={() => {
                           void (async () => {
-                            if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Re-sending the report will mark the issue RESOLVED and restart the 24-hour review clock. Continue?", "Publish report"))) return;
+                            if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Sending this report will close the issue. Automatic payment will stay blocked. Continue?", "Publish report"))) return;
                             void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
                             setPublishMsg(
                               j["email_sent"] === true
-                                ? "Published. The customer email was sent — the 24-hour review period is running from the send time."
+                                ? "Published. The customer email was sent."
                                 : "Published and saved, but the customer email could not be sent — the review period is paused. Check the report email status and publish again to retry.",
                             );
                           });
@@ -2737,16 +2761,23 @@ const Owner = () => {
                       </Button>
                     </div>
                     {publishMsg && <p className="text-sm mt-2" role="status">{publishMsg}</p>}
-                    <div className="flex flex-wrap gap-2 mt-2">
-                      <input type="text" className="border border-border rounded-lg px-3 py-2 bg-background text-sm flex-1 min-w-52" placeholder="What needs to change? (the cleaner sees this note)" value={returnNote} onChange={(e) => setReturnNote(e.target.value)} />
-                      <Button
-                        variant="outline"
-                        disabled={acting !== "" || !(v.report_status === "submitted" || (v.report_status === "sent" && v.issue_open))}
-                        onClick={() => void runAction("Request changes", { action: "return_report", booking_id: v.booking_id, note: returnNote })}
-                      >
-                        Request changes
-                      </Button>
-                    </div>
+                  </div>
+                )}
+
+                {(v.report_status === "submitted" || (v.report_status === "sent" && v.issue_open)) && (
+                  <div className="my-3 space-y-2">
+                    <label className="block">Room for correction
+                      <select className="w-full rounded-lg border p-2" value={correctionRoom} onChange={(e) => setCorrectionRoom(e.target.value)}>
+                        <option value="">Choose a room</option>{rooms.map((r) => <option key={r.name}>{r.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="block">Task for the cleaner
+                      <input className="w-full rounded-lg border p-2" placeholder="What needs to change? (the cleaner sees this note)" value={returnNote} onChange={(e) => setReturnNote(e.target.value)} />
+                    </label>
+                    <Button variant="outline" disabled={!!acting || !returnNote.trim() || (rooms.length > 0 && !correctionRoom)} onClick={() =>
+                      void runAction("Request changes", { action: "return_report", booking_id: v.booking_id, correction_room: correctionRoom || undefined, note: returnNote })}>
+                      Request changes
+                    </Button>
                   </div>
                 )}
 
@@ -2758,7 +2789,7 @@ const Owner = () => {
                         status, when known. */}
                     {(v.report_email === "sent" || v.report_email === "failed" || v.report_bounced) && (
                       <p className="text-sm">
-                        {v.report_email === "sent" ? "Email: sent." : "Email failed."}
+                        {!v.report_bounced && v.report_email === "sent" ? "Email: sent." : "Client email delivery is unconfirmed."}
                       </p>
                     )}
                     {(v.report_email === "failed" || v.report_bounced) && (
@@ -2769,7 +2800,7 @@ const Owner = () => {
                           onClick={() => void runAction("Re-send report email", { action: "send_report", booking_id: v.booking_id }, (j) => {
                             setPublishMsg(j["journal_repaired"] === true
                               ? "Report email confirmed sent — the review period is running from the original send time. No duplicate email was sent."
-                              : j["email_sent"] === true ? "Report email re-sent." : "Report email failed again — check the address and retry.");
+                              : j["email_sent"] === true ? "Report email confirmed." : "Email delivery is unconfirmed. Check the address and retry.");
                           })}
                         >
                           Re-send report email
@@ -2794,7 +2825,7 @@ const Owner = () => {
                       </select>
                       <select className="border border-border rounded-lg px-2 py-2 bg-background text-sm" value={ownerKind} onChange={(e) => setOwnerKind(e.target.value as "before" | "after")}>
                         <option value="after">After</option>
-                        <option value="before">Before</option>
+                        <option value="before">Existing damage before cleaning</option>
                       </select>
                       <label className="rounded-lg border border-border px-3 py-2 text-sm cursor-pointer">
                         Choose photos
@@ -2803,7 +2834,7 @@ const Owner = () => {
                           accept="image/*"
                           multiple
                           className="hidden"
-                          disabled={acting !== "" || photoBlocked(v.no_photo_zones, ownerRoom)}
+                          disabled={acting !== "" || roomPhotosBlocked(v.checklist, v.no_photo_zones, ownerRoom)}
                           onChange={(e) => {
                             void ownerUpload(e.target.files);
                             e.target.value = "";

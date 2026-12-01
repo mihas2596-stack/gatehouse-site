@@ -124,6 +124,8 @@ beforeEach(() => {
   vi.stubEnv("CLEANER_LINK_SECRET", SECRET);
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-16T17:00:00Z"));
   visit = makeVisit();
   events = [
     confirmedEvent("2026-11-30", "2026-11-14T10:00:00.000Z"),
@@ -131,7 +133,7 @@ beforeEach(() => {
   ];
   installFetch();
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("submit after a date move", () => {
   it("reads the LATEST visit_confirmed event: Finish works on the moved date", async () => {

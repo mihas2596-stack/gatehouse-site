@@ -77,13 +77,13 @@ test("a disconnected cleaner can retry the same link, and an expired link stays 
 
 test("an interrupted photo upload retries the selected file; Finish publishes only after confirmation", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const photos = fixturePhotos.slice(0, 1);
+  const photos: typeof fixturePhotos = [];
   let locked = false;
   let putAttempts = 0;
   let submitAttempts = 0;
   let putSize = 0;
   await page.route("**/api/cleaner?*", (route) => route.fulfill({ json: {
-    ...cleaner, editable: !locked, report_status: locked ? "sent" : "draft", photos,
+    ...cleaner, checklist: { rooms: [{ ...checklist.rooms[0], result: "complete" }] }, editable: !locked, report_status: locked ? "sent" : "draft", photos,
   } }));
   await page.route("**/mock-photo-upload", async (route) => {
     putAttempts++;

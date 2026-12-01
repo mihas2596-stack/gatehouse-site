@@ -1,3 +1,4 @@
+import { roomResults, type ChecklistRoom } from "../../api/_room_report";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { validServiceDate } from "@/config/service-area";
@@ -42,11 +43,7 @@ export type ReportPhotoItem = {
 };
 
 export type ReportChecklistData = {
-  rooms: Array<{
-    name: string;
-    items: Array<{ label: string; done: boolean }>;
-    skip_reason?: string;
-  }>;
+  rooms: ChecklistRoom[];
   problem_note?: string;
 };
 
@@ -160,6 +157,14 @@ export function ZoomablePhoto({ src, alt, children, photos, index }: {
 // themselves, and an unfilled item must never read as done.
 export function ReportChecklistView({ checklist }: { checklist: ReportChecklistData }) {
   if (!checklist || checklist.rooms.length === 0) return null;
+  if (checklist.rooms.some((r) => r.result)) return (
+    <div className="mb-4"><h3 className="mb-2 font-semibold">Room results</h3>
+      <ul className="divide-y">{checklist.rooms.map((r) => <li key={r.name} className="py-2">
+        <div className="flex flex-wrap justify-between gap-2"><strong>{r.name}</strong><span>{r.result ? roomResults[r.result] : "No result recorded"}</span></div>
+        {r.skip_reason && <p className="mt-1 text-sm">{r.skip_reason}</p>}
+      </li>)}</ul>
+    </div>
+  );
   return (
     <div className="mb-4">
       <h3 className="font-semibold mb-2">What was done</h3>
@@ -184,9 +189,7 @@ export function ReportChecklistView({ checklist }: { checklist: ReportChecklistD
           </ul>
         </div>
       ))}
-      {checklist.problem_note && (
-        <p className="mt-2 text-sm text-muted-foreground">Cleaner&apos;s note: {checklist.problem_note}</p>
-      )}
+
     </div>
   );
 }
@@ -242,7 +245,7 @@ export function ReportContent({
   return (
     <>
       {rooms.length === 0 && (
-        <p className="text-sm text-muted-foreground mb-3">No photos in this report yet.</p>
+        <p className="text-sm text-muted-foreground mb-3">No photos are included in this report.</p>
       )}
       {excluded.length > 0 && (
         <div className="mb-4">

@@ -11,7 +11,7 @@ const view = () => ({
   visit: { service: "Standard", date: "2026-11-10", window: "morning", address: "1 Test Street", client_first_name: "Casey", no_photo_zones: "Bedrooms" },
   checklist: { rooms: [
     { name: "Kitchen", items: [{ label: "Counters wiped", done: false }] },
-    { name: "Bedrooms", items: [{ label: "Bed made", done: false }], skip_reason: "Client requested no photos" },
+    { name: "Bedrooms", result: "complete", items: [{ label: "Bed made", done: false }], skip_reason: "Client requested no photos" },
   ] },
   photos: [
     { id: "photo-0", room: "Kitchen", kind: "before", url: "/fixture.jpg", note: null, created_at: "2026-11-03" },
@@ -46,15 +46,15 @@ const open = () => render(<StrictMode><HelmetProvider><MemoryRouter initialEntri
 describe("cleaner editor with delayed network responses", () => {
   it("offers no photo controls in a restricted room and explains the alternative", async () => {
     const { container } = open();
-    await screen.findByRole("checkbox", { name: "Counters wiped" });
+    (await screen.findAllByRole("radio", { name: "Complete" }))[0];
     const room = [...container.querySelectorAll("details")].find((e) => e.querySelector("summary")?.textContent?.startsWith("Bedrooms"))!;
     expect(room.querySelectorAll('input[type="file"]')).toHaveLength(0);
-    expect(room.textContent).toContain("do-not-photograph list");
+    expect(room.textContent).toContain("No photos in this room.");
   });
 
   it("photo refresh does not replace unsaved checklist edits with an older snapshot", async () => {
     const { container } = open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
+    const checkbox = (await screen.findAllByRole("radio", { name: "Complete" }))[0];
     fireEvent.click(checkbox);
     expect(screen.getByText("Saving…")).toBeInTheDocument();
     const oldReads = reads;
@@ -66,13 +66,13 @@ describe("cleaner editor with delayed network responses", () => {
   it("Finish waits for the queued save instead of publishing before it completes", async () => {
     delaySaves = true;
     open();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Counters wiped" }));
+    fireEvent.click((await screen.findAllByRole("radio", { name: "Complete" }))[0]);
     fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
     await waitFor(() => expect(holdSave).not.toBeNull());
     expect(posts.filter((p) => p.action === "submit")).toHaveLength(0);
     holdSave!(true);
     await waitFor(() => expect(posts.filter((p) => p.action === "submit")).toHaveLength(1));
     const submitted = posts.find((p) => p.action === "submit") as { checklist: ReturnType<typeof view>["checklist"] };
-    expect(submitted.checklist.rooms[0].items[0].done).toBe(true);
+    expect(submitted.checklist.rooms[0].result).toBe("complete");
   });
 });

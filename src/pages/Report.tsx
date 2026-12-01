@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock } from "@/components/ReportContent";
+import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -63,10 +63,7 @@ type ReportData = {
   issue_photo_count?: number | null;
   no_photo_zones?: string[];
   receipt_sent?: boolean;
-  checklist?: {
-    rooms: Array<{ name: string; items: Array<{ label: string; done: boolean }>; skip_reason?: string }>;
-    problem_note?: string;
-  } | null;
+  checklist?: ReportChecklistData | null;
   postpay_issue?: boolean;
   resolution?: { resolved_at: string; reclean_date: string } | null;
   // Task 4: the live re-clean (date + cleaner) — visible while the
@@ -247,7 +244,7 @@ const Report = () => {
     return true;
   };
 
-  const act = async (action: "approve" | "issue") => {
+  const act = async (action: "approve" | "issue", resolveIssue = false) => {
     setBusy(true);
     setActionError("");
     setNeedsCardChoice(false);
@@ -258,6 +255,7 @@ const Report = () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             bt, action,
+            ...(resolveIssue ? { resolve_issue: true } : {}),
             // RA08: pay only for the publication this tab actually
             // showed. The server rejects a stale tab with report_changed
             // instead of charging for a newer report.
@@ -455,13 +453,13 @@ const Report = () => {
   // issue must still be able to see what was cleaned.
   const reportPhotos = (
     <>
-      {data?.photo_items && data.photo_items.length > 0 ? (
+      {data && ((data.photo_items?.length ?? 0) > 0 || ((data.checklist?.rooms.length ?? 0) > 0 && !data.photos?.length)) ? (
         <div className="mb-6">
           {partialNote ? (
             <p className="text-sm text-muted-foreground mb-4 text-left">{partialNote}</p>
           ) : null}
           <ReportContent
-            photoItems={data.photo_items}
+            photoItems={data.photo_items ?? []}
             checklist={data.checklist}
             excludedRooms={data.no_photo_zones ?? []}
             renderPhoto={(p: PhotoItem, _i, ctx) => (
@@ -537,7 +535,7 @@ const Report = () => {
           The photos for this visit are attached to the email we sent you.
         </p>
       )}
-      {hasAfterPhotos && !hasBeforePhotos && (
+      {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
         <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
       )}
       <p className="text-xs text-muted-foreground mb-6 text-left">
@@ -550,7 +548,7 @@ const Report = () => {
   );
 
   // Rooms that appear in the report, for the issue-form room picker.
-  const reportRooms = Array.from(new Set((data?.photo_items ?? []).map((p) => p.room).filter(Boolean) as string[]));
+  const reportRooms = Array.from(new Set([...(data?.checklist?.rooms ?? []).map((r) => r.name), ...(data?.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
 
   return (
     <div className="page-shell min-h-[80vh] bg-background">
@@ -791,7 +789,7 @@ const Report = () => {
               {!isPreview && !isFutureVisit && (
                 <>
                   <p id="issue-payment-effect" className="mb-3 text-sm text-muted-foreground">Approving closes your concern and charges your saved card.</p>
-                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve")}>
+                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", true)}>
                     {busy ? "Processing payment…" : data.issue_decision?.decision === "payment_requested" && data.amount ? `Approve & Pay ${data.amount}` : data.amount ? `Resolve issue & pay ${data.amount}` : "Everything is fine now — approve"}
                   </Button>
                 </>
@@ -968,7 +966,7 @@ const Report = () => {
                 />
               </div>
             ) : null}
-            {hasAfterPhotos && !hasBeforePhotos && (
+            {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
               <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
             )}
             {data.postpay_issue ? (

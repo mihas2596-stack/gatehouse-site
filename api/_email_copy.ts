@@ -43,11 +43,11 @@ export function reportEmail(options: {
 }): { text: string; html: string } {
   const amount = options.amount || "the visit amount shown on your report";
   const paragraphs = [
-    "Your cleaning is finished. Open your photos and checklist below.",
+    "Your cleaning is finished. Open your room-by-room results and any photos you allowed.",
     `If everything looks good, choose "Approve & pay" on your report. This charges your card ${amount} immediately.`,
     options.autoChargeBlocked
       ? "Automatic charging is blocked for this visit because an issue was reported. Closing the issue does not restart it. You choose when to approve the report and pay."
-      : `You have 24 hours to review your report. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window. Review by ${options.deadline} (Atlanta time).`,
+      : `You have 24 hours to review your report. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.${options.deadline ? ` Review by ${options.deadline} (Atlanta time).` : ""}`,
     "Something missed? Choose \"Report an issue\" on your visit page. This blocks automatic charging for this visit; it does not resume on its own.",
   ];
   return {

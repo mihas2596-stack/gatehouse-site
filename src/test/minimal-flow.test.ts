@@ -262,12 +262,13 @@ describe("minimal flow", () => {
       { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg" },
     ];
     rows[0]["report_status"] = "draft";
+    rows[0]["checklist"] = checklist;
   };
 
   const checklist = {
     rooms: [
-      { name: "Kitchen", items: [{ label: "Wipe counters", done: true }] },
-      { name: "Bathrooms", items: [{ label: "Scrub sink", done: true }] },
+      { name: "Kitchen", result: "complete" as const, items: [{ label: "Wipe counters", done: true }] },
+      { name: "Bathrooms", result: "complete" as const, items: [{ label: "Scrub sink", done: true }] },
     ],
   };
 
@@ -453,14 +454,14 @@ describe("minimal flow", () => {
       expect(stripeMeta["gh_report_bounced"]).toBe("1");
     });
 
-    it("a second submit after publishing is locked, not a duplicate publish", async () => {
+    it("a second submit returns the existing publication without another email", async () => {
       confirmRow();
       completePhotos();
       const first = await clean({ ct: CLEANER_TOKEN, action: "submit", checklist });
       expect(first.body["published"]).toBe(true);
       const second = await clean({ ct: CLEANER_TOKEN, action: "submit", checklist });
-      expect(second.code).toBe(409);
-      expect(second.body["error"]).toBe("report_locked");
+      expect(second.code).toBe(200);
+      expect(second.body).toMatchObject({ already: true, published: true, email_sent: true });
       expect(events.filter((e) => e.event === "report_sent").length).toBe(1);
     });
   });

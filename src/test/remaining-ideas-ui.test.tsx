@@ -184,11 +184,12 @@ describe("remaining ideas: /cleaner", () => {
     expect(finish).toBeDisabled();
   });
 
-  it("idea 13: Finish is enabled once every room has before + after photos", async () => {
+  it("idea 13: Finish is enabled once every room has a result and its after photo", async () => {
     cleanerFixture = makeCleanerView({
-      photos: [photo("b1", "Kitchen", "before"), photo("a1", "Kitchen", "after")],
+      photos: [photo("a1", "Kitchen", "after")],
     });
     openCleaner();
+    fireEvent.click(await screen.findByRole("radio", { name: "Complete" }));
     const finish = await screen.findByRole("button", { name: "Finish & send report" });
     await waitFor(() => expect(finish).toBeEnabled());
   });
@@ -196,14 +197,14 @@ describe("remaining ideas: /cleaner", () => {
   it("idea 6: a held report tells the cleaner it waits for owner review", async () => {
     cleanerFixture = makeCleanerView({ report_status: "submitted", report_held: true });
     openCleaner();
-    expect(await screen.findByText(/waiting for the owner to review the client's issue/)).toBeInTheDocument();
-    expect(screen.queryByText("Report received — the owner will share it with the client.")).not.toBeInTheDocument();
+    expect(await screen.findByText(/waiting for the owner to review the issue/)).toBeInTheDocument();
+    expect(screen.queryByText("Gatehouse received your report. Client email has not been confirmed.")).not.toBeInTheDocument();
   });
 
   it("idea 6: a normal submission keeps the usual 'Report received' copy", async () => {
     cleanerFixture = makeCleanerView({ report_status: "submitted", report_held: false });
     openCleaner();
-    expect(await screen.findByText("Report received — the owner will share it with the client.")).toBeInTheDocument();
+    expect(await screen.findByText("Gatehouse received your report. Client email has not been confirmed.")).toBeInTheDocument();
   });
 
   it("idea 12: returning to the tab refetches, and the page shows when it was updated", async () => {

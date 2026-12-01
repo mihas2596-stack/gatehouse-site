@@ -6,7 +6,7 @@ import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } f
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock } from "@/components/ReportContent";
+import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -104,7 +104,6 @@ const STATE_HEADLINE: Record<string, string> = {
 };
 
 type ReportPhoto = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
-type ReportChecklist = { rooms: Array<{ name: string; items: Array<{ label: string; done: boolean }>; skip_reason?: string }>; problem_note?: string };
 type ReportData = {
   ok: boolean;
   state: string;
@@ -112,7 +111,7 @@ type ReportData = {
   // read-only — the page shows a banner and hides every action button.
   preview?: boolean;
   photo_items?: ReportPhoto[];
-  checklist?: ReportChecklist | null;
+  checklist?: ReportChecklistData | null;
   amount?: string | null;
   deadline?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
@@ -438,7 +437,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   const isWaived = rep.state === "waived";
   // Rooms that appear in the report, for the issue-form room picker —
   // only real rooms, plus "Other / not listed" (shared IssueForm).
-  const reportRooms = Array.from(new Set((rep.photo_items ?? []).map((p) => p.room).filter(Boolean) as string[]));
+  const reportRooms = Array.from(new Set([...(rep.checklist?.rooms ?? []).map((r) => r.name), ...(rep.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
   // H17: "before" photos may be absent (e.g. QA-era reports) — say so
   // instead of letting the client compare a "before" that isn't there.
   const hasAfterPhotos = (rep.photo_items ?? []).some((p) => p.kind === "after");
@@ -617,7 +616,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           ) : (
             <>
               <p id="issue-payment-effect" className="mb-2 text-sm">Approving closes your concern and charges your saved card.</p>
-              <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve" })}>
+              <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve", resolve_issue: true })}>
                 {busy ? "Processing payment…" : rep.issue_decision.decision === "payment_requested" && rep.amount ? `Approve & Pay ${rep.amount}` : rep.amount ? `Resolve issue & pay ${rep.amount}` : "Everything is fine now — approve"}
               </Button>
             </>
@@ -681,7 +680,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           )
         }
       />
-      {hasAfterPhotos && !hasBeforePhotos && (
+      {hasAfterPhotos && !hasBeforePhotos && !rep.checklist?.rooms.some((r) => r.result) && (
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
       {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (

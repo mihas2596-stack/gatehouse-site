@@ -3,7 +3,7 @@ import { resolveLinkToken } from "@/lib/tokenStrip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
-import { Camera, CheckCircle, AlertTriangle, Loader2, Trash2, ImagePlus } from "lucide-react";
+import { CheckCircle, AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -21,19 +21,9 @@ import { createAutosaveQueue, type AutosaveState } from "@/lib/autosaveQueue";
 import ClientContact from "@/components/ClientContact";
 import { photoBlocked } from "@/lib/photoPolicy";
 
-type ChecklistItem = { label: string; done: boolean };
-type ChecklistRoom = { name: string; items: ChecklistItem[]; skip_reason?: string };
-type Checklist = { rooms: ChecklistRoom[]; problem_note?: string; submitted_at?: string };
-
-type Photo = {
-  id: string;
-  room: string;
-  kind: string;
-  note: string | null;
-  created_at: string;
-  url: string | null;
-  thumb_url?: string | null;
-};
+import { roomNeeds, skipNeedsOwner, type Checklist, type CleanerConcern } from "../../api/_room_report";
+import CleanerRoom, { type CleanerPhoto as Photo, type UploadState } from "@/components/CleanerRoom";
+import VisitGuide from "@/components/VisitGuide";
 
 type CleanerView = {
   ok: boolean;
@@ -75,30 +65,6 @@ type CleanerView = {
   error?: string;
 };
 
-type UploadState = {
-  room: string;
-  kind: "before" | "after";
-  label: string;
-  status: "working" | "error";
-  error?: string;
-  file?: File;
-  uploaded?: { path: string; blob: Blob };
-};
-
-// A room is photo-complete only when it has a before photo AND an after
-// photo. A set skip_reason excuses the whole room, and so does the
-// client's do-not-photograph list for that room. The server enforces
-// the same rule (api/cleaner.ts missingRooms); the client blocks in
-// submit() too, so the cleaner sees which photo is missing.
-type RoomPhotoStatus = { beforeOk: boolean; afterOk: boolean; ready: boolean };
-const roomPhotoStatus = (room: ChecklistRoom, photos: Photo[], noPhotoHere: boolean): RoomPhotoStatus => {
-  const excused = Boolean(room.skip_reason) || noPhotoHere;
-  const beforeOk = excused || photos.some((p) => p.room === room.name && p.kind === "before");
-  const afterOk = excused || photos.some((p) => p.room === room.name && p.kind === "after");
-  return { beforeOk, afterOk, ready: beforeOk && afterOk };
-};
-
-
 const Cleaner = () => {
   const [searchParams] = useSearchParams();
   // One-time link token: resolved from the URL once, then stripped from
@@ -124,6 +90,7 @@ const Cleaner = () => {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
   const [submitError, setSubmitError] = useState("");
   const [missing, setMissing] = useState<string[]>([]);
   // K06: visible autosave status — "Saved" only after the server confirms.
@@ -282,7 +249,7 @@ const Cleaner = () => {
   const optimisticBlobUrls = useRef<Set<string>>(new Set());
 
   const uploadPhoto = async (room: string, kind: "after" | "before", file: File, uploaded?: UploadState["uploaded"]) => {
-    if (photoBlocked(data?.visit.no_photo_zones, room)) return;
+    if (photoBlocked(data?.visit.no_photo_zones, room) || checklist.rooms.find((r) => r.name === room)?.no_photos) return;
     const tempId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const signature = `${room}|${kind}|${file.name}|${file.size}|${file.lastModified}`;
     if (seenFiles.current.has(signature)) {
@@ -301,7 +268,7 @@ const Cleaner = () => {
       if (!uploaded) {
         const blob = await convertToJpeg(file);
         const sign = await post({ action: "photo_sign", room, kind });
-        if (sign.error === "photo_not_allowed") throw new Error("The client asked for no photos in this room. Use the reason field instead.");
+        if (sign.error === "photo_not_allowed") throw new Error("The client asked for no photos in this room. Record the room result without a photo.");
         if (!sign.ok || typeof sign["upload_url"] !== "string" || typeof sign["storage_path"] !== "string") {
           throw new Error("Couldn't start the upload. Check your connection and retry.");
         }
@@ -320,7 +287,7 @@ const Cleaner = () => {
         storage_path: uploaded.path,
       });
       if (!reg.ok) {
-        if (reg.error === "photo_not_allowed") throw new Error("The client asked for no photos in this room. Use the reason field instead.");
+        if (reg.error === "photo_not_allowed") throw new Error("The client asked for no photos in this room. Record the room result without a photo.");
         if (reg.error === "invalid_photo_file") {
           throw new Error("That file isn't a usable photo (JPG/PNG/HEIC, up to 15 MB). Please pick another one.");
         }
@@ -428,26 +395,18 @@ const Cleaner = () => {
       setSubmitError("This visit has no rooms listed yet — reload the page; if the list is still empty, contact the office.");
       return;
     }
-    // Client-side before-photo gate: a room is ready only when it has a
-    // before photo (or a reason / no-photo zone) AND an after photo
-    // (or a reason / no-photo zone). Block here so the cleaner sees
-    // which photo is missing instead of sending a report with no
-    // before/after comparison. The server enforces the same rule and
-    // stays the backstop.
-    const statuses = checklist.rooms.map((r) => ({
-      name: r.name,
-      ...roomPhotoStatus(r, photos, photoBlocked(data?.visit.no_photo_zones ?? null, r.name)),
-    }));
-    const notReady = statuses.filter((s) => !s.ready);
-    if (notReady.length > 0) {
-      setMissing(notReady.map((s) => s.name));
-      setSubmitError(
-        notReady.some((s) => !s.beforeOk)
-          ? "Some rooms still need a before photo (or a reason they were skipped):"
-          : "Some rooms still need an after photo (or a reason they were skipped):",
-      );
+    if (sending.current) return;
+    if (checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns))) {
+      setSubmitError("This report is on hold. Check the room for a response from Gatehouse.");
       return;
     }
+    const incomplete = checklist.rooms.filter((r) => roomNeeds(r, photos, data?.visit.no_photo_zones));
+    if (incomplete.length) {
+      setMissing(incomplete.map((r) => r.name));
+      setSubmitError("Check the room result, reason, or after photo.");
+      return;
+    }
+    sending.current = true;
     setBusy(true);
     setSubmitError("");
     setSubmitStale(false);
@@ -473,6 +432,8 @@ const Cleaner = () => {
         ...(revisionRef.current ? { checklist_revision: revisionRef.current } : {}),
       });
       if (r.ok) {
+        setData((d) => d ? { ...d, editable: false, report_status: r.published ? "sent" : "submitted",
+          report_bounced: Boolean(r.published && (!r.email_sent || r.delivery_unconfirmed)), report_held: r.held === true } : d);
         await load();
         return;
       }
@@ -486,9 +447,12 @@ const Cleaner = () => {
         setSubmitError("This checklist changed in another tab — reload the page to see the latest version before sending the report.");
         return;
       }
+      if (r.error === "owner_decision_required") {
+        setSubmitError("Wait for the owner’s decision before sending."); await load(); return;
+      }
       if (r.error === "rooms_incomplete" && Array.isArray(r["missing"])) {
         setMissing(r["missing"] as string[]);
-        setSubmitError("Some rooms still need a photo or a reason they were skipped:");
+        setSubmitError("Check each room’s result, reason, and required after photo:");
         return;
       }
       // 16.11: the server's date gate is the backstop for the disabled
@@ -506,9 +470,21 @@ const Cleaner = () => {
       // retry so a repeat cannot create a second action.
       setSubmitError("Couldn't reach the server — we don't know whether the report was sent. We're reloading the latest saved state; check it before sending the report again.");
       await load();
-    } finally {
-      setBusy(false);
-    }
+    } finally { sending.current = false; setBusy(false); }
+  };
+
+  const contactOwner = async (concern: CleanerConcern) => {
+    if (sending.current) return false;
+    sending.current = true;
+    setBusy(true);
+    try {
+      if (!await saver.flush()) return false;
+      const reply = await post({ action: "contact_gatehouse", concern_id: concern.id, kind: concern.kind, room: concern.room, note: concern.note });
+      if (reply.ok) setChecklist((current) => ({ ...current, concerns: [...(current.concerns ?? []).filter((c) => c.id !== concern.id), concern] }));
+      await load();
+      return reply.ok;
+    } catch { await load(); return false; }
+    finally { sending.current = false; setBusy(false); }
   };
 
   const fmtDate = (iso: string | null): string => {
@@ -596,14 +572,11 @@ const Cleaner = () => {
   // room exists and is ready. (The server now seeds the standard
   // scope for a legacy row without a checklist, so 0 rooms should not
   // normally happen; this is the backstop.)
-  const allRoomsReady = checklist.rooms.length > 0 && checklist.rooms.every((r) =>
-    roomPhotoStatus(r, photos, photoBlocked(data?.visit.no_photo_zones ?? null, r.name)).ready,
-  );
-  // Item 12: counts for the Finish button label (shared with section 3).
+  const unfinished = checklist.rooms.filter((r) => roomNeeds(r, photos, v.no_photo_zones));
+  const notReadyCount = unfinished.length;
+  const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
+  const waitingForOwner = checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
-  const notReadyCount = checklist.rooms.filter((r) =>
-    !roomPhotoStatus(r, photos, photoBlocked(data?.visit.no_photo_zones ?? null, r.name)).ready,
-  ).length;
   // Cabinets audit (fix 2): once the report is submitted the
   // "arrival window to be agreed" is stale history — show the date
   // alone instead of a window that will never be agreed.
@@ -622,7 +595,10 @@ const Cleaner = () => {
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
       <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6">
         <p className="text-base font-semibold tracking-wide text-primary mb-1">GATEHOUSE HOME CLEANING</p>
-        <h1 className="font-heading text-3xl font-bold mb-1">Your cleaning job</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="font-heading text-3xl font-bold mb-1">Your cleaning job</h1>
+          <VisitGuide />
+        </div>
         <p className="text-lg text-foreground">
           {`${fmtDate(v.date)}${windowLabel ? ` · ${windowLabel}` : ""}`}
         </p>
@@ -693,6 +669,7 @@ const Cleaner = () => {
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
           <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
+          <p className="text-sm text-muted-foreground">Bring your supplies. Check entry, pet notes, and photo restrictions before you leave.</p>
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>
@@ -786,7 +763,7 @@ const Cleaner = () => {
           {/* Cabinets audit (fix 4): Call / Text as real 44px tap
               zones, not inline text links. */}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="tel:+17705258599">Call Gatehouse (owner Nick)</a>{" or "}
-          <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a>{" — (770) 525-8599 — for entry problems, damage you find, or anything that goes wrong mid-job."}</p>
+          <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a>{" — (770) 525-8599 — if the client can’t help you get in. For damage or a skipped room, use Contact Gatehouse in that room."}</p>
 
         {!locked && saveState !== "idle" && (
           <p className="text-base text-muted-foreground mt-4" role="status">
@@ -817,10 +794,7 @@ const Cleaner = () => {
             never used for marketing without separate consent.
           </p>
           <p className="text-base text-muted-foreground mt-2">
-            Take a “before” photo of each area before you start, and an “after” photo when
-            you finish — from a similar angle, so the client can compare. Add a close-up only
-            where it helps (inside the oven, a stain you couldn&apos;t remove, damage you found).
-            A photo counts as uploaded only when it appears above with its picture.
+            Take one clear after photo of each room you cleaned where photos are allowed. Use a before photo only for damage you found before cleaning.
           </p>
         </details>
 
@@ -842,12 +816,12 @@ const Cleaner = () => {
             <CheckCircle className="w-10 h-10 text-sage-foreground mx-auto mb-2" strokeWidth={1.5} />
             {data.report_held ? (
               <>
-                <p className="font-semibold">Report received — it&apos;s waiting for the owner to review the client&apos;s issue.</p>
+                <p className="font-semibold">Report received — it&apos;s waiting for the owner to review the issue.</p>
                 <p className="text-base text-muted-foreground">The owner will review it and let you know if anything needs a second look.</p>
               </>
             ) : (
               <>
-                <p className="font-semibold">Report received — the owner will share it with the client.</p>
+                <p className="font-semibold">Gatehouse received your report. Client email has not been confirmed.</p>
                 <p className="text-base text-muted-foreground">You&apos;re done here — thank you!</p>
               </>
             )}
@@ -855,7 +829,7 @@ const Cleaner = () => {
         )}
         {data.report_status === "sent" && data.report_bounced && (
           <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-4 mt-4 text-center">
-            <p className="font-semibold">Sending failed — the client never got this report.</p>
+            <p className="font-semibold">Report saved. Client email delivery is unconfirmed.</p>
             <p className="text-base text-muted-foreground">The owner will re-send it. You don&apos;t need to do anything.</p>
           </div>
         )}
@@ -900,7 +874,7 @@ const Cleaner = () => {
                 <div key={room.name} ref={(el) => { roomRefs.current[room.name] = el; }} className="rounded-xl border border-border bg-card p-4 scroll-mt-24">
                   <h2 className="font-heading text-xl font-bold mb-2">{room.name}</h2>
                   {room.skip_reason && (
-                    <p className="text-base text-muted-foreground mb-2">No photos — {room.skip_reason}</p>
+                    <p className="text-base text-muted-foreground mb-2">Room note — {room.skip_reason}</p>
                   )}
                   <div className="grid grid-cols-3 gap-2">
                     {roomPhotos.map((ph) => {
@@ -933,288 +907,22 @@ const Cleaner = () => {
           </div>
         )}
 
-        {!locked && checklist.rooms.length > 0 && (
-          <div className="rounded-xl border border-border bg-card p-4 mt-4">
-            {(() => {
-              const ready = checklist.rooms.filter((r) =>
-                roomPhotoStatus(r, photos, photoBlocked(v.no_photo_zones, r.name)).ready,
-              ).length;
-              return (
-                <>
-                  <h2 className="font-heading text-xl font-bold mb-2">2. Clean each room</h2>
-                  <p className="text-base font-semibold mb-2">
-                    {`Rooms ready: ${ready} of ${checklist.rooms.length}`}
-                  </p>
-                  <div className="h-2 rounded bg-muted overflow-hidden">
-                    <div
-                      className="h-full bg-primary transition-all"
-                      style={{ width: `${checklist.rooms.length ? (ready / checklist.rooms.length) * 100 : 0}%` }}
-                    />
-                  </div>
-                  <p className="text-base text-muted-foreground mt-2">
-                    Open a room: take a before photo, complete the tasks, then add an after photo. If a task cannot be completed, add a note for Gatehouse. If photos are not allowed, give a reason.
-                  </p>
-                </>
-              );
-            })()}
-          </div>
-        )}
-
-        {!locked &&
-          checklist.rooms.map((room, roomIdx) => {
-            const roomPhotos = photos.filter((p) => p.room === room.name);
-            const beforePhotos = roomPhotos.filter((p) => p.kind === "before");
-            const afterPhotos = roomPhotos.filter((p) => p.kind === "after");
-            const beforeCount = beforePhotos.length;
-            const afterCount = afterPhotos.length;
-            const noPhotoHere = photoBlocked(v.no_photo_zones, room.name);
-            const { beforeOk, afterOk, ready } = roomPhotoStatus(room, photos, noPhotoHere);
-            const beforeUploads = Object.values(uploads).filter((u) => u.room === room.name && u.kind === "before");
-            const afterUploads = Object.values(uploads).filter((u) => u.room === room.name && u.kind === "after");
-            const photoThumb = (p: Photo) => (
-              <div key={p.id} className="relative">
-                {p.url ? (
-                  <img
-                    src={p.thumb_url ?? p.url}
-                    alt={`${room.name} ${p.kind}`}
-                    className="rounded-lg object-cover w-full h-24"
-                    loading="lazy"
-                    onError={(e) => { if (p.thumb_url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }}
-                  />
-                ) : (
-                  <div className="rounded-lg bg-muted w-full h-24" />
-                )}
-                <span className="absolute left-1 top-1 text-[10px] bg-black/60 text-white px-1.5 py-0.5 rounded">
-                  {p.kind === "before" ? "Before" : "After"}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Remove photo"
-                  className="absolute right-1 top-1 flex min-h-[44px] min-w-[44px] items-center justify-center bg-black/60 text-white rounded p-1"
-                  onClick={() => setPendingDelete(p)}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            );
-            const uploadError = ([tempId, u]: [string, UploadState]) => (
-              <div key={tempId} className="mb-2 flex items-start gap-2 mt-2">
-                <p className="text-base text-destructive flex-1" role="alert">{u.error}</p>
-                {u.file && (
-                  <button type="button" className="min-h-[44px] px-2 text-base underline shrink-0" onClick={() => retryUpload(tempId)}>
-                    Retry
-                  </button>
-                )}
-                <button type="button" className="min-h-[44px] px-2 text-base text-muted-foreground shrink-0" onClick={() => dismissUpload(tempId)}>
-                  Dismiss
-                </button>
-              </div>
-            );
-            return (
-              <details key={room.name} ref={(el) => { roomRefs.current[room.name] = el; }} open={openRoom === undefined ? roomIdx === 0 : openRoom === room.name} className="rounded-xl border border-border bg-card p-4 mt-4 scroll-mt-24">
-                <summary aria-expanded={openRoom === undefined ? roomIdx === 0 : openRoom === room.name} className="flex min-h-[48px] flex-wrap items-center justify-between gap-3 cursor-pointer list-none" onClick={(e) => { e.preventDefault(); const isOpen = openRoom === undefined ? roomIdx === 0 : openRoom === room.name; setOpenRoom(isOpen ? null : room.name); if (!isOpen) requestAnimationFrame(() => scrollToRoom(room.name)); }}>
-                  <span className="flex flex-col">
-                    <span className="font-heading text-xl font-bold">{room.name}</span>
-                    <span className="text-sm text-muted-foreground">Room {roomIdx + 1} of {checklist.rooms.length}</span>
-                  </span>
-                  <span className="flex flex-wrap items-center gap-2">
-                    {room.skip_reason ? (
-                      <span className="text-base bg-sky-100 text-sky-900 px-2 py-0.5 rounded font-semibold">Reason added</span>
-                    ) : ready ? (
-                      <span className="text-base bg-green-100 text-green-900 px-2 py-0.5 rounded font-semibold">Photo ready ✓</span>
-                    ) : noPhotoHere ? (
-                      <span className="text-base bg-amber-100 text-amber-900 px-2 py-0.5 rounded font-semibold">No photos — add a reason</span>
-                    ) : !beforeOk ? (
-                      <span className="text-base bg-amber-100 text-amber-900 px-2 py-0.5 rounded font-semibold">Take before photo</span>
-                    ) : (
-                      <span className="text-base bg-amber-100 text-amber-900 px-2 py-0.5 rounded font-semibold">Add after photo</span>
-                    )}
-                    <span className="text-base text-primary underline">{(openRoom === undefined ? roomIdx === 0 : openRoom === room.name) ? "Hide" : "Open"}</span>
-                  </span>
-                </summary>
-
-                {/* Step 1 — before photo (or a reason). The checklist stays locked until this step is done. */}
-                <div className="mt-3">
-                  <p className="text-base font-semibold mb-2">Step 1 — Before photo</p>
-                  {noPhotoHere && (
-                    <p className="text-base text-destructive">This room is on the client&apos;s do-not-photograph list — use the reason field below instead of a photo.</p>
-                  )}
-                  {(beforePhotos.length > 0 || beforeUploads.some((u) => u.status === "working")) && (
-                    <div className="grid grid-cols-3 gap-2 mb-3 mt-2">
-                      {beforePhotos.map(photoThumb)}
-                      {beforeUploads.filter((u) => u.status === "working").map((u, i) => (
-                        <div key={i} className="rounded-lg bg-muted w-full h-24 flex items-center justify-center">
-                          <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {!noPhotoHere && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="flex-1 rounded-lg focus-within:ring-2 focus-within:ring-ring">
-                        <span className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-primary text-primary-foreground px-3 py-2.5 text-base font-medium cursor-pointer">
-                          <Camera className="w-4 h-4" /> Take BEFORE photo
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          className="sr-only"
-                          disabled={busy || noPhotoHere}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) void uploadPhoto(room.name, "before", f);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
-                      <label className="flex-1 rounded-lg focus-within:ring-2 focus-within:ring-ring">
-                        <span className="flex min-h-[44px] items-center justify-center rounded-lg border border-border px-3 py-2.5 text-base cursor-pointer">Gallery (before)</span>
-                        <input type="file" accept="image/*" multiple className="sr-only" disabled={busy || noPhotoHere} onChange={(e) => { for (const file of Array.from(e.target.files ?? [])) void uploadPhoto(room.name, "before", file); e.target.value = ""; }} />
-                      </label>
-                    </div>
-                  )}
-                  {Object.entries(uploads)
-                    .filter(([, u]) => u.room === room.name && u.kind === "before" && u.status === "error")
-                    .map(uploadError)}
-                  {/* LB-39: the reason field stays visible once both
-                      photos are in — a cleaner who decides to add a
-                      reason afterwards must still find the field. */}
-                  <div className="mt-3">
-                      <label className="block text-base font-medium mb-1" htmlFor={`skip-${room.name}`}>
-                        No photo for this room? Tell us why
-                      </label>
-                      <input
-                        id={`skip-${room.name}`}
-                        type="text"
-                        className="w-full border border-border rounded-lg px-3 py-2 bg-background text-base"
-                        disabled={busy}
-                        placeholder="e.g. Room wasn't part of this visit"
-                        value={room.skip_reason ?? ""}
-                        onChange={(e) => {
-                          const rooms = checklist.rooms.map((r) =>
-                            r.name === room.name ? { ...r, skip_reason: e.target.value } : r,
-                          );
-                          saveChecklist({ ...checklist, rooms });
-                        }}
-                      />
-                    </div>
-                </div>
-
-                {/* Step 2 — checklist, locked until the before step is done. */}
-                <div className="mt-4">
-                  <p className="text-base font-semibold mb-2">Step 2 — Clean the room</p>
-                  {!beforeOk && (
-                    <p className="text-base text-muted-foreground mb-2">
-                      {noPhotoHere ? "Add a reason in Step 1 to unlock the checklist." : "Take a before photo in Step 1 to unlock the checklist."}
-                    </p>
-                  )}
-                  <div className="space-y-2 mb-3">
-                    {room.items.map((item, idx) => (
-                      <label key={idx} className="flex min-h-[44px] items-center gap-3 text-base cursor-pointer">
-                        <input
-                          type="checkbox"
-                          className="mt-0.5 h-5 w-5 accent-primary"
-                          disabled={busy || !beforeOk}
-                          checked={item.done}
-                          onChange={(e) => {
-                            const rooms = checklist.rooms.map((r) =>
-                              r.name === room.name
-                                ? { ...r, items: r.items.map((it, i) => (i === idx ? { ...it, done: e.target.checked } : it)) }
-                                : r,
-                            );
-                            saveChecklist({ ...checklist, rooms });
-                          }}
-                        />
-                        <span>{item.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Step 3 — after photo. */}
-                <div className="mt-4">
-                  <p className="text-base font-semibold mb-2">Step 3 — After photo</p>
-                  {(afterPhotos.length > 0 || afterUploads.some((u) => u.status === "working")) && (
-                    <div className="grid grid-cols-3 gap-2 mb-3">
-                      {afterPhotos.map(photoThumb)}
-                      {afterUploads.filter((u) => u.status === "working").map((u, i) => (
-                        <div key={i} className="rounded-lg bg-muted w-full h-24 flex items-center justify-center">
-                          <Loader2 className="w-5 h-5 animate-spin text-muted-foreground" />
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {!noPhotoHere && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="flex-1 rounded-lg focus-within:ring-2 focus-within:ring-ring">
-                        <span className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-primary text-primary-foreground px-3 py-2.5 text-base font-medium cursor-pointer">
-                          <Camera className="w-4 h-4" /> Take AFTER photo
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          className="sr-only"
-                          disabled={busy || noPhotoHere}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) void uploadPhoto(room.name, "after", f);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
-                      <label className="flex-1 rounded-lg focus-within:ring-2 focus-within:ring-ring">
-                        <span className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-border px-3 py-2.5 text-base font-medium cursor-pointer">
-                          <ImagePlus className="w-4 h-4" /> Gallery (after)
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          className="sr-only"
-                          disabled={busy || noPhotoHere}
-                          onChange={(e) => {
-                            const files = Array.from(e.target.files ?? []);
-                            for (const f of files) void uploadPhoto(room.name, "after", f);
-                            e.target.value = "";
-                          }}
-                        />
-                      </label>
-                    </div>
-                  )}
-                  {Object.entries(uploads)
-                    .filter(([, u]) => u.room === room.name && u.kind === "after" && u.status === "error")
-                    .map(uploadError)}
-                  {afterCount === 0 && !room.skip_reason && (
-                    <p className="text-base text-muted-foreground mt-2">No after photo yet — take one above, or add a reason in Step 1.</p>
-                  )}
-                </div>
-
-                {missing.includes(room.name) && (
-                  <p className="text-base text-destructive mt-2" role="alert">
-                    {!beforeOk
-                      ? "This room still needs a before photo (or a reason)."
-                      : !afterOk
-                        ? "This room still needs an after photo (or a reason)."
-                        : "This room still needs a photo or a reason."}
-                  </p>
-                )}
-                {/* Item 11: once a room is ready, one tap moves to the
-                    next room — no hunting through the list. */}
-                {ready && roomIdx < checklist.rooms.length - 1 && (
-                  <Button variant="outline" size="lg" className="w-full mt-4 min-h-[48px]" onClick={() => {
-                    const next = checklist.rooms[roomIdx + 1];
-                    if (!next) return;
-                    setOpenRoom(next.name);
-                    requestAnimationFrame(() => scrollToRoom(next.name));
-                  }}>
-                    Next room — {checklist.rooms[roomIdx + 1]?.name}
-                  </Button>
-                )}
-              </details>
-            );
-          })}
+        {!locked && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
+          <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
+          <p className="mt-2">Rooms ready: {checklist.rooms.length - notReadyCount} of {checklist.rooms.length}</p>
+          <p className="mt-1 text-muted-foreground">Open any booked room. Check the work, choose one result, and add an after photo where allowed.</p>
+        </div>}
+        {!locked && checklist.rooms.map((room, i) => {
+          const open = openRoom === undefined ? i === 0 : openRoom === room.name;
+          const selectRoom = (name: string) => { setOpenRoom(name); requestAnimationFrame(() => scrollToRoom(name)); };
+          const next = checklist.rooms[i + 1];
+          return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
+            setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
+            photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} concerns={checklist.concerns ?? []}
+            busy={busy} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
+            upload={(kind, file) => void uploadPhoto(room.name, kind, file)} uploads={uploads} retry={retryUpload} dismiss={dismissUpload}
+            remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
+        })}
 
         {!locked && (
           <>
@@ -1228,7 +936,7 @@ const Cleaner = () => {
                 className="w-full border border-border rounded-lg px-3 py-2 bg-background text-base"
                 rows={3}
                 disabled={busy}
-                placeholder="Damage you found, a room you couldn't access, supplies missing…"
+                placeholder="For example, supplies to bring next time"
                 value={checklist.problem_note ?? ""}
                 onChange={(e) => saveChecklist({ ...checklist, problem_note: e.target.value })}
               />
@@ -1258,36 +966,17 @@ const Cleaner = () => {
                 Photos are still uploading — Finish will unlock when they are done.
               </p>
             )}
-            {(() => {
-              const statuses = checklist.rooms.map((r) => ({
-                name: r.name,
-                ...roomPhotoStatus(r, photos, photoBlocked(v.no_photo_zones, r.name)),
-              }));
-              const missingRooms = statuses.filter((s) => !s.ready).map((s) => s.name);
-              const missingBefore = statuses.filter((s) => !s.beforeOk).map((s) => s.name);
-              const missingAfter = statuses.filter((s) => s.beforeOk && !s.afterOk).map((s) => s.name);
-              const uploading = uploadingCount;
-              return (
-                <div className="rounded-xl border border-border bg-card p-4 mt-4 text-base" role="status">
-                  <h2 className="font-heading text-xl font-bold mb-2">3. Finish your job</h2>
-                  {/* MA-03: 0 rooms is a blocked state with an
-                      explanation, never "0 of 0 — everything is ready". */}
-                  {checklist.rooms.length === 0 ? (
-                    <p className="text-destructive">No rooms listed for this visit yet — reload the page; if the list is still empty, contact the office.</p>
-                  ) : (
-                    <p>{`Rooms ready: ${checklist.rooms.length - missingRooms.length} of ${checklist.rooms.length}`}</p>
-                  )}
-                  {missingBefore.length > 0 && <p className="text-destructive">Still need a before photo (or a reason): {missingBefore.join(", ")}</p>}
-                  {missingAfter.length > 0 && <p className="text-destructive">Still need an after photo (or a reason): {missingAfter.join(", ")}</p>}
-                  {uploading > 0 && <p>Photos still uploading: {uploading} — Finish unlocks when they are done.</p>}
-                  {checklist.rooms.length > 0 && missingRooms.length === 0 && uploading === 0 && !isFutureVisit && <p>Everything is ready — Finish will send the report.</p>}
-                  {isFutureVisit && <p>{`This visit is on ${fmtDate(v.date)} — Finish unlocks after the visit.`}</p>}
-                </div>
-              );
-            })()}
+            <div className="mt-4 rounded-xl border bg-card p-4" role="status">
+              <h2 className="font-heading text-xl font-bold">3. Finish your job</h2>
+              <p className="my-2">Gather your supplies and secure the home as instructed.</p>
+              {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
+              {unfinished.map((room) => <p key={room.name}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</p>)}
+              {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
+              {allRoomsReady && !uploadingCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
+            </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {busy
                 ? "Sending report…"
                 : isFutureVisit
@@ -1301,7 +990,7 @@ const Cleaner = () => {
                         : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">
-              Your work saves automatically. Finish sends the report, or passes it to Gatehouse if review is needed.
+              Your work saves automatically. Wait for confirmation after sending.
             </p>
           </>
         )}
@@ -1314,7 +1003,7 @@ const Cleaner = () => {
           <AlertDialogHeader>
             <AlertDialogTitle>Remove this photo?</AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingDelete ? `This removes the ${pendingDelete.kind} photo for ${pendingDelete.room}. The room will need a new photo (or a reason) before the report can be sent.` : ""}
+              {pendingDelete ? `This removes the ${pendingDelete.kind} photo for ${pendingDelete.room}. If this is the only required after photo, add a replacement before sending.` : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

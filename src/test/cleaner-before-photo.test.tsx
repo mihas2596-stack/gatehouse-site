@@ -11,7 +11,7 @@ type PhotoFixture = { id: string; room: string; kind: string; url: string; note:
 const photo = (id: string, room: string, kind: string): PhotoFixture =>
   ({ id, room, kind, url: "/fixture.jpg", note: null, created_at: "2026-11-03" });
 
-type RoomFixture = { name: string; items: { label: string; done: boolean }[]; skip_reason?: string };
+type RoomFixture = { result?: "complete" | "partial" | "skipped"; name: string; items: { label: string; done: boolean }[]; skip_reason?: string };
 const makeView = (overrides: {
   no_photo_zones?: string | null;
   rooms?: RoomFixture[];
@@ -53,11 +53,11 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const open = () => render(<StrictMode><HelmetProvider><MemoryRouter initialEntries={["/cleaner?ct=test-cleaner-token"]}><Cleaner /></MemoryRouter></HelmetProvider></StrictMode>);
 
-describe("cleaner before-photo flow", () => {
+describe("cleaner room outcomes and uploads", () => {
   it("retries an unconfirmed registration using the original upload", async () => {
     loseRegisterResponse = true;
     const { container } = open();
-    await screen.findByRole("checkbox", { name: "Counters wiped" });
+    await screen.findByRole("radio", { name: "Complete" });
     const file = new File(["test"], "kitchen.jpg", { type: "image/jpeg" });
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
@@ -67,86 +67,56 @@ describe("cleaner before-photo flow", () => {
     expect(registrations[1].storage_path).toBe(registrations[0].storage_path);
   });
 
-  it("checklist is disabled until a before photo exists, and the before step comes first", async () => {
-    const { container } = open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-    expect(checkbox).toBeDisabled();
-    expect(screen.getByText("Take before photo")).toBeInTheDocument();
-    expect(screen.getByText("Take a before photo in Step 1 to unlock the checklist.")).toBeInTheDocument();
-    expect(screen.getAllByText("Rooms ready: 0 of 1")).toHaveLength(2);
-    // DOM order: Step 1 (before) -> Step 2 (tasks) -> Step 3 (after).
-    const text = container.textContent ?? "";
-    expect(text.indexOf("Take BEFORE photo")).toBeGreaterThan(-1);
-    expect(text.indexOf("Take BEFORE photo")).toBeLessThan(text.indexOf("Counters wiped"));
-    expect(text.indexOf("Counters wiped")).toBeLessThan(text.indexOf("Take AFTER photo"));
-    // The reason field lives in Step 1 and is reachable with no before photo.
-    expect(screen.getByLabelText("No photo for this room? Tell us why")).toBeInTheDocument();
-    expect(screen.getByText(/No after photo yet/)).toBeInTheDocument();
-  });
-
-  it("a room with only an after photo is not ready and Finish is disabled naming the before photo", async () => {
-    fixture = makeView({ photos: [photo("photo-1", "Kitchen", "after")] });
+  it("shows task hints and never infers a result from two old photos", async () => {
+    fixture = makeView({ photos: [photo("old-b", "Kitchen", "before"), photo("old-a", "Kitchen", "after")] });
     open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-    expect(checkbox).toBeDisabled();
-    expect(screen.getAllByText("Rooms ready: 0 of 1")).toHaveLength(2);
-    expect(screen.getByText("Still need a before photo (or a reason): Kitchen")).toBeInTheDocument();
-    // Idea 13: Finish is disabled while rooms are not ready, so the
-    // submit error is never reached by tapping it.
+    const complete = await screen.findByRole("radio", { name: "Complete" });
+    expect(complete).not.toBeChecked();
+    expect(screen.getByText("Counters wiped")).toBeVisible();
     expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Complete 1 more room" }));
-    expect(posts.filter((p) => p.action === "submit")).toHaveLength(0);
-  });
-
-  it("a room with only a before photo unlocks the checklist but Finish is still disabled", async () => {
-    fixture = makeView({ photos: [photo("photo-0", "Kitchen", "before")] });
-    open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-    expect(checkbox).toBeEnabled();
-    expect(screen.getAllByText("Rooms ready: 0 of 1")).toHaveLength(2);
-    expect(screen.getByText("Still need an after photo (or a reason): Kitchen")).toBeInTheDocument();
-    // Idea 13: Finish stays disabled until the after photo exists.
-    expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Complete 1 more room" }));
-    expect(posts.filter((p) => p.action === "submit")).toHaveLength(0);
-  });
-
-  it("a set reason unlocks the checklist and satisfies both photo requirements", async () => {
-    fixture = makeView({ rooms: [{ name: "Kitchen", items: [{ label: "Counters wiped", done: false }], skip_reason: "Room wasn't part of this visit" }] });
-    open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-    expect(checkbox).toBeEnabled();
-    expect(screen.getAllByText("Rooms ready: 1 of 1")).toHaveLength(2);
-    expect(screen.getByText("Reason added")).toBeInTheDocument();
+    fireEvent.click(complete);
     fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
     await waitFor(() => expect(posts.filter((p) => p.action === "submit")).toHaveLength(1));
   });
 
-  it("a room on the do-not-photograph list is excused without photos or a reason", async () => {
+  it("accepts one after photo and still requires a reason for partial work", async () => {
+    fixture = makeView({ photos: [photo("a", "Kitchen", "after")] });
+    open();
+    fireEvent.click(await screen.findByRole("radio", { name: "Partially complete" }));
+    expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "The client asked me to leave the shelf alone." } });
+    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
+  });
+
+  it("a note or a damage photo cannot substitute for an after photo", async () => {
+    fixture = makeView({ photos: [photo("b", "Kitchen", "before")] });
+    open();
+    fireEvent.click(await screen.findByRole("radio", { name: "Complete" }));
+    fireEvent.change(screen.getByLabelText("Room note (optional)"), { target: { value: "Old scuff by the sink." } });
+    expect(screen.getByText(/Kitchen: Add one after photo/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
+  });
+
+  it("requires the client's request or an owner decision for a skipped room", async () => {
+    open();
+    fireEvent.click(await screen.findByRole("radio", { name: "Skipped" }));
+    fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "Client was on a call." } });
+    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("The client asked me to skip this room"));
+    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
+  });
+
+  it("honors a no-photo room while still requiring its result", async () => {
     fixture = makeView({ no_photo_zones: "Kitchen" });
     const { container } = open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-    expect(checkbox).toBeEnabled();
-    expect(screen.getAllByText("Rooms ready: 1 of 1")).toHaveLength(2);
-    const room = [...container.querySelectorAll("details")].find((e) => e.querySelector("summary")?.textContent?.startsWith("Kitchen"))!;
-    expect(room.querySelectorAll('input[type="file"]')).toHaveLength(0);
-    expect(room.textContent).toContain("do-not-photograph list");
-    fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
-    await waitFor(() => expect(posts.filter((p) => p.action === "submit")).toHaveLength(1));
+    const complete = await screen.findByRole("radio", { name: "Complete" });
+    expect(container.querySelectorAll('input[type=file]')).toHaveLength(0);
+    expect(complete).not.toBeChecked();
+    fireEvent.click(complete);
+    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
   });
 
-  it("a room with both photos is ready and submits", async () => {
-    fixture = makeView({ photos: [photo("photo-0", "Kitchen", "before"), photo("photo-1", "Kitchen", "after")] });
-    open();
-    const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-    expect(checkbox).toBeEnabled();
-    expect(screen.getAllByText("Rooms ready: 1 of 1")).toHaveLength(2);
-    expect(screen.getByText("Photo ready ✓")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Finish & send report" }));
-    await waitFor(() => expect(posts.filter((p) => p.action === "submit")).toHaveLength(1));
-  });
-
-  it("an uploaded before photo shows immediately and unlocks the checklist even when the refetch fails", async () => {
+  it("a registered after photo immediately counts even when the refetch fails", async () => {
     // jsdom has no createObjectURL; stub it so the optimistic path runs.
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
@@ -154,8 +124,8 @@ describe("cleaner before-photo flow", () => {
     Object.defineProperty(URL, "revokeObjectURL", { value: () => {}, configurable: true });
     try {
       const { container } = open();
-      const checkbox = await screen.findByRole("checkbox", { name: "Counters wiped" });
-      expect(checkbox).toBeDisabled();
+      const checkbox = await screen.findByRole("radio", { name: "Complete" });
+      fireEvent.click(checkbox);
       // Upload via the "Take BEFORE photo" (camera) input.
       const input = container.querySelector('input[capture="environment"]') as HTMLInputElement;
       expect(input).not.toBeNull();
@@ -164,11 +134,11 @@ describe("cleaner before-photo flow", () => {
       // The register succeeded but the refetch fails (refetchShouldFail
       // is set by the register mock) — the photo must still show, from
       // the optimistic entry, and the checklist must unlock.
-      await waitFor(() => expect(screen.getByAltText("Kitchen before")).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByAltText("Kitchen after")).toBeInTheDocument());
       expect(checkbox).toBeEnabled();
       // The room badge moved on from "Take before photo" to the after
       // step — the before step reads as done from the optimistic photo.
-      expect(screen.getByText("Add after photo")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
       expect(screen.queryByText("Take before photo")).not.toBeInTheDocument();
       expect(posts.filter((p) => p.action === "photo_register")).toHaveLength(1);
       // No duplicate-guard error for the photo that just saved.

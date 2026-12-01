@@ -311,13 +311,14 @@ describe("MB-09 cleaner handler label validation", () => {
   const allRooms = (label: (room: string) => string) => ({
     rooms: SCOPE_ROOMS.map((name) => ({ name, items: [{ label: label(name), done: false }] })),
   });
-  it("save on a legacy row with no stored checklist fails open for labels (like M1)", async () => {
+  it("a partial invented scope cannot replace the derived legacy room list", async () => {
     const env = installEnv({ row: { checklist: null } });
     const r = await env.call({
       action: "checklist",
       checklist: { rooms: [{ name: "Kitchen", items: [{ label: "Wipe counters", done: true }] }] },
     });
-    expect(r.code).toBe(200);
+    expect(r.code).toBe(400);
+    expect(r.body.error).toBe("checklist_rooms_mismatch");
   });
   it("save with a renamed label is 400 invalid_checklist", async () => {
     const env = installEnv();

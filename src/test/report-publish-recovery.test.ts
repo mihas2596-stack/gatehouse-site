@@ -170,7 +170,7 @@ function baseRow(over: Partial<Row> = {}): Row {
     status: "confirmed", report_status: "none", amount_cents: 20000,
     visit_date: "2026-11-10", window: "midday", cleaner_name: "Ana Torres", cleaner_id: CLEANER_ID,
     issue_open: false, issue_ever: false, report_bounced: false, report_sent_at: null,
-    report_email_id: null, checklist: null, ...over,
+    report_email_id: null, checklist: checklist(), ...over,
   };
 }
 
@@ -200,8 +200,8 @@ function confirmedWorld(): string {
 function checklist() {
   return {
     rooms: [
-      { name: "Kitchen", items: [{ label: "Wipe counters", done: true }] },
-      { name: "Bathrooms", items: [{ label: "Scrub sink", done: true }] },
+      { name: "Kitchen", result: "complete" as const, items: [{ label: "Wipe counters", done: true }] },
+      { name: "Bathrooms", result: "complete" as const, items: [{ label: "Scrub sink", done: true }] },
     ],
   };
 }
@@ -273,7 +273,8 @@ describe("report publish recovery (Task 3 / H3)", () => {
     // The email went out (email_sent: true) but only the tracking
     // write failed — the client already has the report link.
     expect(finish.code).toBe(200);
-    expect(finish.body["published"]).toBe(false);
+    expect(finish.body["published"]).toBe(true);
+    expect(finish.body["delivery_unconfirmed"]).toBe(true);
     expect(finish.body["publish_error"]).toBe("report_email_tracking_failed");
     expect(finish.body["email_sent"]).toBe(true);
     expect(clientReportEmails()).toHaveLength(1);
@@ -349,9 +350,9 @@ describe("report publish recovery (Task 3 / H3)", () => {
     resendReportNoId = true;
     const finish = await CL({ ct, action: "submit", checklist: checklist() });
     expect(finish.code).toBe(200);
-    expect(finish.body["published"]).toBe(false);
-    // Not the generic tracking failure: there is no id to reconcile
-    // a retry by, so the owner must decide (a re-send may duplicate).
+    expect(finish.body["published"]).toBe(true);
+    expect(finish.body["delivery_unconfirmed"]).toBe(true);
+    // The provider accepted the email, but its message ID is still unconfirmed.
     expect(finish.body["publish_error"]).toBe("report_email_id_missing");
     expect(finish.body["email_sent"]).toBe(true);
     expect(clientReportEmails()).toHaveLength(1);
@@ -359,7 +360,7 @@ describe("report publish recovery (Task 3 / H3)", () => {
     expect(rows[0]["report_bounced"]).toBe(true);
     expect(rows[0]["report_email_id"]).toBeNull();
     expect(reportSentEvents()).toHaveLength(0);
-    expect(customers[0].metadata["gh_report_email_id"]).toBeUndefined();
+    expect(customers[0].metadata["gh_report_email_id"]).toBeFalsy();
   });
 
   it("repair does not fire for a genuinely bounced report: the bounce stays blocking", async () => {
