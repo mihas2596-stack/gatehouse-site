@@ -57,12 +57,12 @@ describe("report page issue states", () => {
     expect(screen.getByText(/Your payment is paused\. We'll review what happened and reply within one business day\. We aim to provide a decision within 72 hours\./)).toBeInTheDocument();
     expect(screen.getByText(/Nothing will be charged unless you approve the report\./)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add more details" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Resolve issue & pay $149" })).toHaveAccessibleDescription("Approving closes your concern and charges your saved card.");
+    expect(screen.getByRole("button", { name: "Approve & pay $149" })).toHaveAccessibleDescription("Approving closes your concern and charges your saved card.");
     expect(screen.getByText(/You told us/)).toBeInTheDocument();
     expect(screen.getByText(/“Streaks on the floor”/)).toBeInTheDocument();
   });
 
-  it("payment requested: update copy, the owner's response, Approve & Pay", async () => {
+  it("payment requested: update copy, the owner's response, Approve & pay", async () => {
     current = {
       ...base(),
       issue_decision: { decision: "payment_requested", resolution: "The original amount stays due.", decided_at: "2026-11-09T10:00:00.000Z" },
@@ -72,7 +72,7 @@ describe("report page issue states", () => {
     expect(screen.getByText(/We've reviewed your concern\. Please review our response and approve the report when you're ready to pay\./)).toBeInTheDocument();
     expect(screen.getByText(/Our response:/)).toBeInTheDocument();
     expect(screen.getByText(/“The original amount stays due.”/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve & Pay $149" })).toHaveAccessibleDescription("Approving closes your concern and charges your saved card.");
+    expect(screen.getByRole("button", { name: "Approve & pay $149" })).toHaveAccessibleDescription("Approving closes your concern and charges your saved card.");
     expect(screen.getByRole("button", { name: "My issue isn't resolved" })).toBeInTheDocument();
   });
 
@@ -86,7 +86,7 @@ describe("report page issue states", () => {
     expect(screen.getByText(/We'll send you an updated report after the re-clean\./)).toBeInTheDocument();
     expect(screen.getByText(/Our response:/)).toBeInTheDocument();
     expect(screen.getByText(/“We'll come back Tuesday to re-clean the kitchen.”/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Approve & Pay $149" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/approve the report when you.re ready to pay/i)).not.toBeInTheDocument();
   });
 
   it.each(["/visit", "/report"])("hides payment approval in %s before a scheduled re-clean", async (path) => {
@@ -99,7 +99,7 @@ describe("report page issue states", () => {
     };
     render(<MemoryRouter initialEntries={[`${path}?bt=test-booking`]}>{path === "/visit" ? <Visit /> : <Report />}</MemoryRouter>);
     await screen.findByText(/Re-clean agreed for/);
-    expect(screen.queryByRole("button", { name: /resolve issue & pay/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve & pay/i })).not.toBeInTheDocument();
     expect(screen.getByText(/You can approve the report after your re-clean/)).toBeVisible();
   });
 
@@ -115,9 +115,9 @@ describe("report page issue states", () => {
     } as Response));
     fetchMock.mockResolvedValueOnce({ ok: true, json: async () => base() } as Response);
     open();
-    fireEvent.click(await screen.findByRole("button", { name: "Resolve issue & pay $149" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve & pay $149" }));
     expect(await screen.findByText(/You can approve the report after your re-clean/)).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Resolve issue & pay $149" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve & pay $149" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add more details" })).toBeVisible();
   });
 

@@ -1,3 +1,4 @@
+import { showExtras, showServiceChoices } from "./quote-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -37,13 +38,39 @@ describe("booking price confirmation", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
 
+  it("honors an explicit one-time ad link even with a conflicting draft", () => {
+    sessionStorage.setItem("gh_quote_draft_v1:standard:onetime", JSON.stringify({
+      savedAt: Date.now(), service: "deep", frequency: "every2weeks", step: 1,
+    }));
+    render(<MemoryRouter initialEntries={["/quote?service=standard&frequency=onetime"]}><Quote /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Email|card number/i)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["deep", "$329"],
+    ["moveinout", "$369"],
+  ])("includes appliance and cabinet interiors without selling them again for %s", (service, price) => {
+    render(<MemoryRouter initialEntries={[`/quote?service=${service}`]}><Quote /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
+    expect(screen.getByText(`One-time cleaning: ${price}`)).toBeInTheDocument();
+    showExtras();
+    for (const included of [/Inside oven/i, /Inside fridge/i, /Inside cabinets/i]) {
+      expect(screen.queryByRole("checkbox", { name: included })).not.toBeInTheDocument();
+    }
+    expect(screen.getByRole("checkbox", { name: /Pets/ })).not.toBeChecked();
+    expect(screen.getByLabelText(/Interior windows/i)).toHaveValue(0);
+  });
+
   it("uses the selected service instead of cleaning history", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30518" } });
     expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^One-time$/ }));
     expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: /^Deep A detailed/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Deep A deeper reset/i }));
     expect(screen.getByText("One-time cleaning: $329")).toBeInTheDocument();
     expect(screen.queryByText(/Future visits/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
@@ -84,7 +111,7 @@ describe("booking price confirmation", () => {
     vi.unstubAllGlobals();
   });
 
-  it("requires another review when the calculator changes after confirmation", () => {
+  it("recalculates the summary while preserving details when the visitor edits the price", () => {
     Element.prototype.scrollIntoView = vi.fn();
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30518" } });
@@ -92,20 +119,17 @@ describe("booking price confirmation", () => {
     for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     }
-    fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+
     fireEvent.click(document.getElementById("b-photo")!);
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
+
     fireEvent.click(document.getElementById("b-terms")!);
-    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
-    // Editing the price leaves step 3: the save button is gone until the
-    // request is reviewed again, with answers preserved.
-    fireEvent.click(screen.getByRole("button", { name: "Edit details" }));
+    expect(screen.getByRole("button", { name: "Send request" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to price" }));
-    expect(screen.queryByRole("button", { name: "Submit my request" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send request" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "4" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     expect(screen.getByLabelText("Your name *")).toHaveValue("Test Person");
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
+
+    expect(screen.getByRole("button", { name: "Send request" })).toBeInTheDocument();
   });
 });

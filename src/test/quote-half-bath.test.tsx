@@ -1,3 +1,4 @@
+import { fillVisitDetails, showExtras } from "./quote-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -16,22 +17,20 @@ afterEach(cleanup);
 const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
 
 const fillStep2 = () => {
-  for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  }
-  fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+  fillVisitDetails();
   fireEvent.click(document.getElementById("b-photo")!);
 };
 
 describe("half bathrooms", () => {
-  it("shows a Half bathrooms selector (0, 1, 2) next to Full bathrooms, default 0", () => {
+  it("shows a Half bathrooms selector (0, 1, 2) in optional extras, default 0", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
     openQuote();
+    expect(screen.queryByLabelText("Half bathrooms")).not.toBeInTheDocument();
+    showExtras();
     const select = screen.getByLabelText("Half bathrooms") as HTMLSelectElement;
     expect(select).toBeInTheDocument();
     expect(select).toHaveValue("0");
     expect(Array.from(select.options).map((o) => o.value)).toEqual(["0", "1", "2"]);
-    // Same step-1 row as the other home-size selects.
     expect(screen.getByLabelText("Full bathrooms")).toBeInTheDocument();
     expect(screen.getByLabelText("Bedrooms")).toBeInTheDocument();
     sessionStorage.removeItem("gh_quote_draft_v1");
@@ -42,14 +41,15 @@ describe("half bathrooms", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "1" } });
     expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
     expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
     // And the step-2 summary names the half baths without repricing.
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByText(/2 half bath/)).toBeInTheDocument();
-    expect(screen.getByText(/First visit \$189, then \$189 per visit/)).toBeInTheDocument();
+    expect(screen.getByText(/2 half bathrooms · ZIP 30024/)).toBeInTheDocument();
+    expect(screen.getByText("$189 per visit")).toBeInTheDocument();
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
 
@@ -67,6 +67,7 @@ describe("half bathrooms", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
     const first = openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     first.unmount();
@@ -74,6 +75,7 @@ describe("half bathrooms", () => {
     openQuote();
     expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to price" }));
+    showExtras();
     expect(screen.getByLabelText("Half bathrooms")).toHaveValue("2");
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
@@ -88,18 +90,21 @@ describe("half bathrooms", () => {
     }));
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    // Step 3 names the half baths in the home summary.
+
+    // Half baths are in the request summary and server payload.
     expect(screen.getByText(/2 half bathrooms/)).toBeInTheDocument();
     fireEvent.click(document.getElementById("b-terms")!);
-    fireEvent.click(screen.getByRole("button", { name: "Submit my request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send request" }));
     await waitFor(() => {
       expect(calls.some((c) => c.url === "/api/send-contact-email")).toBe(true);
     });
     const sent = calls.find((c) => c.url === "/api/send-contact-email")!.body;
+    expect(sent).not.toHaveProperty("entry_method");
+    expect(sent).not.toHaveProperty("entry_notes");
     expect(sent["half_baths"]).toBe("2");
     expect(sent["full_baths"]).toBe("2");
     expect(sent["bathrooms"]).toBe("2");

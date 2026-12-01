@@ -1057,7 +1057,7 @@ export default async function handler(req: Req, res: Res) {
           body: JSON.stringify({
             from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
             to, reply_to: "hello@gatehousehomecleaning.com", subject, text: toClient ? text : `${text}\n\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-            html: emailDocument({ firstName: toClient ? (customer.name || "there").split(/\s+/)[0] : "Gatehouse", heading: subject.replace(/ — booking .+$/, ""), paragraphs: [text.replace(/^Hi [^,]+,\n\n/, "").replace(/\n\nGatehouse Home Cleaning\n?$/, "")], action: { url: toClient ? clientVisitLink(STRIPE_SECRET_KEY, { bid: payload.bid, email: customer.email || payload.email, name: customer.name }) : ownerPanelUrl(row?.id), label: toClient ? "View my visit" : "Open owner panel" } }),
+            html: emailDocument({ firstName: toClient ? (customer.name || "there").split(/\s+/)[0] : "Gatehouse", heading: subject.replace(/ — booking .+$/, ""), paragraphs: [text.replace(/^Hi [^,]+,\n\n/, "").replace(/\n\nGatehouse Home Cleaning\n?$/, "")], action: { url: toClient ? clientVisitLink(STRIPE_SECRET_KEY, { bid: payload.bid, email: customer.email || payload.email, name: customer.name }) : ownerPanelUrl(row?.id), label: toClient ? "Your visit" : "Open owner panel" } }),
           }),
           signal: AbortSignal.timeout(15000),
         });

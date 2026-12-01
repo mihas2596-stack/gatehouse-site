@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import bookingAction from "../../api/booking-action";
+import requestHandler from "../../api/send-contact-email";
+import autoChargeHandler from "../../api/auto-charge";
+import { calcPrice } from "../config/calculator";
 import ownerHandler from "../../api/owner";
 import cleanerHandler from "../../api/cleaner";
 import reportHandler from "../../api/report";
@@ -481,6 +484,117 @@ describe("full cabinet chain", () => {
     expect(piCalls.filter((p) => p.ok)).toHaveLength(1);
   });
 
+  it("keeps a new quote, Checkout return, report, issue and approved charge on one visit", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2030-04-01T16:00:00Z"));
+      const sessionId = "cs_test_quote_fixture";
+      const customerId = "cus_quote_fixture";
+      const paymentMethod = "pm_quote_fixture";
+      const card = { id: paymentMethod, type: "card", customer: customerId, card: { brand: "visa", last4: "4242" } };
+      let setup: URLSearchParams | undefined;
+      let checkoutCompleted = false;
+      vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetchMock>) => {
+        const [input, init] = args;
+        const { hostname, pathname } = new URL(input);
+        if (hostname === "api.stripe.com") {
+          if (pathname === "/v1/customers") {
+            if (init?.method !== "POST") return res(200, { data: customers });
+            const form = parseForm(init.body);
+            const customer = { id: customerId, email: form.get("email")!, name: form.get("name")!,
+              pm: paymentMethod, metadata: { gh_booking_id: form.get("metadata[gh_booking_id]")!,
+                gh_first_price_cents: form.get("metadata[gh_first_price_cents]")! } };
+            customers.push(customer);
+            return res(200, customer);
+          }
+          if (pathname === "/v1/checkout/sessions") {
+            setup = parseForm(init?.body);
+            return res(200, { id: sessionId, url: "https://checkout.example.test/" + sessionId });
+          }
+          if (pathname === "/v1/checkout/sessions/" + sessionId) return res(200, {
+            mode: setup?.get("mode"), client_reference_id: setup?.get("client_reference_id"),
+            customer: setup?.get("customer"), status: checkoutCompleted ? "complete" : "open",
+            setup_intent: checkoutCompleted ? "seti_quote_fixture" : null,
+          });
+          if (pathname === "/v1/setup_intents/seti_quote_fixture") return res(200, { status: "succeeded", payment_method: paymentMethod });
+          if (pathname === "/v1/customers/" + customerId + "/payment_methods") return res(200, { data: checkoutCompleted ? [card] : [] });
+          if (pathname === "/v1/payment_methods/" + paymentMethod) return res(checkoutCompleted ? 200 : 404, checkoutCompleted ? card : {});
+        }
+        if (hostname === "test.supabase.co" && pathname === "/rest/v1/gh_visits" && init?.method === "POST") {
+          const row = { ...baseRow(), created_at: new Date().toISOString(), ...JSON.parse(String(init.body)) };
+          rows.push(row);
+          return res(201, [row]);
+        }
+        return fetchMock(...args);
+      }));
+
+      const date = "2030-04-05";
+      const price = calcPrice({ bedrooms: 1, fullBaths: 1, service: "standard", frequency: "onetime", addons: { insideOven: true } });
+      expect(price).toBeGreaterThan(0);
+      const headers = { origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": "192.0.2.51" };
+      const request = { method: "POST", headers,
+        body: { source: "quote", request_id: "00000000-1700-4000-8000-000000000001", name: "Casey Client", email: EMAIL,
+          phone: "4045550100", address: "101 Test Lane", zip: "30518", date, bedrooms: "1", full_baths: "1",
+          service: "Standard cleaning", service_key: "standard", frequency: "onetime", cleaned_recently: true,
+          price: String(price), addons: { insideOven: true }, photo_consent: true, terms_consent: true } };
+      const created = await call(requestHandler, request);
+      expect(created.body).toMatchObject({ ok: true, created: true, server_first: String(price), bt: expect.any(String) });
+      const token = String(created.body.bt);
+      const bid = String(created.body.booking_id);
+      expect((await call(requestHandler, request)).body).toMatchObject({ ok: true, created: false, booking_id: bid });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ booking_id: bid, entry_method: null, amount_cents: price! * 100, status: "requested" });
+      const send = await call(checkoutHandler, { method: "POST", headers: request.headers, body: { bt: token } });
+      expect(send.body).toMatchObject({ ok: true, booking_id: bid });
+      expect(setup?.get("mode")).toBe("setup");
+      expect(setup?.get("client_reference_id")).toBe(bid);
+      const canceled = new URL(setup!.get("cancel_url")!);
+      expect(canceled.searchParams.get("bt")).toBe(token);
+      expect(canceled.searchParams.get("canceled")).toBe("1");
+      const revisit = await call(cardStatusHandler, { method: "GET", headers, query: { bt: token } });
+      expect(revisit.body).toMatchObject({ verified: false, booking: { card_state: "no_card" } });
+      checkoutCompleted = true;
+      const success = new URL(setup!.get("success_url")!.replace("{CHECKOUT_SESSION_ID}", sessionId));
+      const saved = await call(cardStatusHandler, { method: "GET", headers, query: Object.fromEntries(success.searchParams) });
+      expect(saved.body).toMatchObject({ verified: true, status: "saved", booking: { card_confirmed: "1" } });
+      expect(piCalls).toHaveLength(0);
+
+      const visit = () => call(visitHandler, { method: "GET", headers, query: { bt: token } });
+      const report = (body: Record<string, unknown>) => call(reportHandler, { method: "POST", headers, body: { bt: token, ...body } });
+      const ownerAction = (body: Record<string, unknown>) => call(bookingAction,
+        { method: "POST", headers: { ...headers, authorization: AUTH }, body });
+      expect((await ownerAction({ action: "approve_request", booking_id: bid })).code).toBe(200);
+      const assigned = await ownerAction({ action: "assign_confirm", booking_id: bid, cleaner_id: CLEANER_ID, confirmed_date: date, confirmed_window: "midday" });
+      expect(assigned.code).toBe(200);
+      expect(rows[0]).toMatchObject({ status: "confirmed", cleaner_name: "Ana Torres", visit_date: date });
+      expect((await visit()).body.state).toBe("confirmed");
+
+      vi.setSystemTime(new Date(date + "T18:00:00Z"));
+      const ct = new URL(String(assigned.body.url)).searchParams.get("ct");
+      const work = rows[0].checklist as { rooms: { name: string; items: { label: string; done: boolean }[] }[] };
+      const completedRooms = work.rooms.map(room => ({ name: room.name, result: "complete", items: room.items.map(item => ({ ...item, done: true })) }));
+      photos = work.rooms.map((room, index) => ({ id: "photo-" + index, visit_id: ROW_ID, room: room.name, kind: "after", storage_path: "fixture/after-" + index + ".jpg" }));
+      const published = await CL({ ct, action: "submit", checklist: { rooms: completedRooms } });
+      expect(published.body).toMatchObject({ published: true, email_sent: true });
+      expect(new URL(reportEmailLink).pathname).toBe("/visit");
+      expect((await visit()).body.state).toBe("report_sent");
+      const current = await call(reportHandler, { method: "GET", headers, query: { bt: token } });
+      expect(current.body).toMatchObject({ state: "awaiting", amount_cents: price! * 100 });
+      expect((await report({ action: "issue", room: "Kitchen", reason: "The oven still has residue." })).body.state).toBe("issue_open");
+      vi.setSystemTime(new Date("2030-04-08T18:00:00Z"));
+      const cycle = () => call(autoChargeHandler, { method: "GET", headers: { authorization: AUTH } });
+      expect((await cycle()).body).toMatchObject({ ok: true, charged: 0 });
+      expect(rows[0]).toMatchObject({ issue_ever: true, issue_open: true });
+      const approval = { action: "approve", resolve_issue: true, seen_publication_id: current.body.publication_id };
+      expect(piCalls).toHaveLength(0);
+      expect((await report(approval)).body.state).toBe("paid");
+      expect((await report(approval)).body.error).toBe("already_paid");
+      expect((await cycle()).body).toMatchObject({ ok: true, charged: 0 });
+      expect(piCalls).toMatchObject([{ booking: bid, amount: String(price! * 100), ok: true }]);
+      expect(rows).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("issue -> owner return -> resolve -> cleaner resubmit -> republish -> client approve pays the pinned price", async () => {
     const ct = sentWorld();
 
@@ -821,7 +935,7 @@ describe("visit guide and report delivery", () => {
 
 // Drive the built cabinet in a touch browser. Only vendor services are
 // faked. Every form uses its normal endpoint, verification and payment guards.
-async function mobileWorld() {
+async function mobileWorld(clientAddress: string) {
   const { chromium } = await import("@playwright/test");
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const origin = process.env.GATEHOUSE_MOBILE_URL!;
@@ -860,7 +974,7 @@ async function mobileWorld() {
     const handler = apiRoutes[url.pathname as keyof typeof apiRoutes];
     if (!handler) return route.fulfill({ status: 404, json: { error: "unexpected_test_endpoint" } });
     const r = await call(handler, { method: req.method(), query: Object.fromEntries(url.searchParams),
-      headers: { ...req.headers(), origin: "https://www.gatehousehomecleaning.com" },
+      headers: { ...req.headers(), origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": clientAddress },
       body: req.method() === "POST" ? req.postDataJSON() : undefined });
     return route.fulfill({ status: r.code || 500, json: r.body });
   });
@@ -884,7 +998,7 @@ describe("mobile visit through the real handlers", () => {
       no_photo_zones: "Bedroom", entry_method: "lockbox", entry_notes: "Private lockbox 8426",
       cleaner_pay_cents: 11743 })];
     customers = [baseCustomer()];
-    const { browser, context, page, origin, openRoom } = await mobileWorld();
+    const { browser, context, page, origin, openRoom } = await mobileWorld("192.0.2.61");
     try {
       const owner = await context.newPage();
       owner.setDefaultTimeout(10000);
@@ -959,6 +1073,10 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/report" + client.search);
       await page.getByRole("button", { name: /Approve & pay.*200/ }).waitFor();
       const data = await RPGET();
+      const deadline = page.locator("p").filter({ hasText: "Report any missed cleaning by" });
+      expect(await deadline.locator("time").getAttribute("datetime")).toBe(data.body.report_window_ends);
+      expect(await deadline.innerText()).toContain("(Atlanta time)");
+      await page.getByText(/your card can be charged at the next scheduled billing time/i).waitFor();
       expect((data.body.photo_items as Row[]).map((p) => p.room).sort()).toEqual(["Bathroom", "Kitchen"]);
       const privateDetails = /8426|Private supplies note|cleaner_pay|11743|117\.43|pay and return visit|original checklist.*in writing/i;
       const visit = await VSGET();
@@ -1013,6 +1131,8 @@ describe("mobile visit through the real handlers", () => {
       expect(report.body.checklist).toMatchObject({ rooms: expect.arrayContaining([expect.objectContaining({ name: "Bathroom", result: "complete" })]) });
       expect(JSON.stringify(report.body)).not.toMatch(privateDetails);
       await page.goto(origin + "/report" + updated.search);
+      await page.getByText(/Automatic payment is disabled for this visit/i).waitFor();
+      expect(await page.getByText(/your card can be charged at the next scheduled billing time/i).count()).toBe(0);
       await page.getByRole("button", { name: /Approve & pay.*200/ }).click();
       await page.getByText(/This visit is paid/).waitFor();
       expect(piCalls.filter((intent) => intent.ok).map((intent) => intent.amount)).toEqual(["20000"]);
@@ -1021,7 +1141,7 @@ describe("mobile visit through the real handlers", () => {
 
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("holds damage and an unapproved skip until the owner gives the cleaner instructions", async () => {
     const ct = confirmedWorld();
-    const { browser, context, page, origin, openRoom } = await mobileWorld();
+    const { browser, context, page, origin, openRoom } = await mobileWorld("192.0.2.62");
     try {
       await page.goto(origin + "/cleaner?ct=" + ct);
       const kitchen = await openRoom("Kitchen");
@@ -1065,7 +1185,7 @@ describe("mobile visit through the real handlers", () => {
     sentWorld();
     rows[0].checklist = { rooms: [{ name: "Kitchen", items: [{ label: "Wipe original counters", done: true }] }] };
     customers[0].metadata.gh_rp_source = "db";
-    const { browser, page, origin } = await mobileWorld();
+    const { browser, page, origin } = await mobileWorld("192.0.2.63");
     try {
       await page.goto(origin + "/report?bt=" + bt());
       await page.getByRole("heading", { name: "What was done" }).waitFor();

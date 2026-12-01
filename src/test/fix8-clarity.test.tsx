@@ -1,3 +1,4 @@
+import { fillVisitDetails, showServiceChoices } from "./quote-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -27,10 +28,7 @@ const renderPage = (ui: React.ReactElement) =>
 const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
 
 const fillStep2 = () => {
-  for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  }
-  fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+  fillVisitDetails();
   fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
 };
 
@@ -64,7 +62,7 @@ describe("fix8 — clarity: tier wording", () => {
     renderPage(<Index />);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByText(/visits from \$/i)).not.toBeInTheDocument();
-    expect(screen.getAllByRole("link", { name: "See My Price" })).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: "See my price" })).toHaveLength(1);
   });
 
   it("uses one link to open the sample and returns focus when it closes", () => {
@@ -133,13 +131,14 @@ describe("fix8 — clarity: no jargon in client-facing copy", () => {
   it("quote step 2 summary has no scope wording", () => {
     goToStep2();
     assertNoJargon();
-    expect(screen.getAllByText("Your price:")).toHaveLength(2);
+    expect(screen.getByText("Your price:")).toBeVisible();
   });
 });
 
 describe("fix8 — clarity: step-1 validation is never silent", () => {
   it("Continue with an empty ZIP shows a red error under the ZIP field", () => {
     openQuote();
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Enter your ZIP code to see your price.");
@@ -149,6 +148,7 @@ describe("fix8 — clarity: step-1 validation is never silent", () => {
 
   it("Continue with a partial ZIP shows a red error under the ZIP field", () => {
     openQuote();
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "300" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
@@ -158,16 +158,14 @@ describe("fix8 — clarity: step-1 validation is never silent", () => {
 });
 
 describe("quote bathroom summary", () => {
-  it("uses full bathrooms only and links to the correct access terms", () => {
+  it("uses full bathrooms only and links the applicable Terms", () => {
     goToStep2();
-    // Group 1(b): the summary pluralises ("3 beds, 2 full baths") — the
-    // old singular-for-plural wording was the live-run finding.
-    expect(screen.getByText(/3 beds, 2 full baths · ZIP 30024/)).toBeInTheDocument();
+    // The home summary uses the plural for both counts.
+    expect(screen.getByText(/3 bedrooms · 2 full bathrooms · ZIP 30024/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Half bathrooms")).not.toBeInTheDocument();
     fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
-    fireEvent.click(screen.getByText("View all details"));
-    expect(screen.getByRole("link", { name: "See how to arrange access" })).toHaveAttribute("href", "/terms#terms-4");
+
+    expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "/terms");
   });
 });

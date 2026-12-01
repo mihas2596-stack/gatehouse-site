@@ -350,7 +350,7 @@ export async function sendPaymentFailedEmailOnce(
       "We couldn't charge your saved card for your cleaning. Nothing was charged.",
       "Open your visit page and try again, or save a different card there.",
     ],
-    buttonLabel: "View my visit",
+    buttonLabel: "Your visit",
     buttonAnchor: "#report",
   });
   if (ok) await logEvent(visitId, bookingId, "system", "payment_failed_email", {});
@@ -478,7 +478,7 @@ async function sendReceiptAfterClaim(
     name: custName,
     ts: Math.floor(Date.now() / 1000),
   });
-  const reportLink = `${gatehouseSiteOrigin()}/report?bt=${reportToken}`;
+  const reportLink = `${gatehouseSiteOrigin()}/visit?bt=${reportToken}#report`;
   try {
     const resp = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -499,7 +499,7 @@ async function sendReceiptAfterClaim(
           `Hi ${firstName},\n\nThank you — your cleaning is paid.\n\n` +
           `Amount paid: $${dollars}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}\n\n` +
           `Your card on file was charged after your photo report, as agreed. ` +
-          `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
+          `If anything about the visit isn't right, open your visit page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
           `Gatehouse Home Cleaning\n`,
       }),
       signal: AbortSignal.timeout(15000),
@@ -1264,8 +1264,8 @@ async function sendConfirmationEmail(args: {
     "Need to change or cancel? Open your visit or reply to this email. Cancel free at least 48 hours before your visit. Later cancellations cost $25.",
   ];
   const renderedConfirmation = {
-    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView my visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
-    html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "View my visit" } }),
+    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
+    html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "Your visit" } }),
   };
   try {
     const resp = await fetch("https://api.resend.com/emails", {
@@ -1428,7 +1428,7 @@ export default async function handler(req: Req, res: Res) {
       const result = await latestBookingRowStrict(bookingId);
       if (!result.ok || !result.row) return json(503, { ok: false, error: "status_unavailable" });
       const visit = result.row;
-      const sent = await sendShortClientEmail({ secretKey: STRIPE_SECRET_KEY, bookingId, customer: { email: visit.client_email ?? "", name: visit.client_name ?? "" }, subject: "Your visit update — Gatehouse Home Cleaning", heading: visit.status === "cancelled" ? "Your visit is cancelled" : "Your visit update", lines: [visit.status === "cancelled" ? "This visit is cancelled. View your visit page for the cancellation details." : "Open your visit page for the latest confirmed status, date and payment details."], buttonLabel: "View my visit" });
+      const sent = await sendShortClientEmail({ secretKey: STRIPE_SECRET_KEY, bookingId, customer: { email: visit.client_email ?? "", name: visit.client_name ?? "" }, subject: "Your visit update — Gatehouse Home Cleaning", heading: visit.status === "cancelled" ? "Your visit is cancelled" : "Your visit update", lines: [visit.status === "cancelled" ? "This visit is cancelled. View your visit page for the cancellation details." : "Open your visit page for the latest confirmed status, date and payment details."], buttonLabel: "Your visit" });
       await logEvent(visit.id, bookingId, "owner", sent ? "notification_email_sent" : "notification_email_failed", { kind: "status_update" });
       return json(200, { ok: true, email_sent: sent });
     }
@@ -1629,7 +1629,7 @@ export default async function handler(req: Req, res: Res) {
                 ? "Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies and will be charged to your saved card."
                 : "No fee — the visit was cancelled more than 48 hours before it.",
             ],
-            buttonLabel: "View my visit",
+            buttonLabel: "Your visit",
           });
         }
       } catch { /* best-effort: the cancel itself already stands */ }
@@ -2700,7 +2700,7 @@ export default async function handler(req: Req, res: Res) {
               "The charge is paused — nothing will be charged while we look into it, and it will not resume on its own. Once we've fixed it, you approve the report again to pay.",
               "We'll reply within one business day.",
             ],
-        buttonLabel: "View my visit",
+        buttonLabel: "Your visit",
       });
       log("dispute", { booking: bookingId, emailSent });
       if (!metaUpd.ok) {
@@ -2791,9 +2791,9 @@ export default async function handler(req: Req, res: Res) {
       const clientEmail = (customer.email ?? row.client_email ?? "").trim();
       const clientName = (customer.name ?? row.client_name ?? "").trim();
       const reportLink = clientEmail
-        ? `${gatehouseSiteOrigin()}/report?bt=${encodeURIComponent(encryptBookingPayload(bookingLinkSecret(STRIPE_SECRET_KEY), {
+        ? `${gatehouseSiteOrigin()}/visit?bt=${encodeURIComponent(encryptBookingPayload(bookingLinkSecret(STRIPE_SECRET_KEY), {
             bid: bookingId, email: clientEmail, name: clientName, ts: Math.floor(Date.now() / 1000),
-          }))}`
+          }))}#report`
         : "";
       // The client email for a decision, built from the spec texts.
       // Request payment carries the spec's "Issue reviewed — payment
@@ -2831,7 +2831,7 @@ export default async function handler(req: Req, res: Res) {
           subject: "Update on your cleaning concern",
           heading: "An update on your cleaning",
           lines,
-          buttonLabel: "Review your report",
+          buttonLabel: "Your visit",
           buttonUrl: reportLink,
         });
       };
@@ -4068,7 +4068,7 @@ export default async function handler(req: Req, res: Res) {
             `Your cleaning will now be done by ${name}.`,
             "Nothing else about your visit changes — same date, same price.",
           ],
-          buttonLabel: "View my visit",
+          buttonLabel: "Your visit",
         });
       }
       log("set_cleaner", { booking: bookingId, cleanerEmailSent });

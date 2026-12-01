@@ -170,6 +170,32 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("L2 check-then-act race", () => {
+  it("returns only one new-visit result when the same request arrives concurrently", async () => {
+    const body = { ...baseBody, request_id: "11111111-2222-4333-8444-555555555555" };
+    const results = await Promise.all([submit(body), submit(body)]);
+    expect(results.map((r) => r.code)).toEqual([200, 200]);
+    expect(results.filter((r) => r.body.created === true)).toHaveLength(1);
+    expect(results.filter((r) => r.body.created === false)).toHaveLength(1);
+    expect(results[0].body.booking_id).toBe(results[1].body.booking_id);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("restores the pinned price if a lost success response is retried after rates change", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-25T20:58:00Z"));
+    const body = { ...baseBody, request_id: "11111111-2222-4333-8444-555555555555",
+      price: "1.50", test_price_window: true, reviewed_price_cents: 150 };
+    const accepted = await submit(body);
+    expect(accepted.body).toMatchObject({ created: true, server_first: "1.5" });
+    now.mockReturnValue(Date.parse("2026-11-25T21:01:00Z"));
+    for (const retry of [body, { ...body, price: "189", reviewed_price_cents: 18900, test_price_window: false }]) {
+      const recovered = await submit(retry);
+      expect(recovered.body).toMatchObject({ ok: true, created: false, booking_id: accepted.body.booking_id,
+        bt: expect.any(String), server_first: "1.5", server_recurring: "1.5" });
+    }
+    expect(rows).toHaveLength(1);
+    expect(resendCalls).toHaveLength(2);
+  });
+
   it("recovers after a failed duplicate-row cleanup without sending a second notice", async () => {
     await submit({ ...baseBody, request_id: "11111111-2222-4333-8444-555555555555" });
     raceArmed = true;
@@ -183,6 +209,7 @@ describe("L2 check-then-act race", () => {
     const recovered = await submit(retry);
     expect(recovered.code).toBe(200);
     expect(recovered.body.duplicate).toBe(true);
+    expect(recovered.body.created).toBe(false);
     expect(recovered.body.bt).toBeUndefined();
     expect(rows).toHaveLength(1);
     expect(resendCalls).toHaveLength(2);
@@ -201,6 +228,7 @@ describe("L2 check-then-act race", () => {
     const second = await submit({ ...baseBody, request_id: "99999999-8888-4777-8666-555555555555" });
     expect(second.code).toBe(200);
     expect(second.body.duplicate).toBe(true);
+    expect(second.body.created).toBe(false);
     expect(second.body.booking_id).toBeUndefined();
     expect(second.body.bt).toBeUndefined();
     // The loser's row was deleted; no second email went out.

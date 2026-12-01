@@ -180,6 +180,7 @@ describe("MA-04/MA-05: post-payment complaint sets the row flags", () => {
     const issue = await postIssue({ reason: "found a streak", room: "Kitchen" });
     expect(issue.code).toBe(200);
     expect(issue.body["postpay"]).toBe(true);
+    expect(issue.body["postpay_issue"]).toBe(true);
     expect(dbRows[0]["issue_open"]).toBe(true);
     expect(dbRows[0]["issue_ever"]).toBe(true);
     expect(currentMeta["gh_state"]).toBe("paid");

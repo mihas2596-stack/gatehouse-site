@@ -33,10 +33,11 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("/thank-you card states", () => {
   it("state A: request received — next step is saving a card", async () => {
     renderWith({ ok: true, booking: { first: "21.9", service: "Standard Cleaning", date: "2026-11-08" } });
-    expect(await screen.findByRole("heading", { name: "Request received", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save my card with Stripe" })).toBeInTheDocument();
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=v2.test-token");
   });
 
   it("N23: a server-corrected price shows an Updated price note before the card step", async () => {
@@ -46,7 +47,7 @@ describe("/thank-you card states", () => {
         <ThankYou />
       </MemoryRouter>,
     );
-    expect(await screen.findByRole("heading", { name: "Request received", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByText(/Updated price:/)).toBeInTheDocument();
     expect(screen.getAllByText("$1.50")).toHaveLength(2);
   });
@@ -57,7 +58,7 @@ describe("/thank-you card states", () => {
     expect(screen.getByText(/Card saved\. \$0 charged today/)).toBeInTheDocument();
     expect(screen.getByText(/Your date is awaiting confirmation/)).toBeInTheDocument();
     expect(screen.getByText("client@example.com")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View my visit" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your visit" })).toBeInTheDocument();
     expect(screen.getByText(/Nothing is charged today\. After the clean, approve your photo report to pay/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Save card/ })).not.toBeInTheDocument();
   });
@@ -89,9 +90,10 @@ describe("/thank-you revisit without router state", () => {
         <ThankYou />
       </MemoryRouter>,
     );
-    expect(await screen.findByRole("heading", { name: "Request received", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Standard Cleaning")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=v2.test-token");
   });
 });

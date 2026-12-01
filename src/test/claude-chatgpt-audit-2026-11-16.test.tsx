@@ -1,3 +1,4 @@
+import { fillVisitDetails, showServiceChoices } from "./quote-form";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -31,10 +32,7 @@ afterEach(() => {
 const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
 
 const fillStep2 = () => {
-  for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  }
-  fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+  fillVisitDetails();
   fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
 };
 
@@ -70,6 +68,7 @@ describe("quote: test-price cap notice (ChatGPT #1)", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText("Full bathrooms"), { target: { value: "1" } });
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: "One-time" }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     // $149 -> $1.49: under the cap, so no notice.
@@ -83,14 +82,13 @@ describe("quote: test-price cap notice (ChatGPT #1)", () => {
     expect(screen.getByText("Test price cap applied. Selected extras are included in the total shown.")).toBeInTheDocument();
   });
 
-  it("shows the cap notice on steps 2 and 3 too", () => {
+  it("keeps the cap notice on the request screen", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     fillStep2();
-    expect(screen.getByText("Test price cap applied. Selected extras are included in the total shown.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send request" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
     expect(screen.getByText("Test price cap applied. Selected extras are included in the total shown.")).toBeInTheDocument();
   });
 
@@ -120,39 +118,41 @@ describe("quote: cap notice stays off on ordinary prices", () => {
   });
 });
 
-describe("quote: price summary under the ZIP (ChatGPT #3)", () => {
+describe("quote: quote price summary (ChatGPT #3)", () => {
   beforeEach(() => setNow("2026-11-16T12:00:00Z"));
 
-  it("shows the per-visit total and $0 due today right under the ZIP", () => {
+  it("shows the per-visit total and $0 due today for an eligible ZIP", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("$1.50 per visit, every other week · $0 due today")).toBeInTheDocument();
+    expect(screen.getByText("Future visits (Standard): $1.50 every other week")).toBeInTheDocument();
+    expect(screen.getByText("Due today: $0")).toBeInTheDocument();
   });
 
   it("shows the one-time total for a one-time clean, and updates when rooms change", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText("Full bathrooms"), { target: { value: "1" } });
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: "One-time" }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time: $1.49 · $0 due today")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $1.49")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "2" } });
-    expect(screen.getByText("One-time: $1.49 · $0 due today")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $1.49")).toBeInTheDocument();
   });
 
   it("shows no summary for an unsupported ZIP, and the custom-quote hint for a 6-bedroom home", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "99999" } });
-    expect(screen.queryByText(/per visit, every other week · \$0 due today/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/one-time · \$0 due today/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Future visits \(Standard\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^One-time cleaning:/)).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "6" } });
-    expect(screen.getByText(/Custom quote for larger homes/)).toBeInTheDocument();
-    expect(screen.queryByText(/per visit, every other week · \$0 due today/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Request a custom quote/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Future visits \(Standard\)/)).not.toBeInTheDocument();
   });
 });
 
-describe("quote step 3: repeated $0 paragraph removed (ChatGPT #5)", () => {
+describe("quote request: repeated $0 paragraph removed (ChatGPT #5)", () => {
   beforeEach(() => setNow("2026-11-26T00:00:00Z"));
 
   it("keeps When you pay, the consent and the submit button, but not the repeated $0 box", () => {
@@ -160,11 +160,11 @@ describe("quote step 3: repeated $0 paragraph removed (ChatGPT #5)", () => {
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
+
     expect(screen.getByText(/When you pay/i)).toBeInTheDocument();
-    expect(screen.getByText("next scheduled billing time")).toBeInTheDocument();
+    expect(screen.getByText(/next scheduled billing time/)).toBeInTheDocument();
     expect(screen.getByText("Cancel free at least 48 hours before your visit. Later cancellations cost $25.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send request" })).toBeInTheDocument();
     expect(screen.queryByText("We’ll send a private photo report after your cleaning. You can approve it to pay. If you haven’t approved or reported an issue, we’ll charge your card automatically 24 hours after we send the report.")).not.toBeInTheDocument();
     expect(screen.queryByText("$0 charged today.")).not.toBeInTheDocument();
   });
@@ -266,20 +266,17 @@ describe("Footer: one component everywhere (Claude M4)", () => {
   });
 });
 
-describe("V1: When you pay has three labelled lines (visual report)", () => {
+describe("When you pay on the request screen", () => {
   beforeEach(() => setNow("2026-11-26T00:00:00Z"));
 
-  it("labels At booking / After cleaning / If something was missed, with the verified 24-hour wording", () => {
+  it("explains the 24-hour review window, the billing cycle and approval after an issue", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
     fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByText("At booking")).toBeInTheDocument();
-    expect(screen.getByText("After cleaning")).toBeInTheDocument();
-    expect(screen.getByText("If something was missed")).toBeInTheDocument();
-    expect(screen.getByText("next scheduled billing time")).toBeInTheDocument();
-    expect(screen.getByText(/within those 24 hours to stop automatic payment/)).toBeInTheDocument();
+
+    expect(screen.getByText(/24 hours to approve your report or report an issue/)).toHaveTextContent(/next scheduled billing time after that window/);
+    expect(screen.getByText(/If you report an issue in time, payment requires your approval/)).toBeVisible();
   });
 });
 
@@ -290,10 +287,10 @@ describe("V2: rooms to skip, entry codes, date is a request (visual report)", ()
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByText("You can mark rooms to skip in photos on your visit page before the visit.")).toBeInTheDocument();
-    expect(screen.getByText(/No keys or entry codes needed now/)).toBeInTheDocument();
-    expect(screen.getByText(/Your date is a request/)).toBeInTheDocument();
-    expect(screen.getByText(/confirm your date, arrival window, and who.s coming/)).toBeInTheDocument();
+    expect(screen.getByText("You can exclude rooms from photos on your visit page before cleaning.")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/door code|parking/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/confirm availability by email/)).toBeInTheDocument();
+    expect(screen.getByText(/Your visit isn.t confirmed until we email you/)).toBeVisible();
   });
 });
 
@@ -343,6 +340,7 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
 
   it("marks the selected frequency with a check and explains recurring confirmation", () => {
     openQuote();
+    showServiceChoices();
     const recurring = screen.getByRole("radio", { name: "Every other week" });
     const onetime = screen.getByRole("radio", { name: "One-time" });
     expect(recurring).toHaveAttribute("aria-checked", "true");
@@ -355,25 +353,28 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
     expect(screen.queryByText(/We confirm each visit.s date, arrival window and cleaner/)).not.toBeInTheDocument();
   });
 
-  it("a Deep clean from Services shows the deep total under the ZIP", () => {
+  it("a Deep clean from Services shows the deep total for that home", () => {
     render(<MemoryRouter initialEntries={["/quote?service=deep"]}><Quote /></MemoryRouter>);
+    showServiceChoices();
     expect(screen.getByRole("radio", { name: /Deep/ })).toHaveAttribute("aria-checked", "true");
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("$329 one-time · $0 due today")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $329")).toBeInTheDocument();
   });
 
-  it("a one-time clean from Services shows the one-time total under the ZIP", () => {
+  it("a one-time clean from Services shows the one-time total for that home", () => {
     render(<MemoryRouter initialEntries={["/quote?service=standard&frequency=onetime"]}><Quote /></MemoryRouter>);
+    showServiceChoices();
     expect(screen.getByRole("radio", { name: "One-time" })).toHaveAttribute("aria-checked", "true");
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time: $219 · $0 due today")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
   });
 
   it("a recurring clean from Services shows the per-visit total with its frequency", () => {
     render(<MemoryRouter initialEntries={["/quote?service=recurring"]}><Quote /></MemoryRouter>);
+    showServiceChoices();
     expect(screen.getByRole("radio", { name: "Every other week" })).toHaveAttribute("aria-checked", "true");
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("$189 per visit, every other week · $0 due today")).toBeInTheDocument();
+    expect(screen.getByText("Future visits (Standard): $189 every other week")).toBeInTheDocument();
   });
 });
 

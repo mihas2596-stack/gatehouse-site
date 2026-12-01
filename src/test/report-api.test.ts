@@ -313,6 +313,7 @@ describe("report portal", () => {
     expect(view.body["state"]).toBe("awaiting");
     const sentMs = Date.parse(String(view.body["report_sent_at"]));
     const deadlineMs = Date.parse(String(view.body["deadline"]));
+    expect(view.body["report_window_ends"]).toBe(new Date(sentMs + 24 * 3600 * 1000).toISOString());
     // The bug: deadline was sent + 24h, days before the visit.
     expect(deadlineMs).toBeGreaterThan(sentMs + 24 * 3600 * 1000);
     // The deadline is midnight NY on the visit date.
@@ -668,6 +669,7 @@ describe("report portal", () => {
     await reportHandler(getReq(bt) as any, view as any);
     expect(view.code).toBe(200);
     expect(view.body["deadline"]).toBeNull();
+    expect(view.body["report_window_ends"]).toBeNull();
     expect(view.body["delivery_failed"]).toBe(true);
     expect(view.body["charge_timer_blocked"]).toBe(true);
   });

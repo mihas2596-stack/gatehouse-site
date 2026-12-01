@@ -108,7 +108,7 @@ describe("entry instructions separation", () => {
     const emails = callsTo("api.resend.com").map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>);
     const customer = emails.find((e) => String(e.subject).includes("Request received"));
     expect(customer).toBeTruthy();
-    expect(String(customer?.html)).toContain("Save my card — $0 today");
+    expect(String(customer?.html)).toContain("Your visit");
     expect(String(customer?.text)).toContain("next scheduled billing time");
     expect(String(customer?.text)).not.toContain("once you've seen the photo report");
     expect(String(customer?.text)).toContain("at 6:00 PM ET");
