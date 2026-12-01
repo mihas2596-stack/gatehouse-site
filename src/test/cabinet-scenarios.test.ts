@@ -829,7 +829,16 @@ async function mobileWorld() {
       return route.fulfill({ status: 200, contentType: "image/jpeg", body: image ?? Buffer.from([255, 216, 255, 217]) });
     }
     if (url.origin !== origin) return route.abort();
-    if (!url.pathname.startsWith("/api/")) return route.continue();
+    if (!url.pathname.startsWith("/api/")) {
+      if (req.method() !== "GET") return route.abort();
+      // Load only the public HTML on a live host. The private fixture URL
+      // stays in the browser and cannot reach its server or access logs.
+      if (req.isNavigationRequest() && url.search) {
+        const shell = await route.fetch({ url: origin + url.pathname });
+        return route.fulfill({ response: shell });
+      }
+      return route.continue();
+    }
     const handler = apiRoutes[url.pathname as keyof typeof apiRoutes];
     if (!handler) return route.fulfill({ status: 404, json: { error: "unexpected_test_endpoint" } });
     const r = await call(handler, { method: req.method(), query: Object.fromEntries(url.searchParams),
