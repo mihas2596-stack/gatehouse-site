@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock } from "@/components/ReportContent";
+import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -63,10 +63,7 @@ type ReportData = {
   issue_photo_count?: number | null;
   no_photo_zones?: string[];
   receipt_sent?: boolean;
-  checklist?: {
-    rooms: Array<{ name: string; items: Array<{ label: string; done: boolean }>; skip_reason?: string }>;
-    problem_note?: string;
-  } | null;
+  checklist?: ReportChecklistData | null;
   postpay_issue?: boolean;
   resolution?: { resolved_at: string; reclean_date: string } | null;
   // Task 4: the live re-clean (date + cleaner) — visible while the
@@ -538,7 +535,7 @@ const Report = () => {
           The photos for this visit are attached to the email we sent you.
         </p>
       )}
-      {hasAfterPhotos && !hasBeforePhotos && (
+      {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
         <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
       )}
       <p className="text-xs text-muted-foreground mb-6 text-left">
@@ -969,7 +966,7 @@ const Report = () => {
                 />
               </div>
             ) : null}
-            {hasAfterPhotos && !hasBeforePhotos && (
+            {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
               <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
             )}
             {data.postpay_issue ? (

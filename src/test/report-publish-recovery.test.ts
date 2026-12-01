@@ -273,7 +273,8 @@ describe("report publish recovery (Task 3 / H3)", () => {
     // The email went out (email_sent: true) but only the tracking
     // write failed — the client already has the report link.
     expect(finish.code).toBe(200);
-    expect(finish.body["published"]).toBe(false);
+    expect(finish.body["published"]).toBe(true);
+    expect(finish.body["delivery_unconfirmed"]).toBe(true);
     expect(finish.body["publish_error"]).toBe("report_email_tracking_failed");
     expect(finish.body["email_sent"]).toBe(true);
     expect(clientReportEmails()).toHaveLength(1);
@@ -349,9 +350,9 @@ describe("report publish recovery (Task 3 / H3)", () => {
     resendReportNoId = true;
     const finish = await CL({ ct, action: "submit", checklist: checklist() });
     expect(finish.code).toBe(200);
-    expect(finish.body["published"]).toBe(false);
-    // Not the generic tracking failure: there is no id to reconcile
-    // a retry by, so the owner must decide (a re-send may duplicate).
+    expect(finish.body["published"]).toBe(true);
+    expect(finish.body["delivery_unconfirmed"]).toBe(true);
+    // The provider accepted the email, but its message ID is still unconfirmed.
     expect(finish.body["publish_error"]).toBe("report_email_id_missing");
     expect(finish.body["email_sent"]).toBe(true);
     expect(clientReportEmails()).toHaveLength(1);

@@ -911,6 +911,7 @@ describe("mobile visit through the real handlers", () => {
       const data = await RPGET();
       expect((data.body.photo_items as Row[]).map((p) => p.room).sort()).toEqual(["Bathroom", "Kitchen"]);
       expect(JSON.stringify(data.body)).not.toMatch(/8426|Private supplies note|sealed/);
+      expect((await VSGET()).body.entry_choice).toBeNull();
       await page.getByRole("button", { name: "Report an issue", exact: true }).click();
       await page.getByLabel("Which room?").selectOption("Kitchen");
       await page.getByLabel("What isn't right?").fill("Please check the kitchen floor.");

@@ -6,7 +6,7 @@ import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } f
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock } from "@/components/ReportContent";
+import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -104,7 +104,6 @@ const STATE_HEADLINE: Record<string, string> = {
 };
 
 type ReportPhoto = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
-type ReportChecklist = { rooms: Array<{ name: string; items: Array<{ label: string; done: boolean }>; skip_reason?: string }>; problem_note?: string };
 type ReportData = {
   ok: boolean;
   state: string;
@@ -112,7 +111,7 @@ type ReportData = {
   // read-only — the page shows a banner and hides every action button.
   preview?: boolean;
   photo_items?: ReportPhoto[];
-  checklist?: ReportChecklist | null;
+  checklist?: ReportChecklistData | null;
   amount?: string | null;
   deadline?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
@@ -681,7 +680,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           )
         }
       />
-      {hasAfterPhotos && !hasBeforePhotos && (
+      {hasAfterPhotos && !hasBeforePhotos && !rep.checklist?.rooms.some((r) => r.result) && (
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
       {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (

@@ -433,7 +433,7 @@ const Cleaner = () => {
       });
       if (r.ok) {
         setData((d) => d ? { ...d, editable: false, report_status: r.published ? "sent" : "submitted",
-          report_bounced: Boolean(r.published && !r.email_sent), report_held: r.held === true } : d);
+          report_bounced: Boolean(r.published && (!r.email_sent || r.delivery_unconfirmed)), report_held: r.held === true } : d);
         await load();
         return;
       }

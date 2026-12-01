@@ -1,5 +1,5 @@
 import VisitGuide from "@/components/VisitGuide";
-import { roomResults, type Checklist } from "../../api/_room_report";
+import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
@@ -16,7 +16,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { convertToJpeg } from "@/lib/imageConvert";
-import { photoBlocked } from "@/lib/photoPolicy";
 import { cleanerJobMessage } from "@/lib/cleanerMessage";
 import ClientContact from "@/components/ClientContact";
 import { ZoomablePhoto } from "@/components/ReportContent";
@@ -973,7 +972,7 @@ const Owner = () => {
     const uploadVisit = selected;
     const uploadEpoch = visitEpochRef.current;
     const operation = ++operationSeqRef.current;
-    if (photoBlocked(selected.no_photo_zones, ownerRoom)) {
+    if (roomPhotosBlocked(selected.checklist, selected.no_photo_zones, ownerRoom)) {
       setActionMsg("The client asked not to photograph this room. Add a skip reason instead.");
       return;
     }
@@ -2826,7 +2825,7 @@ const Owner = () => {
                       </select>
                       <select className="border border-border rounded-lg px-2 py-2 bg-background text-sm" value={ownerKind} onChange={(e) => setOwnerKind(e.target.value as "before" | "after")}>
                         <option value="after">After</option>
-                        <option value="before">Before</option>
+                        <option value="before">Existing damage before cleaning</option>
                       </select>
                       <label className="rounded-lg border border-border px-3 py-2 text-sm cursor-pointer">
                         Choose photos
@@ -2835,7 +2834,7 @@ const Owner = () => {
                           accept="image/*"
                           multiple
                           className="hidden"
-                          disabled={acting !== "" || photoBlocked(v.no_photo_zones, ownerRoom)}
+                          disabled={acting !== "" || roomPhotosBlocked(v.checklist, v.no_photo_zones, ownerRoom)}
                           onChange={(e) => {
                             void ownerUpload(e.target.files);
                             e.target.value = "";

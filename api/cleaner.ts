@@ -938,12 +938,8 @@ async function publishReportToClient(
     });
   }
   if (emailSent) {
-    // Resend accepted the email (resp.ok) but its message id could
-    // not be captured — there is nothing to reconcile a retry by, so
-    // this is a distinct error, not the tracking failure below. The
-    // email went out (email_sent: true); the timer stays blocked
-    // until the owner re-sends, which may duplicate it — the owner
-    // is told so, instead of a silent duplicate or a silent block.
+    // Provider acceptance without a message ID is not delivery proof.
+    // Keep automatic payment paused until the owner reconciles the email.
     if (!reportEmailId) return { status: "failed", error: "report_email_id_missing", email_sent: true };
     const tracked = await dbUpdateCount("gh_visits",
       `id=eq.${visit.id}&report_sent_at=eq.${encodeURIComponent(sentAt)}&report_status=eq.sent`,
@@ -1524,18 +1520,18 @@ export default async function handler(req: Req, res: Res) {
         const emailMayHaveGoneOut = published.email_sent === true;
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
-          `The cleaner submitted the photo report, but automatic publishing failed (${published.error}). The report is waiting in the owner review queue — publish it from the owner panel.${emailMayHaveGoneOut ? " The report email may already have reached the client — re-sending from the panel reconciles the delivery record without sending a duplicate." : ""}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}`,
+          `${emailMayHaveGoneOut ? "The report is published, but email delivery could not be recorded. Open the visit and retry the report email." : "The report could not be published. Open the saved report in the owner panel and retry."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}`,
         );
         if (!emailed) {
           await logEvent(visit.id, visit.booking_id, "system", "owner_email_failed", {
             what: "report_submitted",
           });
         }
-        return json(200, { ok: true, published: false, publish_error: published.error, email_sent: emailMayHaveGoneOut });
+        return json(200, { ok: true, published: emailMayHaveGoneOut, publish_error: published.error, email_sent: emailMayHaveGoneOut, delivery_unconfirmed: emailMayHaveGoneOut });
       }
       const emailed = await sendOwnerEmail(visit.id,
-        `Report published to client — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
-        `The cleaner finished the visit and the photo report went straight to the client — no action needed.\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\nReport email to the client: ${published.email_sent ? "sent" : "FAILED — the 24h clock is blocked; re-send it from the owner panel."}\n\nOpen the owner view to see the report and its notification status.`,
+        `${published.email_sent ? "Report published to client" : "Report email needs attention"} — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
+        `${published.email_sent ? "The cleaner finished the visit and the report email was sent." : "The report is saved. Client email delivery is unconfirmed and automatic payment is paused. Open the owner panel and retry the report email."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}`,
       );
       if (!emailed) {
         await logEvent(visit.id, visit.booking_id, "system", "owner_email_failed", {
