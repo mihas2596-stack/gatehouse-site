@@ -389,7 +389,7 @@ function mergeRoomWork(scope: Checklist, edits: Checklist): Checklist {
 function submissionState(visit: VisitRow) {
   return { ok: true, already: true, report_status: visit.report_status,
     published: visit.report_status === "sent", email_sent: visit.report_status === "sent" && visit.report_bounced === false,
-    held: visit.report_status === "submitted" && visit.issue_open === true };
+    held: visit.report_status === "submitted" && (visit.issue_open === true || !!visit.checklist?.previous_report || visit.reclean_status === "submitted") };
 }
 
 async function photosOf(visitId: string): Promise<PhotoRow[]> {
@@ -699,7 +699,7 @@ async function view(visit: VisitRow, restricted = false) {
     // A submitted report held for owner review (an open issue) must
     // not look like a normal submission: the cleaner would think the
     // job is done while the report may still come back.
-    report_held: visit.report_status === "submitted" && visit.issue_open === true,
+    report_held: submissionState(visit).held || (visit.report_status === "submitted" && !!recleanDate),
     // C2: a client-cancelled visit must not look editable. The POST gate
     // already rejects it (409 visit_not_confirmed); the GET now uses the
     // same rule so the form and the server can never disagree.
@@ -820,7 +820,7 @@ function encryptBookingPayload(secret: string, payload: BookingPayload): string 
 async function publishReportToClient(
   visit: VisitRow,
   photos: PhotoRow[],
-): Promise<{ status: "published"; email_sent: boolean; version: number; sent_at: string } | { status: "already_published" } | { status: "failed"; error: string; email_sent?: boolean }> {
+): Promise<{ status: "published"; email_sent: boolean; version: number; sent_at: string } | { status: "already_published"; visit: VisitRow } | { status: "failed"; error: string; email_sent?: boolean }> {
   const STRIPE_SECRET_KEY = process.env["STRIPE_SECRET_KEY"];
   if (!STRIPE_SECRET_KEY) return { status: "failed", error: "stripe_not_configured" };
   const customer = await findCustomerByBooking(STRIPE_SECRET_KEY, visit.booking_id);
@@ -859,7 +859,7 @@ async function publishReportToClient(
     },
   );
   if (claimed === 0) {
-    const fresh = await dbSelect<{ status: string | null; report_status: string; issue_open: boolean | null }>(
+    const fresh = await dbSelect<VisitRow>(
       "gh_visits",
       `id=eq.${visit.id}`,
     );
@@ -867,7 +867,7 @@ async function publishReportToClient(
     // "already published" — it is a held report for the owner queue.
     if (fresh[0]?.issue_open === true) return { status: "failed", error: "issue_open" };
     if (fresh[0]?.status === "cancelled") return { status: "failed", error: "visit_cancelled" };
-    return fresh[0]?.report_status === "sent" ? { status: "already_published" } : { status: "failed", error: "report_state_changed" };
+    return fresh[0]?.report_status === "sent" ? { status: "already_published", visit: fresh[0] } : { status: "failed", error: "report_state_changed" };
   }
   if (claimed < 0) return { status: "failed", error: "db_error" };
   const photoHash = createHash("sha256").update(photos.map((p) => p.storage_path).join("|")).digest("hex").slice(0, 16);
@@ -877,6 +877,7 @@ async function publishReportToClient(
     "metadata[gh_issue_reason]": "",
     "metadata[gh_report_sent_at]": sentAt,
     "metadata[gh_report_version]": String(version),
+    "metadata[gh_report_email_id]": "",
     "metadata[gh_report_amount_cents]": String(amountCents),
     "metadata[gh_report_bounced]": "",
     "metadata[gh_rp_hash]": photoHash,
@@ -896,11 +897,6 @@ async function publishReportToClient(
       ts: Math.floor(Date.now() / 1000),
     });
     const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
-    const deadline = new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/New_York",
-      weekday: "short", month: "short", day: "numeric",
-      hour: "numeric", minute: "2-digit", timeZoneName: "short",
-    }).format(new Date(Date.parse(sentAt) + 24 * 3600 * 1000));
     const renderedReportEmail = reportEmail({
       firstName, link,
       amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
@@ -1291,7 +1287,7 @@ export default async function handler(req: Req, res: Res) {
       // client issue photo (kind: "client") is the client's evidence
       // — it must survive even while the report is editable (e.g.
       // after a return for re-clean).
-      if (!isCleanerPhotoKind(target.kind)) {
+      if (!isCleanerPhotoKind(target.kind) || visit.checklist?.previous_report?.paths.includes(target.storage_path)) {
         return json(403, { ok: false, error: "photo_not_allowed" });
       }
       // MB-08: both results are checked — the old code awaited them
@@ -1379,7 +1375,7 @@ export default async function handler(req: Req, res: Res) {
       // a null that crashed at submitted_at below (500, before the
       // CAS). Seed the standard scope instead: the mismatch check
       // fails open against a null stored scope, missingRooms then
-      // requires a before+after photo (or a reason) per seeded room,
+      // requires an explicit result and any applicable after photo,
       // and the CAS stores the seeded checklist, healing the row.
       // MB-09: a posted checklist that fails validation is a 400, not
       // a silent fallback to the stored scope — the old `??` published
@@ -1496,7 +1492,7 @@ export default async function handler(req: Req, res: Res) {
         // RA14: the owner published from the review queue while this
         // Finish was in flight. One publication exists — this call
         // sends nothing more, and the cleaner sees the shared result.
-        return json(200, { ok: true, already: true, published: false });
+        return json(200, submissionState(published.visit));
       }
       if (published.status === "failed" && published.error === "visit_cancelled") {
         return json(409, { ok: false, error: "visit_not_confirmed" });

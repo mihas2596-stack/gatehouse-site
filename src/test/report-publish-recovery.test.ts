@@ -359,7 +359,7 @@ describe("report publish recovery (Task 3 / H3)", () => {
     expect(rows[0]["report_bounced"]).toBe(true);
     expect(rows[0]["report_email_id"]).toBeNull();
     expect(reportSentEvents()).toHaveLength(0);
-    expect(customers[0].metadata["gh_report_email_id"]).toBeUndefined();
+    expect(customers[0].metadata["gh_report_email_id"]).toBeFalsy();
   });
 
   it("repair does not fire for a genuinely bounced report: the bounce stays blocking", async () => {

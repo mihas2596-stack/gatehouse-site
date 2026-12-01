@@ -617,7 +617,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           ) : (
             <>
               <p id="issue-payment-effect" className="mb-2 text-sm">Approving closes your concern and charges your saved card.</p>
-              <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve" })}>
+              <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve", resolve_issue: true })}>
                 {busy ? "Processing payment…" : rep.issue_decision.decision === "payment_requested" && rep.amount ? `Approve & Pay ${rep.amount}` : rep.amount ? `Resolve issue & pay ${rep.amount}` : "Everything is fine now — approve"}
               </Button>
             </>

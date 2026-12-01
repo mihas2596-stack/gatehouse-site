@@ -526,7 +526,7 @@ describe("full cabinet chain", () => {
     });
     expect(rep.body.amount_cents).toBe(20000);
 
-    const paid = await RP({ action: "approve", seen_publication_id: rep.body.publication_id });
+    const paid = await RP({ action: "approve", resolve_issue: true, seen_publication_id: rep.body.publication_id });
     expect(paid.code).toBe(200);
     expect(paid.body.state).toBe("paid");
     expect(rows[0]["issue_open"]).toBe(false);
@@ -761,6 +761,25 @@ describe("preview mode (P0-4)", () => {
 });
 
 describe("visit guide and report delivery", () => {
+  it("retries an owner publication after provider acceptance without sending a second email", async () => {
+    confirmedWorld();
+    Object.assign(rows[0], { report_status: "submitted", status: "report_submitted" });
+    loseProviderResponse = true;
+    const first = await BA({ action: "send_report", booking_id: BID });
+    expect(first.code).toBe(502);
+    expect(rows[0].report_bounced).toBe(true);
+    expect(rows[0].report_status).toBe("submitted");
+    expect(acceptedEmails.size).toBe(1);
+    const retry = await BA({ action: "send_report", booking_id: BID });
+    expect(retry.body).toMatchObject({ ok: true, email_sent: true });
+    expect(acceptedEmails.size).toBe(1);
+    expect(rows[0].report_bounced).toBe(false);
+    const confirmedAt = rows[0].report_sent_at;
+    expect((await BA({ action: "send_report", booking_id: BID })).body.already_sent).toBe(true);
+    expect(rows[0].report_sent_at).toBe(confirmedAt);
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("retries the same accepted email after a lost response and keeps one review window and pinned amount", async () => {
     const ct = confirmedWorld();
     loseProviderResponse = true;
@@ -786,7 +805,7 @@ describe("visit guide and report delivery", () => {
 // faked. Every form uses its normal endpoint, verification and payment guards.
 async function mobileWorld() {
   const { chromium } = await import("@playwright/test");
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const origin = process.env.GATEHOUSE_MOBILE_URL!;
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const apiRoutes = {

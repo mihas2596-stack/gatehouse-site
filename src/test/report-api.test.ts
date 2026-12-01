@@ -398,7 +398,7 @@ describe("report portal", () => {
     await reportHandler(getReq(bt) as any, viewBeforeApprove as any);
     const approve = response();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await reportHandler(postReq({ bt, action: "approve", seen_publication_id: viewBeforeApprove.body["publication_id"] }) as any, approve as any);
+    await reportHandler(postReq({ bt, action: "approve", resolve_issue: true, seen_publication_id: viewBeforeApprove.body["publication_id"] }) as any, approve as any);
     expect(approve.code).toBe(200);
     expect(approve.body["state"]).toBe("paid");
     expect(currentMeta["gh_state"]).toBe("paid");
@@ -482,7 +482,7 @@ describe("report portal", () => {
     await reportHandler(getReq(bt) as any, view as any);
     const approve = response();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await reportHandler(postReq({ bt, action: "approve", seen_publication_id: view.body["publication_id"] }) as any, approve as any);
+    await reportHandler(postReq({ bt, action: "approve", resolve_issue: true, seen_publication_id: view.body["publication_id"] }) as any, approve as any);
     expect(approve.code).toBe(502);
     expect(dbRows[0]["issue_open"]).toBe(true);
     expect(piCalls).toHaveLength(0);

@@ -18,6 +18,12 @@ function seal(visitId: string, body: string) {
   return Buffer.concat([iv, cipher.getAuthTag(), bytes]).toString("base64");
 }
 
+export function canReplayDelivery(snapshot: Snapshot): boolean {
+  // Leave a margin before the provider drops its 24-hour idempotency key.
+  const age = Date.now() - Date.parse(snapshot.first_at ?? snapshot.at);
+  return Number.isFinite(age) && age < 23.9 * 3600_000;
+}
+
 async function deliver(visitId: string, snapshot: Snapshot, providerKey: string) {
   const bytes = Buffer.from(snapshot.sealed, "base64");
   const cipher = createDecipheriv("aes-256-gcm", key(visitId), bytes.subarray(0, 12));
@@ -25,15 +31,19 @@ async function deliver(visitId: string, snapshot: Snapshot, providerKey: string)
   const body = Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8");
   return fetch("https://api.resend.com/emails", { method: "POST", body,
     headers: { Authorization: "Bearer " + providerKey, "Content-Type": "application/json",
-      "Idempotency-Key": "report/" + visitId + "/" + snapshot.at }, signal: AbortSignal.timeout(15000) });
+      "Idempotency-Key": "report/" + visitId + "/" + (snapshot.first_at ?? snapshot.at) }, signal: AbortSignal.timeout(15000) });
 }
 
-export async function sendReportEmail(visitId: string, checklist: Checklist | null, at: string, providerKey: string, body: string) {
+export async function sendReportEmail(visitId: string, checklist: Checklist | null, at: string, providerKey: string, body: string, pending?: Snapshot) {
   if (!visitId || !checklist?.rooms.some((r) => r.result)) {
     return fetch("https://api.resend.com/emails", { method: "POST", body,
       headers: { Authorization: "Bearer " + providerKey, "Content-Type": "application/json" }, signal: AbortSignal.timeout(15000) });
   }
-  const snapshot = { at, sealed: seal(visitId, body) };
+  // A rolled-back owner publication can still have reached the provider.
+  // Reserve the new database claim against the original body and key.
+  const snapshot = pending
+    ? { at, first_at: pending.first_at ?? pending.at, sealed: pending.sealed }
+    : { at, sealed: seal(visitId, body) };
   const saved = await dbUpdateCount("gh_visits", `id=eq.${visitId}&report_status=eq.sent&report_sent_at=eq.${encodeURIComponent(at)}`,
     { checklist: { ...checklist, delivery: snapshot } });
   if (saved !== 1) throw new Error("Report delivery could not be reserved");
@@ -43,8 +53,7 @@ export async function sendReportEmail(visitId: string, checklist: Checklist | nu
 export async function retryReportEmail(visitId: string, snapshot: Snapshot, providerKey: string) {
   // Resend remembers keys for 24 hours. An unknown outcome beyond its
   // retention window requires a delivery lookup, never a blind second email.
-  const age = Date.now() - Date.parse(snapshot.at);
-  if (!Number.isFinite(age) || age >= 23.9 * 3600_000) return { error: "delivery_lookup_required" } as const;
+  if (!canReplayDelivery(snapshot)) return { error: "delivery_lookup_required" } as const;
   try {
     const response = await deliver(visitId, snapshot, providerKey);
     if (!response.ok) return { error: "report_email_failed" } as const;

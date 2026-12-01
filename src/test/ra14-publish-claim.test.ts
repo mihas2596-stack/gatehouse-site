@@ -288,7 +288,8 @@ describe("RA14 publish claim, barrier races", () => {
     release();
     const finish = await finishP;
     expect(finish.body["already"]).toBe(true);
-    expect(finish.body["published"]).toBe(false);
+    expect(finish.body["published"]).toBe(true);
+    expect(finish.body["email_sent"]).toBe(true);
     expect(reportSentEvents()).toHaveLength(1);
     expect(clientReportEmails()).toHaveLength(1);
     expect(rows[0]["report_status"]).toBe("sent");

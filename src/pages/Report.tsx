@@ -247,7 +247,7 @@ const Report = () => {
     return true;
   };
 
-  const act = async (action: "approve" | "issue") => {
+  const act = async (action: "approve" | "issue", resolveIssue = false) => {
     setBusy(true);
     setActionError("");
     setNeedsCardChoice(false);
@@ -258,6 +258,7 @@ const Report = () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             bt, action,
+            ...(resolveIssue ? { resolve_issue: true } : {}),
             // RA08: pay only for the publication this tab actually
             // showed. The server rejects a stale tab with report_changed
             // instead of charging for a newer report.
@@ -791,7 +792,7 @@ const Report = () => {
               {!isPreview && !isFutureVisit && (
                 <>
                   <p id="issue-payment-effect" className="mb-3 text-sm text-muted-foreground">Approving closes your concern and charges your saved card.</p>
-                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve")}>
+                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", true)}>
                     {busy ? "Processing payment…" : data.issue_decision?.decision === "payment_requested" && data.amount ? `Approve & Pay ${data.amount}` : data.amount ? `Resolve issue & pay ${data.amount}` : "Everything is fine now — approve"}
                   </Button>
                 </>

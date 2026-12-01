@@ -335,7 +335,7 @@ describe("MB-07: approve with a blocked charge reopens the issue and shows it", 
   it("blocked charge (no pinned amount) → 409 quote_missing, state issue_open, row flag back on", async () => {
     const sentAt = setupReportSentWithOpenIssue({ amountCents: null });
     const r = res();
-    await reportHandler(reportPost({ action: "approve", seen_publication_id: sentAt }) as never, r as never);
+    await reportHandler(reportPost({ action: "approve", resolve_issue: true, seen_publication_id: sentAt }) as never, r as never);
     expect(r.code).toBe(409);
     expect(r.body["error"]).toBe("quote_missing");
     // The rebuilt view must show the reopened issue — not the stale

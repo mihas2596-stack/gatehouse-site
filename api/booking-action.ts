@@ -1,4 +1,4 @@
-import { retryReportEmail, sendReportEmail } from "./_report_delivery.js";
+import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_delivery.js";
 import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
@@ -35,7 +35,6 @@ import {
   storageSignUpload, storageObjectInfo, storageRemove, ALLOWED_PHOTO_TYPES, MAX_PHOTO_BYTES,
 } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
-import { photoBlocked } from "./_photo_policy.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
@@ -911,6 +910,7 @@ async function reconcileCard(
 type BookingRow = {
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; cleaner_name: string | null;
+  checklist?: Checklist | null;
   client_email: string | null; client_name?: string | null; report_sent_at: string | null;
   report_bounced: boolean | null; report_status: string | null;
   visit_date: string | null; window: string | null;
@@ -3069,6 +3069,12 @@ export default async function handler(req: Req, res: Res) {
       // (Declared here, outside the visitRow block, because the
       // hash is computed after it.)
       let dbPhotoPaths: string[] | null = null;
+      // A failed owner send restores the previous publication time. An
+      // envelope for a different time belongs to that unfinished attempt.
+      const storedDelivery = visitRow?.checklist?.delivery;
+      const pendingDelivery = visitRow?.report_bounced && !visitRow.report_email_id && storedDelivery && storedDelivery.at !== visitRow.report_sent_at
+        ? storedDelivery : undefined;
+      if (pendingDelivery && !canReplayDelivery(pendingDelivery)) return json(502, { ok: false, error: "delivery_lookup_required" });
       if (visitRow) {
         // A re-send must not land while a charge is in flight: its CAS
         // would overwrite the claim's payment_pending status back to
@@ -3185,7 +3191,7 @@ export default async function handler(req: Req, res: Res) {
             return json(200, { ok: true, state: "report_sent", email_sent: true });
           }
           // The other publisher may still be recording its immutable email.
-          if (Date.now() - Date.parse(visitRow.report_sent_at ?? "") < 60000) return json(409, { ok: false, error: "report_delivery_in_progress" });
+          if (!original && Date.now() - Date.parse(visitRow.report_sent_at ?? "") < 60000) return json(409, { ok: false, error: "report_delivery_in_progress" });
         }
         if (visitRow.report_status === "sent" && visitRow.checklist?.rooms?.some((r) => r.result) &&
             visitRow.report_email_id && !visitRow.report_bounced) {
@@ -3376,7 +3382,7 @@ export default async function handler(req: Req, res: Res) {
           // else is a 409 with the current state, so the owner
           // reloads instead of believing a report went out.
           if (freshVisit?.report_status === "sent") {
-            return json(200, { ok: true, state: "report_sent", already_sent: true, email_sent: false });
+            return json(200, { ok: true, state: "report_sent", already_sent: true, email_sent: !!freshVisit.report_email_id && !freshVisit.report_bounced });
           }
           return json(409, {
             ok: false, error: "report_state_changed",
@@ -3403,9 +3409,11 @@ export default async function handler(req: Req, res: Res) {
       const prevReportSentAt = meta["gh_report_sent_at"] ?? "";
       const prevReportVersion = meta["gh_report_version"] ?? "";
       const prevState = meta["gh_state"] ?? "";
+      const prevEmailId = meta["gh_report_email_id"] ?? "";
       const params: Record<string, string> = {
         "metadata[gh_state]": "report_sent",
         "metadata[gh_report_sent_at]": sentAt,
+        "metadata[gh_report_email_id]": "",
         "metadata[gh_report_version]": String(version),
         "metadata[gh_report_amount_cents]": String(amountCents),
         "metadata[gh_report_bounced]": "",
@@ -3452,7 +3460,7 @@ export default async function handler(req: Req, res: Res) {
                 subject: "Your cleaning report is ready",
                 text: renderedReportEmail.text,
                 html: renderedReportEmail.html,
-              }));
+              }), pendingDelivery);
             emailSent = resp.ok;
             if (resp.ok) {
               // Capture the Resend message id so a later confirmed bounce
@@ -3524,6 +3532,7 @@ export default async function handler(req: Req, res: Res) {
         await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
           "metadata[gh_report_bounced]": "1",
           "metadata[gh_report_sent_at]": prevReportSentAt,
+          "metadata[gh_report_email_id]": prevEmailId,
           "metadata[gh_report_version]": prevReportVersion,
           "metadata[gh_state]": prevState,
         });
@@ -3551,6 +3560,7 @@ export default async function handler(req: Req, res: Res) {
         await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
           "metadata[gh_report_bounced]": "1",
           "metadata[gh_report_sent_at]": prevReportSentAt,
+          "metadata[gh_report_email_id]": prevEmailId,
           "metadata[gh_report_version]": prevReportVersion,
           "metadata[gh_state]": prevState,
         });
@@ -4554,7 +4564,7 @@ export default async function handler(req: Req, res: Res) {
           if (!snapshot.ok) return json(502, { ok: false, error: "db_unavailable" });
           previous = { rooms: customerRooms(visit.checklist.rooms), paths: snapshot.rows.map((p) => p.storage_path) };
         }
-        corrected = { ...visit.checklist, previous_report: previous,
+        corrected = { ...visit.checklist, previous_report: previous, delivery: undefined,
           ...(room ? { correction: { room, task: noteText } } : {}),
           rooms: visit.checklist.rooms.map((r) => r.name === room ? { ...r, result: undefined, client_requested_skip: undefined } : r) };
       }
@@ -4614,7 +4624,7 @@ export default async function handler(req: Req, res: Res) {
         if (!scopeRooms.includes(room) && room !== "Other areas") {
           return json(400, { ok: false, error: "invalid_room" });
         }
-        if (photoBlocked(row.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
+        if (roomPhotosBlocked(row.checklist, row.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
         const slug = room.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "room";
         const objectPath = `visits/${row.id}/${slug}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.jpg`;
         const signed = await storageSignUpload(objectPath);
@@ -4636,7 +4646,7 @@ export default async function handler(req: Req, res: Res) {
         if (!scopeRooms.includes(room) && room !== "Other areas") {
           return json(400, { ok: false, error: "invalid_room" });
         }
-        if (photoBlocked(row.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
+        if (roomPhotosBlocked(row.checklist, row.no_photo_zones, room)) return json(403, { ok: false, error: "photo_not_allowed" });
         const info = await storageObjectInfo(storagePath);
         if (!info) return json(502, { ok: false, error: "storage_error" });
         if (!ALLOWED_PHOTO_TYPES.includes(info.contentType) || info.size <= 0 || info.size > MAX_PHOTO_BYTES) {
@@ -4694,6 +4704,7 @@ export default async function handler(req: Req, res: Res) {
       );
       const target = photos[0];
       if (!target) return json(404, { ok: false, error: "photo_not_found" });
+      if (row.report_status !== "sent" && row.checklist?.previous_report?.paths.includes(target.storage_path)) return json(409, { ok: false, error: "published_photo" });
       await dbDelete("gh_photos", `id=eq.${target.id}&visit_id=eq.${row.id}`);
       await storageRemove(target.storage_path);
       await logEvent(row.id, bookingId, "owner", "owner_photo_deleted", {});

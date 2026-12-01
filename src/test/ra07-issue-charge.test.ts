@@ -381,7 +381,7 @@ describe("RA07 issue vs charge barrier", () => {
     expect(issue.code).toBe(200);
     const approve = await call(reportHandler, {
       method: "POST", headers: {},
-      body: { bt, action: "approve", seen_publication_id: sentAt },
+      body: { bt, action: "approve", resolve_issue: true, seen_publication_id: sentAt },
     });
     expect(approve.code).toBe(200);
     expect(approve.body["state"]).toBe("paid");

@@ -2790,7 +2790,7 @@ const Owner = () => {
                         status, when known. */}
                     {(v.report_email === "sent" || v.report_email === "failed" || v.report_bounced) && (
                       <p className="text-sm">
-                        {v.report_email === "sent" ? "Email: sent." : "Email failed."}
+                        {!v.report_bounced && v.report_email === "sent" ? "Email: sent." : "Client email delivery is unconfirmed."}
                       </p>
                     )}
                     {(v.report_email === "failed" || v.report_bounced) && (
@@ -2801,7 +2801,7 @@ const Owner = () => {
                           onClick={() => void runAction("Re-send report email", { action: "send_report", booking_id: v.booking_id }, (j) => {
                             setPublishMsg(j["journal_repaired"] === true
                               ? "Report email confirmed sent — the review period is running from the original send time. No duplicate email was sent."
-                              : j["email_sent"] === true ? "Report email re-sent." : "Report email failed again — check the address and retry.");
+                              : j["email_sent"] === true ? "Report email confirmed." : "Email delivery is unconfirmed. Check the address and retry.");
                           })}
                         >
                           Re-send report email

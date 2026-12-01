@@ -637,6 +637,7 @@ export default async function handler(req: Req, res: Res) {
     let room = "";
     let photoB64 = "";
     let seenPublicationId = "";
+    let resolveIssue = false;
     if (req.method === "GET") {
       bt = q((req.query ?? {})["bt"]);
     } else {
@@ -646,6 +647,7 @@ export default async function handler(req: Req, res: Res) {
       reason = typeof body["reason"] === "string" ? body["reason"].slice(0, 500) : "";
       room = typeof body["room"] === "string" ? body["room"].slice(0, 60) : "";
       seenPublicationId = typeof body["seen_publication_id"] === "string" ? body["seen_publication_id"] : "";
+      resolveIssue = body["resolve_issue"] === true;
       // Optional photo from the client (data URL or raw base64, ~1MB cap).
       // A failed or oversized photo NEVER blocks the issue itself.
       if (typeof body["photo"] === "string" && body["photo"].length <= 1_400_000) {
@@ -1316,18 +1318,16 @@ export default async function handler(req: Req, res: Res) {
       // press after one must still log a genuine client approval (G3).
       // P01/RA09: an approval superseded by a newer publication, or
       // voided by a later dispute, is not consent for this charge.
-      // N05: the ONLY button shown while an issue is open reads
-      // "Resolve issue & pay", so an Approve press in that state IS
-      // the client's explicit resolve-and-pay consent — but it must
-      // be a durable transition, not a flag clear: close the dispute
-      // in the journal FIRST, then clear the row flag (verified),
-      // then record the new approval on the current publication.
-      // issue_ever is never cleared: the timer never returns for this
-      // visit, only this explicit approval pays. An ordinary Approve
-      // (no open issue) never touches dispute state at all.
+      // A regular approval from a tab opened before a complaint cannot
+      // close the complaint. Only the separate resolve-and-pay control
+      // records the client's decision to withdraw it and pay.
       const issueOpenNow = row
         ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).open
         : meta["gh_issue_open"] === "1";
+      if (issueOpenNow && !resolveIssue) {
+        res.status(409).json({ ...view(), ok: false, error: "issue_open" });
+        return;
+      }
       if (issueOpenNow && row) {
         const resolved = await logEventStrict(row.id, payload.bid, "client", "issue_resolved", {
           via: "client_resolve_and_pay",
