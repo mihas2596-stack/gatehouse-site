@@ -940,9 +940,9 @@ type BookingEvent = { event: string; detail: Record<string, unknown> | null; cre
 // RA04: strict loaders that tell "no row" apart from "the DB could
 // not be read". A state-changing action must fail closed on a read
 // error, never silently fall back to shared customer metadata.
-async function latestBookingRowStrict(bookingId: string): Promise<{ ok: boolean; row: BookingRow | null }> {
+async function latestBookingRowStrict<T = BookingRow>(bookingId: string): Promise<{ ok: boolean; row: T | null }> {
   if (!dbConfigured()) return { ok: true, row: null };
-  const r = await dbSelectStrict<BookingRow>(
+  const r = await dbSelectStrict<T>(
     "gh_visits",
     `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1`,
   );
@@ -1635,6 +1635,153 @@ export default async function handler(req: Req, res: Res) {
       } catch { /* best-effort: the cancel itself already stands */ }
       log("owner_cancel", { booking: bookingId, fee_cents: fee });
       return json(200, { ok: true, fee_cents: fee, email_sent: emailSent });
+    }
+
+    if (action === "cleaner_link") {
+      // Issue (or rotate) the cleaner's token link for this booking's
+      // current visit. The owner passes the raw link to the cleaner out
+      // of band (e.g. WhatsApp). Prefer a v2 reusable link; when the
+      // server secret or the v2 columns are missing, fall back to the
+      // legacy random link so the action never breaks pre-migration.
+      // This is the ONLY path that replaces a link — reading a visit
+      // never rotates anything.
+      if (!dbConfigured()) {
+        return json(501, { ok: false, error: "db_not_configured" });
+      }
+      const existing = await latestBookingRowStrict<VisitRowLite>(bookingId);
+      if (!existing.ok) return json(502, { ok: false, error: "db_unreadable" });
+      let visit = existing.row;
+      // MB-24 (DA-41): a row created here has a PROVISIONAL scope.
+      // The real dimensions (bedrooms / full baths / half baths /
+      // extra zones) are not stored anywhere for a Stripe-only
+      // booking: Stripe customer metadata carries only gh_service,
+      // gh_first_price_cents and state (see api/create-checkout-
+      // session.ts), and the quote inputs live only in the gh_visits
+      // row send-contact-email creates — which does not exist yet
+      // here. Reading dimensions from metadata is therefore
+      // impossible; instead the default scope is marked provisional
+      // (journal event + response flag) so the owner — and the
+      // cleaner, via the M1 scope lock — knows it is a guess, not
+      // the booking's scope. The checklist itself stays the same
+      // default buildWorkRooms call.
+      let scopeProvisional = false;
+      if (!visit) {
+        // Only a Stripe-only booking needs billing data to backfill a visit.
+        const customer = await findCustomerByBooking(STRIPE_SECRET_KEY, bookingId);
+        if (!customer) return json(404, { ok: false, error: "booking_not_found" });
+        const meta = customer.metadata;
+        scopeProvisional = true;
+        const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
+        // Insert-or-read (same rule as send-contact): a concurrent
+        // cleaner_link must never merge-overwrite an existing row.
+        const created = await dbInsert<VisitRowLite & { id: string }>(
+          "gh_visits",
+          {
+            booking_id: bookingId,
+            visit_no: 1,
+            stripe_customer_id: customer.id,
+            client_name: typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : null,
+            client_email: typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : null,
+            service: meta["gh_service"] ?? null,
+            amount_cents: parseInt(meta["gh_first_price_cents"] ?? "", 10) || null,
+            cleaner_name: meta["gh_cleaner_name"] ?? null,
+            // One checklist source: the same buildWorkRooms the quote
+            // flow uses (public task labels). PROVISIONAL here — no
+            // dimensions are stored in the booking metadata, so this
+            // is the standard scope (Kitchen, Bathrooms, Bedrooms,
+            // Living room); deep / move-in-out add the extra tasks.
+            // See scopeProvisional above.
+            checklist: { rooms: buildWorkRooms({ deep: /deep|move-in/i.test(meta["gh_service"] ?? "") }) },
+            status: "scheduled",
+          },
+        );
+        visit = created ?? (await latestVisit(bookingId));
+        // L2: close the check-then-act race — two concurrent cleaner_link
+        // calls for a Stripe-only booking can both see "no visit" and
+        // both insert a visit_no-1 row. Re-check: if an earlier row for
+        // this booking exists, drop ours and issue the link on it (no
+        // journal events or emails exist for our row yet). A failed
+        // re-check fails open: the row already exists and the link must
+        // still be issued.
+        if (created) {
+          const recheck = await dbSelectStrict<VisitRowLite & { id: string; created_at?: string }>(
+            "gh_visits",
+            `booking_id=eq.${encodeURIComponent(bookingId)}&order=created_at.asc&limit=2`,
+          );
+          if (recheck.ok && recheck.rows.length > 1) {
+            const other = recheck.rows.find((r) => r.id !== created.id);
+            if (other) {
+              await dbDelete("gh_visits", `id=eq.${created.id}`);
+              log("booking_duplicate_race", { kept: other.id, dropped: created.id });
+              visit = other;
+            }
+          }
+        }
+        if (!visit) return json(502, { ok: false, error: "db_error" });
+      }
+      if (scopeProvisional) {
+        await logEvent(visit.id, bookingId, "owner", "cleaner_link_scope_provisional", {
+          reason: "no_dimensions_in_stripe_metadata",
+        });
+      }
+      const v2 = mintV2Link(visit.id, visit.visit_date);
+      if (v2 && (await writeV2Link(visit.id, v2))) {
+        await logEvent(visit.id, bookingId, "owner", "cleaner_link_issued", { expires: v2.expires, version: "v2" });
+        log("cleaner_link", { booking: bookingId, expires: v2.expires, version: "v2" });
+        return json(200, { ok: true, url: v2.url, expires: v2.expires, reusable: true, ...(scopeProvisional ? { scope_provisional: true } : {}) });
+      }
+      const leg = mintLegacyLink(visit.visit_date);
+      const okUpd = await dbUpdate("gh_visits", `id=eq.${visit.id}`, {
+        cleaner_token_hash: hashToken(leg.token),
+        cleaner_token_expires: leg.expires,
+      });
+      if (!okUpd) return json(502, { ok: false, error: "db_error" });
+      await clearV2Fields(visit.id);
+      await logEvent(visit.id, bookingId, "owner", "cleaner_link_issued", { expires: leg.expires, version: "legacy" });
+      log("cleaner_link", { booking: bookingId, expires: leg.expires, version: "legacy" });
+      return json(200, { ok: true, url: leg.url, expires: leg.expires, reusable: false, ...(scopeProvisional ? { scope_provisional: true } : {}) });
+    }
+
+    if (action === "get_cleaner_link") {
+      // Re-fetch the CURRENT reusable (v2) link for the owner panel.
+      // Read-only by construction: no new issuance, no expiry/hash/
+      // opened_at change, no event, no-store response. Anything that is
+      // not a live v2 link (legacy token, missing secret, hash mismatch,
+      // expired) is reported as such — the panel then offers the
+      // explicit Replace/Create path instead of silently rotating.
+      if (!dbConfigured()) {
+        return json(501, { ok: false, error: "db_not_configured" });
+      }
+      const existing = await latestBookingRowStrict<CleanerRow>(bookingId);
+      if (!existing.ok) return json(502, { ok: false, error: "db_unreadable" });
+      const visit = existing.row;
+      if (!visit) return json(404, { ok: false, error: "visit_not_found" });
+      if (
+        visit.cleaner_link_version !== "v2" ||
+        typeof visit.cleaner_link_issuance !== "string" ||
+        !visit.cleaner_link_issuance ||
+        typeof visit.cleaner_token_hash !== "string" ||
+        !visit.cleaner_token_hash
+      ) {
+        return json(409, { ok: false, error: "link_not_reusable" });
+      }
+      if (!cleanerSecret()) {
+        return json(503, { ok: false, error: "reusable_unavailable" });
+      }
+      const recomputed = recomputeV2Link(visit);
+      if (!recomputed) {
+        // Either the stored hash no longer matches the v2 derivation
+        // (e.g. a legacy link overwrote it) or the link expired. An
+        // expired link must NOT come back to life on a plain read.
+        const expires = typeof visit.cleaner_token_expires === "string" ? visit.cleaner_token_expires : null;
+        if (expires && Date.parse(expires) < Date.now()) {
+          return json(410, { ok: false, error: "link_expired" });
+        }
+        return json(409, { ok: false, error: "link_not_reusable" });
+      }
+      res.setHeader("Cache-Control", "no-store");
+      log("get_cleaner_link", { booking: bookingId });
+      return json(200, { ok: true, url: recomputed.url, expires: recomputed.expires, reusable: true });
     }
 
     // C12: revoke the cleaner's link WITHOUT rotating it. Revoke is
@@ -4356,145 +4503,6 @@ export default async function handler(req: Req, res: Res) {
       });
       log("delete_card", { booking: bookingId });
       return json(200, { ok: true, card_deleted: true });
-    }
-
-    if (action === "cleaner_link") {
-      // Issue (or rotate) the cleaner's token link for this booking's
-      // current visit. The owner passes the raw link to the cleaner out
-      // of band (e.g. WhatsApp). Prefer a v2 reusable link; when the
-      // server secret or the v2 columns are missing, fall back to the
-      // legacy random link so the action never breaks pre-migration.
-      // This is the ONLY path that replaces a link — reading a visit
-      // never rotates anything.
-      if (!dbConfigured()) {
-        return json(501, { ok: false, error: "db_not_configured" });
-      }
-      let visit = await latestVisit(bookingId);
-      // MB-24 (DA-41): a row created here has a PROVISIONAL scope.
-      // The real dimensions (bedrooms / full baths / half baths /
-      // extra zones) are not stored anywhere for a Stripe-only
-      // booking: Stripe customer metadata carries only gh_service,
-      // gh_first_price_cents and state (see api/create-checkout-
-      // session.ts), and the quote inputs live only in the gh_visits
-      // row send-contact-email creates — which does not exist yet
-      // here. Reading dimensions from metadata is therefore
-      // impossible; instead the default scope is marked provisional
-      // (journal event + response flag) so the owner — and the
-      // cleaner, via the M1 scope lock — knows it is a guess, not
-      // the booking's scope. The checklist itself stays the same
-      // default buildWorkRooms call.
-      let scopeProvisional = false;
-      if (!visit) {
-        scopeProvisional = true;
-        const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
-        // Insert-or-read (same rule as send-contact): a concurrent
-        // cleaner_link must never merge-overwrite an existing row.
-        const created = await dbInsert<VisitRowLite & { id: string }>(
-          "gh_visits",
-          {
-            booking_id: bookingId,
-            visit_no: 1,
-            stripe_customer_id: customer.id,
-            client_name: typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : null,
-            client_email: typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : null,
-            service: meta["gh_service"] ?? null,
-            amount_cents: parseInt(meta["gh_first_price_cents"] ?? "", 10) || null,
-            cleaner_name: meta["gh_cleaner_name"] ?? null,
-            // One checklist source: the same buildWorkRooms the quote
-            // flow uses (public task labels). PROVISIONAL here — no
-            // dimensions are stored in the booking metadata, so this
-            // is the standard scope (Kitchen, Bathrooms, Bedrooms,
-            // Living room); deep / move-in-out add the extra tasks.
-            // See scopeProvisional above.
-            checklist: { rooms: buildWorkRooms({ deep: /deep|move-in/i.test(meta["gh_service"] ?? "") }) },
-            status: "scheduled",
-          },
-        );
-        visit = created ?? (await latestVisit(bookingId));
-        // L2: close the check-then-act race — two concurrent cleaner_link
-        // calls for a Stripe-only booking can both see "no visit" and
-        // both insert a visit_no-1 row. Re-check: if an earlier row for
-        // this booking exists, drop ours and issue the link on it (no
-        // journal events or emails exist for our row yet). A failed
-        // re-check fails open: the row already exists and the link must
-        // still be issued.
-        if (created) {
-          const recheck = await dbSelectStrict<VisitRowLite & { id: string; created_at?: string }>(
-            "gh_visits",
-            `booking_id=eq.${encodeURIComponent(bookingId)}&order=created_at.asc&limit=2`,
-          );
-          if (recheck.ok && recheck.rows.length > 1) {
-            const other = recheck.rows.find((r) => r.id !== created.id);
-            if (other) {
-              await dbDelete("gh_visits", `id=eq.${created.id}`);
-              log("booking_duplicate_race", { kept: other.id, dropped: created.id });
-              visit = other;
-            }
-          }
-        }
-        if (!visit) return json(502, { ok: false, error: "db_error" });
-      }
-      if (scopeProvisional) {
-        await logEvent(visit.id, bookingId, "owner", "cleaner_link_scope_provisional", {
-          reason: "no_dimensions_in_stripe_metadata",
-        });
-      }
-      const v2 = mintV2Link(visit.id, visit.visit_date);
-      if (v2 && (await writeV2Link(visit.id, v2))) {
-        await logEvent(visit.id, bookingId, "owner", "cleaner_link_issued", { expires: v2.expires, version: "v2" });
-        log("cleaner_link", { booking: bookingId, expires: v2.expires, version: "v2" });
-        return json(200, { ok: true, url: v2.url, expires: v2.expires, reusable: true, ...(scopeProvisional ? { scope_provisional: true } : {}) });
-      }
-      const leg = mintLegacyLink(visit.visit_date);
-      const okUpd = await dbUpdate("gh_visits", `id=eq.${visit.id}`, {
-        cleaner_token_hash: hashToken(leg.token),
-        cleaner_token_expires: leg.expires,
-      });
-      if (!okUpd) return json(502, { ok: false, error: "db_error" });
-      await clearV2Fields(visit.id);
-      await logEvent(visit.id, bookingId, "owner", "cleaner_link_issued", { expires: leg.expires, version: "legacy" });
-      log("cleaner_link", { booking: bookingId, expires: leg.expires, version: "legacy" });
-      return json(200, { ok: true, url: leg.url, expires: leg.expires, reusable: false, ...(scopeProvisional ? { scope_provisional: true } : {}) });
-    }
-
-    if (action === "get_cleaner_link") {
-      // Re-fetch the CURRENT reusable (v2) link for the owner panel.
-      // Read-only by construction: no new issuance, no expiry/hash/
-      // opened_at change, no event, no-store response. Anything that is
-      // not a live v2 link (legacy token, missing secret, hash mismatch,
-      // expired) is reported as such — the panel then offers the
-      // explicit Replace/Create path instead of silently rotating.
-      if (!dbConfigured()) {
-        return json(501, { ok: false, error: "db_not_configured" });
-      }
-      const visit = (await latestVisit(bookingId)) as CleanerRow | null;
-      if (!visit) return json(404, { ok: false, error: "visit_not_found" });
-      if (
-        visit.cleaner_link_version !== "v2" ||
-        typeof visit.cleaner_link_issuance !== "string" ||
-        !visit.cleaner_link_issuance ||
-        typeof visit.cleaner_token_hash !== "string" ||
-        !visit.cleaner_token_hash
-      ) {
-        return json(409, { ok: false, error: "link_not_reusable" });
-      }
-      if (!cleanerSecret()) {
-        return json(503, { ok: false, error: "reusable_unavailable" });
-      }
-      const recomputed = recomputeV2Link(visit);
-      if (!recomputed) {
-        // Either the stored hash no longer matches the v2 derivation
-        // (e.g. a legacy link overwrote it) or the link expired. An
-        // expired link must NOT come back to life on a plain read.
-        const expires = typeof visit.cleaner_token_expires === "string" ? visit.cleaner_token_expires : null;
-        if (expires && Date.parse(expires) < Date.now()) {
-          return json(410, { ok: false, error: "link_expired" });
-        }
-        return json(409, { ok: false, error: "link_not_reusable" });
-      }
-      res.setHeader("Cache-Control", "no-store");
-      log("get_cleaner_link", { booking: bookingId });
-      return json(200, { ok: true, url: recomputed.url, expires: recomputed.expires, reusable: true });
     }
 
     if (action === "client_link") {

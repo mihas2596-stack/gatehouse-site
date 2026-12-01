@@ -707,7 +707,10 @@ const Cleaner = () => {
                     {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
                   </div>
                 );
-                if (v.entry.secret_undecryptable) return <p className="text-base">Contact Gatehouse about entry before you leave — the saved entry code couldn&apos;t be read.</p>;
+                if (v.entry.secret_undecryptable) return <div className="text-base space-y-1">
+                  <p>The saved entry code couldn’t be read. Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse.</p>
+                  {contact}
+                </div>;
                 return (
                   <div className="text-base space-y-1">
                     <p>No entry code has been provided. Contact the client before you leave.</p>
@@ -759,11 +762,11 @@ const Cleaner = () => {
             visible after the report is submitted too. One support
             block: the call names the owner, and texting gets its own
             sms: link instead of sharing the tel: one. */}
-        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{" "}
+        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{" If you can’t get in, call or text the client first. If you still can’t enter, "}
           {/* Cabinets audit (fix 4): Call / Text as real 44px tap
               zones, not inline text links. */}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="tel:+17705258599">Call Gatehouse (owner Nick)</a>{" or "}
-          <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a>{" — (770) 525-8599 — if the client can’t help you get in. For damage or a skipped room, use Contact Gatehouse in that room."}</p>
+          <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a>{" at (770) 525-8599. If you damage something or skip a room without the client’s agreement, use Contact Gatehouse in that room."}</p>
 
         {!locked && saveState !== "idle" && (
           <p className="text-base text-muted-foreground mt-4" role="status">
@@ -994,6 +997,11 @@ const Cleaner = () => {
             </p>
           </>
         )}
+        <section aria-labelledby="cleaner-pay" className="mt-6 space-y-2 border-t border-border pt-4 text-base">
+          <h2 id="cleaner-pay" className="font-heading text-lg font-semibold">Your pay and return visit</h2>
+          <p>Gatehouse sends your agreed pay within 1–3 business days after the completed visit, even if the client disputes the charge.</p>
+          <p>Your rate includes one return visit to correct a confirmed issue from the original checklist. Gatehouse handles the complaint, sends you the specific task in writing, and coordinates the return.</p>
+        </section>
       </div>
       {/* MB-30: deleting a photo asks first (same in-page dialog as
           the owner cabinet) — a stray tap on the trash icon never

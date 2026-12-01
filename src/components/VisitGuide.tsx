@@ -21,7 +21,7 @@ const sections = [
     "title": "After the visit",
     "paragraphs": [
       "Add one clear after photo to each room you cleaned where photos are allowed. If the client requested no photos in a room, record its status and leave out the photo. Check all rooms, gather your supplies, and secure the home as instructed.",
-      "Once every room has a status, all required photos have uploaded, and there’s no open issue, tap Finish & send report. Wait for confirmation. The client gets the report directly. Gatehouse handles client concerns and will contact you with a specific task if a correction is needed."
+      "Once every room has a status, all required photos have uploaded, and there’s no open issue, tap Finish & send report. Wait for confirmation. The client gets the report directly. Gatehouse reviews client concerns. If we confirm that a task on the original checklist was missed or needs a touch-up, we’ll send you the details in writing and coordinate a time to return. Your agreed rate includes one return visit to correct the specific issue. Gatehouse will send your payment for the original visit within 1–3 business days after the visit, even if the client disputes the charge."
     ]
   }
 ];

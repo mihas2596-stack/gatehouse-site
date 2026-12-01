@@ -47,7 +47,9 @@ describe("customer email clarity", () => {
   it("the manual cleaner message explains entry, room restrictions and when to finish", () => {
     const text = cleanerJobMessage({ visit_date: "2027-01-15", window: "morning", address: "123 Test St" }, "https://example.com/job");
     expect(text).toContain("Jan 15, 2027 · 7–11 AM ET");
+    expect(text).toContain("assigned Gatehouse visit");
     expect(text).toContain("Check entry and pet notes");
+    expect(text).toContain("call or text the client first. If you still can’t enter, call or text Gatehouse");
     expect(text).toContain("one after photo per cleaned room where photos are allowed");
     expect(text).toContain('changes are saved, tap "Finish & send report"');
     expect(text).toContain("Keep this job link private");

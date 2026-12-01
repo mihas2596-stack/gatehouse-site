@@ -413,6 +413,24 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("full cabinet chain", () => {
+  it("renews a stored visit’s expired cleaner link without a Stripe customer or a billing change", async () => {
+    const expired = confirmedWorld();
+    rows[0].cleaner_token_expires = new Date(Date.now() - 3600000).toISOString();
+    customers = [];
+    expect((await BA({ action: "get_cleaner_link", booking_id: BID })).code).toBe(410);
+    const issued = await BA({ action: "cleaner_link", booking_id: BID });
+    expect(issued.code).toBe(200);
+    const current = await BA({ action: "get_cleaner_link", booking_id: BID });
+    expect(current.body.url).toBe(issued.body.url);
+    const token = new URL(String(issued.body.url)).searchParams.get("ct");
+    const job = await call(cleanerHandler, { method: "GET", headers: {}, query: { ct: token } });
+    expect(job.body).toMatchObject({ ok: true, confirmed: true, editable: true });
+    expect((await CL({ ct: expired, action: "submit" })).body.error).toBe("invalid_link");
+    expect(rows[0]).toMatchObject({ amount_cents: 20000, status: "confirmed", report_sent_at: null });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("api.stripe.com"))).toBe(false);
+    expect(resendSubjects).toHaveLength(0);
+  });
+
   it("request -> approve -> assign & confirm -> cleaner finish -> publish -> client approve -> paid, no double charge", async () => {
     rows = [baseRow()];
     evts = [];
@@ -858,17 +876,35 @@ async function mobileWorld() {
 }
 
 describe("mobile visit through the real handlers", () => {
-  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("sends a mixed visit from the cleaner link to the client's emailed link", async () => {
-    const ct = confirmedWorld();
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("assigns a cleaner, sends a mixed visit and returns a written correction for customer approval", async () => {
     const scope = ["Kitchen", "Bedroom", "Bathroom", "Office"].map((name) => ({
       name, items: [{ label: "Check " + name.toLowerCase() + " surfaces", done: false }],
     }));
-    Object.assign(rows[0], { checklist: { rooms: scope, problem_note: "Private supplies note" },
-      no_photo_zones: "Bedroom", entry_method: "lockbox", entry_notes: "Private lockbox 8426" });
-    photos = [];
-    const { browser, page, origin, openRoom } = await mobileWorld();
+    rows = [baseRow({ checklist: { rooms: scope, problem_note: "Private supplies note" },
+      no_photo_zones: "Bedroom", entry_method: "lockbox", entry_notes: "Private lockbox 8426",
+      cleaner_pay_cents: 11743 })];
+    customers = [baseCustomer()];
+    const { browser, context, page, origin, openRoom } = await mobileWorld();
     try {
-      await page.goto(origin + "/cleaner?ct=" + ct);
+      const owner = await context.newPage();
+      owner.setDefaultTimeout(10000);
+      await owner.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await owner.goto(origin + "/owner?visit=" + ROW_ID);
+      const accept = owner.getByRole("button", { name: "Accept request for scheduling" });
+      await accept.click();
+      await accept.waitFor({ state: "hidden" });
+      const schedule = owner.locator("#block-schedule");
+      await schedule.getByLabel("Cleaner", { exact: true }).selectOption(CLEANER_ID);
+      await schedule.getByLabel("Confirmed visit date").fill(VISIT_DATE);
+      await schedule.getByLabel("Atlanta arrival window").fill("midday");
+      await owner.getByRole("button", { name: "Assign & confirm visit" }).click();
+      const link = owner.getByLabel("Cleaner link (full URL)");
+      await link.waitFor();
+      const assignedLink = new URL((await link.innerText()).trim());
+      const ct = assignedLink.searchParams.get("ct");
+      expect(ct).toBeTruthy();
+      const jobUrl = origin + assignedLink.pathname + assignedLink.search;
+      await page.goto(jobUrl);
       await page.getByRole("heading", { name: "Your cleaning job" }).waitFor();
       const office = await openRoom("Office");
       await office.getByLabel("Skipped", { exact: true }).check();
@@ -878,7 +914,12 @@ describe("mobile visit through the real handlers", () => {
       for (const name of ["Before the visit", "During the visit", "After the visit"]) {
         await page.getByRole("heading", { name, exact: true }).waitFor();
       }
+      const guide = page.getByRole("dialog");
+      await guide.getByText(/Gatehouse will send your payment for the original visit within 1–3 business days/).waitFor();
+      expect(await guide.innerText()).toContain("one return visit");
+      expect(await guide.innerText()).toContain("send you the details in writing");
       await page.getByRole("button", { name: "Close guide" }).click();
+      await page.getByRole("heading", { name: "Your pay and return visit" }).waitFor();
       expect(await office.getAttribute("open")).not.toBeNull();
       expect(await office.getByRole("textbox").inputValue()).toContain("office closed");
       const bedroom = await openRoom("Bedroom");
@@ -919,17 +960,64 @@ describe("mobile visit through the real handlers", () => {
       await page.getByRole("button", { name: /Approve & pay.*200/ }).waitFor();
       const data = await RPGET();
       expect((data.body.photo_items as Row[]).map((p) => p.room).sort()).toEqual(["Bathroom", "Kitchen"]);
-      expect(JSON.stringify(data.body)).not.toMatch(/8426|Private supplies note|sealed/);
-      expect((await VSGET()).body.entry_choice).toBeNull();
+      const privateDetails = /8426|Private supplies note|cleaner_pay|11743|117\.43|pay and return visit|original checklist.*in writing/i;
+      const visit = await VSGET();
+      for (const payload of [data.body, visit.body, ...acceptedEmails.values()]) {
+        expect(JSON.stringify(payload)).not.toMatch(privateDetails);
+      }
+      expect(await page.locator("body").innerText()).not.toMatch(privateDetails);
+      expect(visit.body.entry_choice).toBeNull();
       await page.getByRole("button", { name: "Report an issue", exact: true }).click();
-      await page.getByLabel("Which room?").selectOption("Kitchen");
-      await page.getByLabel("What isn't right?").fill("Please check the kitchen floor.");
+      await page.getByLabel("Which room?").selectOption("Bathroom");
+      await page.getByLabel("What isn't right?").fill("Please check the bathroom counter.");
       await page.getByRole("button", { name: "Send — pause payment" }).click();
       await vi.waitFor(() => expect(rows[0].issue_open).toBe(true));
       expect((await RP({ action: "approve", seen_publication_id: data.body.publication_id })).code).toBe(409);
       expect(piCalls).toHaveLength(0);
+
+      await owner.reload();
+      await owner.getByLabel("Your decision for the client").fill("We’ll return to clean the bathroom counter.");
+      await owner.getByRole("button", { name: "Arrange re-clean" }).click();
+      await owner.getByRole("alertdialog").getByRole("button", { name: "Arrange re-clean" }).click();
+      await vi.waitFor(() => expect(evts.some((event) => event.event === "issue_decision")).toBe(true));
+      const task = "Remove the sticky spot from the bathroom counter and recheck the surface.";
+      await owner.getByLabel("Room for correction").selectOption("Bathroom");
+      await owner.getByLabel("Task for the cleaner").fill(task);
+      await owner.getByRole("button", { name: "Request changes" }).click();
+      await vi.waitFor(() => expect(rows[0].report_status).toBe("returned"));
+      await page.goto(jobUrl);
+      await page.getByText("Bathroom — " + task, { exact: true }).waitFor();
+      const correction = await openRoom("Bathroom");
+      await correction.getByLabel("Complete", { exact: true }).check();
+      await correction.getByLabel("Gallery (after)").setInputFiles(file);
+      await vi.waitFor(() => expect(photos.filter((p) => p.room === "Bathroom")).toHaveLength(2));
+      await page.getByRole("button", { name: "Finish & send report" }).click();
+      await page.getByText(/waiting for the owner to review/).waitFor();
+      expect(rows[0]).toMatchObject({ issue_open: true, report_status: "submitted", amount_cents: 20000 });
+      expect((await RPGET()).body.publication_id).toBe(data.body.publication_id);
+      expect(resendSubjects.filter((s) => s === "Your cleaning report is ready")).toHaveLength(1);
+      expect(piCalls).toHaveLength(0);
+
+      await owner.reload();
+      await owner.getByRole("button", { name: "Publish & notify customer" }).click();
+      await owner.getByRole("alertdialog").getByRole("button", { name: "Publish report" }).click();
+      await vi.waitFor(() => expect(resendSubjects.filter((s) => s === "Your cleaning report is ready")).toHaveLength(2));
+      expect(rows[0]).toMatchObject({ issue_open: false, issue_ever: true, amount_cents: 20000 });
+      expect(piCalls).toHaveLength(0);
+      const updated = new URL(reportEmailLink);
+      await page.goto(origin + updated.pathname + updated.search + updated.hash);
+      await page.getByRole("heading", { name: "Room results" }).waitFor();
+      expect(await page.locator("body").innerText()).not.toContain(task);
+      const report = await RPGET();
+      expect(report.body.publication_id).not.toBe(data.body.publication_id);
+      expect(report.body.checklist).toMatchObject({ rooms: expect.arrayContaining([expect.objectContaining({ name: "Bathroom", result: "complete" })]) });
+      expect(JSON.stringify(report.body)).not.toMatch(privateDetails);
+      await page.goto(origin + "/report" + updated.search);
+      await page.getByRole("button", { name: /Approve & pay.*200/ }).click();
+      await page.getByText(/This visit is paid/).waitFor();
+      expect(piCalls.filter((intent) => intent.ok).map((intent) => intent.amount)).toEqual(["20000"]);
     } finally { await browser.close(); }
-  }, 75000);
+  }, 110000);
 
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("holds damage and an unapproved skip until the owner gives the cleaner instructions", async () => {
     const ct = confirmedWorld();
