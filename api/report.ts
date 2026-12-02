@@ -892,6 +892,9 @@ export default async function handler(req: Req, res: Res) {
       const deadlineMs = sentAt && !timerBounced
         ? autoChargeDeadlineMs(sentAt, meta["gh_confirmed_date"] || row?.visit_date || "")
         : null;
+      const issueSentAt = row?.report_sent_at ?? sentAt;
+      const issueDeadlineMs = timerBounced ? null : reportIssueWindowEnds(issueSentAt);
+      const damageDeadlineMs = issueSentAt && !timerBounced ? damageClaimWindowEnds(row, issueSentAt) : null;
       const deadline = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
       const items = canReadReport ? dbPhotoItems ?? readPhotoItems(meta).filter((p) => allowedPhoto(p.room ?? "")) : [];
       const amountCents = parseInt(
@@ -936,6 +939,8 @@ export default async function handler(req: Req, res: Res) {
         amount: Number.isFinite(amountCents) && amountCents > 0 ? money(String(amountCents)) : null,
         amount_cents: Number.isFinite(amountCents) && amountCents > 0 ? amountCents : null,
         report_sent_at: sentAt,
+        damage_window_ends: damageDeadlineMs !== null ? new Date(damageDeadlineMs).toISOString() : null,
+        report_window_ends: issueDeadlineMs !== null ? new Date(issueDeadlineMs).toISOString() : null,
         deadline,
         delivery_failed: meta["gh_report_bounced"] === "1",
         // V3: the auto-charge timer's real eligibility, identical on
@@ -1243,7 +1248,7 @@ export default async function handler(req: Req, res: Res) {
           });
         } catch { /* the issue is recorded server-side regardless */ }
       }
-      res.status(200).json({ ...view(), postpay: true });
+      res.status(200).json({ ...view(), postpay: true, postpay_issue: true });
       return;
     }
     if (!meta["gh_report_sent_at"]) {

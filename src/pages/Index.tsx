@@ -87,9 +87,9 @@ const Index = () => {
               One-time, recurring, and deep cleaning. Get a private photo report after your visit.
             </p>
             <Button asChild variant="hero" size="lg" className="mt-6 rounded-full px-8">
-              <Link to="/quote" data-main-cta>See My Price</Link>
+              <Link to="/quote" data-main-cta>See my price</Link>
             </Button>
-            <p className="mt-3 text-base text-muted-foreground">No email or card needed to see your price.</p>
+            <p className="mt-3 text-base text-muted-foreground">No contact information or card needed to see your price.</p>
             <a ref={sampleLinkRef} href="#sample-report" aria-expanded={sampleOpen} aria-controls="home-sample-report" onClick={() => setSampleOpen(true)} className="mt-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">See a sample photo report</a>
           </div>
           <figure>
@@ -165,15 +165,12 @@ const Index = () => {
 
     <section className="pt-8 pb-4 md:py-12">
       <div className="container text-center">
-        <Button asChild variant="hero" size="lg" className="rounded-full px-8">
-          <Link to="/quote" data-main-cta>See My Price</Link>
-        </Button>
         <p className="mt-3"><Link to="/faq" className="inline-flex min-h-[44px] items-center font-semibold text-primary underline">Read the FAQ</Link></p>
       </div>
     </section>
 
     {/* Compact areas line — the cities stay on the homepage as one
-        quiet line under the final CTA, not a standalone section. */}
+        quiet line above the footer, not a standalone section. */}
     <p id="areas" className="scroll-mt-16 px-4 pb-10 text-center text-base text-muted-foreground">
       Serving {cities.join(", ")}.
       <Link to="/areas" className="ml-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">

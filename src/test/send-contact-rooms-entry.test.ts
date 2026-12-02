@@ -139,8 +139,28 @@ describe("send-contact rooms and entry", () => {
     expect(email.html).toContain("<br>Arrival preference:");
     expect(email.html).toContain("next scheduled billing time");
     expect(email.html).toContain("closing the issue does not restart it");
-    expect(email.html).toContain("Save my card — $0 today");
+    expect(email.html).toContain("Your visit");
     expect(String(email.html).match(/<table /g)).toHaveLength(1);
+  });
+
+  it("accepts the reviewed amount with entry and arrival preferences deferred", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-01T14:00:00Z"));
+    const details = base({ reviewed_price_cents: 18900, time: undefined,
+      entry_method: undefined, entry_detail: undefined, entry_notes: undefined });
+    const stale = await call({ ...details, reviewed_price_cents: 14900 });
+    expect(stale.code).toBe(409);
+    expect(stale.body.errors).toHaveProperty("price");
+    expect(inserts).toHaveLength(0);
+    expect(resendCalls).toHaveLength(0);
+
+    const accepted = await call(details);
+    expect(accepted.code).toBe(200);
+    expect(accepted.body).toMatchObject({ created: true, server_first: "189" });
+    expect(inserts[0]).toMatchObject({ amount_cents: 18900, window: null,
+      entry_method: null, entry_notes: null, entry_detail: null });
+    const customer = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"));
+    expect(customer?.text).toContain("Your visit: https://www.gatehousehomecleaning.com/visit?bt=");
+    expect(customer?.text).not.toContain("Arrival preference:");
   });
 
   it("generates one room per bedroom/bathroom plus extra zones, and stores the entry choice", async () => {
@@ -213,6 +233,7 @@ describe("LB-04 — bad room counts are refused, big homes are a custom quote", 
     const r = await call(base({ bedrooms: "7", bathrooms: "4", full_baths: "4", half_baths: "0" }));
     expect(r.code).toBe(200);
     expect(r.body["needs_custom_quote"]).toBe(true);
+    expect(r.body.created).toBe(true);
     expect(r.body["server_first"]).toBeUndefined();
     expect(inserts).toHaveLength(1);
     expect(inserts[0]["amount_cents"]).toBeNull();

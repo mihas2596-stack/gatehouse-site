@@ -1,3 +1,4 @@
+import { fillVisitDetails, showServiceChoices } from "./quote-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -25,19 +26,16 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
 
 const fillStep2 = () => {
-  for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  }
-  fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+  fillVisitDetails();
   fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
 };
 
-const goToStep3 = () => {
+const openRequest = () => {
   openQuote();
   fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
   fillStep2();
-  fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
+
 };
 
 describe("fix7 — UX audit fixes", () => {
@@ -51,6 +49,7 @@ describe("fix7 — UX audit fixes", () => {
   it("step 1: How often is two cards, not a select", () => {
     openQuote();
     expect(screen.queryByRole("combobox", { name: "How often" })).not.toBeInTheDocument();
+    showServiceChoices();
     const recurring = screen.getByRole("radio", { name: "Every other week" });
     const onetime = screen.getByRole("radio", { name: "One-time" });
     expect(recurring).toHaveAttribute("aria-checked", "true");
@@ -59,22 +58,23 @@ describe("fix7 — UX audit fixes", () => {
     expect(recurring).toHaveAttribute("aria-checked", "false");
   });
 
-  it("step 1: Deep card has its own icon tagline and a compare link", () => {
+  it("step 1: Deep explains inclusions and links to the full checklist", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
-    expect(screen.getByText("A detailed clean with oven, fridge, and cabinet interiors included.")).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: "Compare with a standard clean" });
-    expect(link.getAttribute("href")).toBe("/services");
+    expect(screen.getByText("A deeper reset")).toBeVisible();
+    expect(screen.getByText(/Included in your price: inside the oven, fridge, and cabinets/)).toBeVisible();
+    expect(screen.getByRole("link", { name: "See the full room-by-room list" })).toHaveAttribute("href", "/whats-included");
   });
 
-  it("step 1: extras button shows the selection state with Show/Hide text", () => {
+  it("step 1: extras button shows the selection and expansion state", () => {
     openQuote();
     const btn = () => screen.getByRole("button", { name: /Add extras \(optional\) —/ });
     expect(btn().textContent).toMatch(/None selected/);
-    expect(btn().textContent).toMatch(/Show extras/);
+    expect(btn()).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(btn());
-    expect(btn().textContent).toMatch(/Hide extras/);
+    expect(btn()).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(screen.getByLabelText(/Inside oven/));
     expect(btn().textContent).toMatch(/Inside oven/);
     expect(btn().textContent).not.toMatch(/None selected/);
@@ -88,23 +88,23 @@ describe("fix7 — UX audit fixes", () => {
     expect(screen.queryByRole("checkbox", { name: /Text me booking updates/ })).not.toBeInTheDocument();
   });
 
-  it("step 2: Notes warns against door codes", () => {
+  it("step 2 leaves entry notes for the private visit page", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByText("Please don't put door codes or key details here — you'll add them privately on your confirmed visit page.")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/parking|entry instructions|door code/i)).not.toBeInTheDocument();
   });
 
-  it("step 3: arbitration opt-out note and Stripe button", () => {
+  it("request: arbitration opt-out note and Stripe button", () => {
     vi.stubEnv("VITE_SERVICE_SMS_ENABLED", "true");
-    goToStep3();
+    openRequest();
     const consent = screen.getByRole("checkbox", { name: /automated service texts/ });
     expect(consent).not.toBeChecked();
     expect(consent).not.toBeRequired();
     fireEvent.click(consent);
     expect(consent).toBeChecked();
     expect(screen.getByText("Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Submit my request" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send request" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Continue to save card/ })).not.toBeInTheDocument();
   });
 
@@ -119,10 +119,10 @@ describe("fix7 — UX audit fixes", () => {
     expect(screen.queryByText(/Approve to pay — or your card is charged automatically/)).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Check our service area" })).toBeInTheDocument();
     expect(document.getElementById("when-you-pay")).not.toBeNull();
-    const ctas = screen.getAllByRole("link", { name: "See My Price" });
-    expect(ctas).toHaveLength(2);
+    const ctas = screen.getAllByRole("link", { name: "See my price" });
+    expect(ctas).toHaveLength(1);
     for (const cta of ctas) expect(cta.getAttribute("href")).toBe("/quote");
-    expect(screen.getByText("No email or card needed to see your price.")).toBeInTheDocument();
+    expect(screen.getByText("No contact information or card needed to see your price.")).toBeInTheDocument();
   });
 
   it("FAQ data: no ungrounded visit-duration claim, and always-free rescheduling", () => {

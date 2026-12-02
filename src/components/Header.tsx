@@ -217,11 +217,13 @@ const Header = () => {
           ))}
         </nav>
 
-        <div className="hidden nav:flex items-center gap-3">
-          <Button variant="hero" size="sm" asChild>
-            <Link to="/quote">See My Price</Link>
-          </Button>
-        </div>
+        {location.pathname !== "/" && (
+          <div className="hidden nav:flex items-center gap-3">
+            <Button variant="hero" size="sm" asChild>
+              <Link to="/quote">See My Price</Link>
+            </Button>
+          </div>
+        )}
 
         <div className="flex nav:hidden items-center gap-2">
           <button
@@ -254,11 +256,13 @@ const Header = () => {
                 {link.label}
               </Link>
             ))}
-            <div className="flex flex-col gap-3 mt-4 pt-4 border-t border-border">
-              <Button variant="hero" size="lg" asChild>
-                <Link to="/quote">See My Price</Link>
-              </Button>
-            </div>
+            {location.pathname !== "/" && (
+              <div className="flex flex-col gap-3 mt-4 pt-4 border-t border-border">
+                <Button variant="hero" size="lg" asChild>
+                  <Link to="/quote">See My Price</Link>
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       )}

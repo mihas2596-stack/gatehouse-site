@@ -139,7 +139,7 @@ export default function SaveCard() {
         </> : cancelled ? <>
           <h1 className="font-heading text-3xl font-bold">This visit is cancelled</h1>
           <p className="my-6">You don't need to save a card for this visit.</p>
-          <Button asChild variant="outline"><Link to={visitLink}>View my visit</Link></Button>
+          <Button asChild variant="outline"><Link to={visitLink}>Your visit</Link></Button>
         </> : unknown ? <>
           <AlertTriangle className="mx-auto mb-6 h-12 w-12" aria-hidden="true" />
           {status === "failed" ? <>
@@ -156,12 +156,15 @@ export default function SaveCard() {
             <Button variant="hero" size="lg" onClick={() => void load()}>Check again</Button>
           </>}
           {done && !bt && <Button asChild variant="hero" size="lg"><Link to="/quote">See price & request a cleaning</Link></Button>}
-          {bt && <p className="mt-6"><Link className="underline" to={visitLink}>View my visit</Link></p>}
+          {bt && <p className="mt-6"><Link className="underline" to={visitLink}>Your visit</Link></p>}
         </> : done && bt && booking?.visit_state === "date_declined" ? (
           <ChooseNewVisitDate bookingToken={bt} />
         ) : <>
           {done ? <CheckCircle className="mx-auto mb-6 h-12 w-12 text-sage-foreground" aria-hidden="true" /> : <CreditCard className="mx-auto mb-6 h-12 w-12 text-sage-foreground" aria-hidden="true" />}
           <h1 className="font-heading text-3xl font-bold mb-4">{entry ? "Save a card for this visit" : choice ? "Choose a card for this visit" : awaitingConfirmation ? "Cleaning request received" : done ? "Card saved" : "Save a card for this visit"}</h1>
+          {params.get("canceled") === "1" && !done && <p role="status" className="mb-6">{bt
+            ? "You left Stripe before finishing. Your cleaning request is saved. You can return to your visit or try card entry again."
+            : "You left Stripe before finishing. You can try card entry again when you’re ready."}</p>}
           {done && (
             <p className="mt-2 mb-4 text-base font-semibold text-foreground">
               Card saved. $0 charged today.
@@ -177,7 +180,7 @@ export default function SaveCard() {
           ) : (
             <p className="text-lg mb-6">{entry ? "Update your payment method securely through Stripe. Saving a different card does not change your visit." : choice ? "A card saved earlier is used for this booking only after you choose it." : done ? !bt ? "Your payment method is saved. To request a cleaning, choose your service and date below." : `Your cleaning is confirmed for ${formatDateLong(booking?.confirmed_date)}${booking?.confirmed_window ? ` · ${formatArrivalWindow(booking.confirmed_window)}` : ""}.` : bt ? "Save a card for this visit through Stripe. The card alone does not confirm your date." : "Save a payment method through Stripe. This page alone does not create a cleaning request."}</p>
           )}
-          {done && bt && <Button asChild variant="hero" size="lg" className="mb-6 w-full"><Link to={visitLink}>View my visit</Link></Button>}
+          {done && bt && <Button asChild variant="hero" size="lg" className="mb-6 w-full"><Link to={visitLink}>Your visit</Link></Button>}
           {booking && <dl className="rounded-xl border border-border bg-card p-5 text-left space-y-3 mb-6">
             {booking.service && <div><dt className="font-semibold">Service</dt><dd>{booking.service}</dd></div>}
             {(booking.confirmed_date || booking.date) && <div><dt className="font-semibold">{confirmed ? "Confirmed date" : "Requested date"}</dt><dd>{formatDateLong(booking.confirmed_date || booking.date)}</dd></div>}
@@ -221,7 +224,7 @@ export default function SaveCard() {
           {hasCard && !entry && !needsNewCardEntry && <Button variant={done ? "link" : "outline"} size="lg" className={done ? "underline" : "w-full mb-4"} onClick={() => setEntry(true)}>Add a different card</Button>}
           {showForm && <>
             {!blocked && <div className="mb-6"><PaymentSummary showCard /></div>}
-            {params.get("canceled") === "1" && <p className="mb-6">Card entry was cancelled. You can try again when you're ready.</p>}
+
             <form onSubmit={submit} className="text-left space-y-4" noValidate>
               {!bt && <>
                 <div><label className="block font-medium mb-1" htmlFor="sc-name">Full name</label><input className="w-full rounded-lg border p-3 text-base" id="sc-name" value={name} autoComplete="name" onChange={(e) => setName(e.target.value)} aria-invalid={!!errors.name} aria-describedby={errors.name ? "sc-name-error" : undefined} />{errors.name && <p id="sc-name-error" className="text-destructive">{errors.name}</p>}</div>
@@ -232,7 +235,7 @@ export default function SaveCard() {
             </form>
           </>}
           {done && !bt && <Button asChild variant="hero" size="lg"><Link to="/quote">See price & request a cleaning</Link></Button>}
-          {bt && !done && <p className="mt-6"><Link to={visitLink} className="underline font-semibold">View my visit</Link></p>}
+          {bt && !done && <p className="mt-6"><Link to={visitLink} className="underline font-semibold">Your visit</Link></p>}
         </>}
       </div>
     </div>

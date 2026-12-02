@@ -1,3 +1,4 @@
+import { showExtras } from "./quote-form";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,10 +78,10 @@ describe("MB-28 — State accepts 'Georgia' and normalizes to GA", () => {
     for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "Georgia"], ["Preferred date *", "2099-12-01"]]) {
       fireEvent.change(screen.getByLabelText(label), { target: { value } });
     }
-    fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+
     fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
+    fireEvent.blur(screen.getByLabelText("State *"));
+    expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
     expect(screen.queryByText(/We currently serve Georgia only/)).not.toBeInTheDocument();
   });
 });
@@ -112,7 +113,7 @@ describe("LB-23 — 6 full bathrooms is selectable and reaches the custom quote"
     openQuote();
     fireEvent.change(screen.getByLabelText("Full bathrooms"), { target: { value: "6" } });
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("Email us for a price")).toBeInTheDocument();
+    expect(screen.getByText("Request a custom quote")).toBeInTheDocument();
     expect(screen.getByText(/get a custom quote/)).toBeInTheDocument();
   });
 });
@@ -120,6 +121,7 @@ describe("LB-23 — 6 full bathrooms is selectable and reaches the custom quote"
 describe("LB-24 — half-bath price note on step 1", () => {
   it("states under the half-bath selector that half baths don't change the price", () => {
     openQuote();
+    showExtras();
     expect(screen.getByText("Half bathrooms don't change your price.")).toBeInTheDocument();
   });
 });
@@ -231,13 +233,13 @@ describe("LB-36 — Services comparison is open by default", () => {
   });
 });
 
-describe("LB-37 — extras toggle has visible Show/Hide text", () => {
-  it("reads 'Show extras' closed and 'Hide extras' open", () => {
+describe("LB-37 — extras toggle announces expanded state", () => {
+  it("opens and closes the optional controls", () => {
     openQuote();
-    const toggle = screen.getByRole("button", { name: /Show extras/ });
+    const toggle = screen.getByRole("button", { name: /Add extras/ });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
-    expect(screen.getByRole("button", { name: /Hide extras/ })).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
   });
 });
 

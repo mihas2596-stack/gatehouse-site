@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
 import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
+import { ReportTiming } from "@/components/ReportTiming";
 import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -115,12 +116,15 @@ type ReportData = {
   checklist?: ReportChecklistData | null;
   amount?: string | null;
   deadline?: string | null;
+  report_window_ends?: string | null;
+  damage_window_ends?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
   publication_id?: string | null;
   delivery_failed?: boolean;
   charge_timer_blocked?: boolean;
   charge_timer_block_reason?: string | null;
   receipt_sent?: boolean;
+  postpay_issue?: boolean;
   issue_reason?: string;
   // C10: "client" = the client's own words; "operator" (or missing) =
   // an operator note — operator notes are NEVER shown to the client:
@@ -152,20 +156,6 @@ type ReportData = {
   confirmation_method_id?: string;
   publishable_key?: string;
   payment_intent?: string;
-};
-
-const fmtDeadline = (iso: string): string => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
 };
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
@@ -544,8 +534,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
               <div className="flex flex-wrap gap-2">
                 {/* B: no retry charge for a future visit. */}
                 {!isFutureVisit && (
-                <Button variant="hero" disabled={busy} onClick={() => void act({ action: "approve" })}>
-                  {busy ? "Processing payment…" : rep.amount ? `Try charging ${rep.amount} again` : "Try the charge again"}
+                <Button variant="hero" disabled={busy || !rep.amount} onClick={() => void act({ action: "approve" })}>
+                  {busy ? "Processing payment…" : rep.amount ? `Try charging ${rep.amount} again` : "Price unavailable"}
                 </Button>
                 )}
                 <Button variant="outline" asChild>
@@ -566,8 +556,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
               <div className="flex flex-wrap gap-2">
                 {/* B: no retry charge for a future visit. */}
                 {!isFutureVisit && (
-                <Button variant="hero" disabled={busy} onClick={() => void act({ action: "approve" })}>
-                  {busy ? "Checking payment…" : rep.amount ? `Try charging ${rep.amount} again` : "Try the charge again"}
+                <Button variant="hero" disabled={busy || !rep.amount} onClick={() => void act({ action: "approve" })}>
+                  {busy ? "Checking payment…" : rep.amount ? `Try charging ${rep.amount} again` : "Price unavailable"}
                 </Button>
                 )}
                 <Button variant="outline" asChild>
@@ -617,8 +607,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           ) : (
             <>
               <p id="issue-payment-effect" className="mb-2 text-sm">Approving closes your concern and charges your saved card.</p>
-              <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve", resolve_issue: true })}>
-                {busy ? "Processing payment…" : rep.issue_decision.decision === "payment_requested" && rep.amount ? `Approve & Pay ${rep.amount}` : rep.amount ? `Resolve issue & pay ${rep.amount}` : "Everything is fine now — approve"}
+              <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy || !rep.amount} onClick={() => void act({ action: "approve", resolve_issue: true })}>
+                {busy ? "Processing payment…" : rep.amount ? `Approve & pay ${rep.amount}` : "Price unavailable"}
               </Button>
             </>
           )}
@@ -685,14 +675,11 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
       {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (
-        <p className="mb-3 text-sm">Automatic payment is paused for this visit because an issue was reported.</p>
+        <p className="mb-3 text-sm">Automatic payment is off for this visit because an issue was reported. We’ll need your approval to charge your card.</p>
       )}
-      {rep.deadline && rep.state === "awaiting" && !rep.charge_timer_blocked && (
-        <p className="mb-3 text-sm">
-          Review by <strong>{fmtDeadline(rep.deadline)}</strong> (Atlanta time) — after that your saved card
-          is charged automatically unless you report an issue. The charge runs after this deadline, at the
-          next scheduled billing time — not at this exact minute.
-        </p>
+      {!isPreview && !rep.amount && canAct && <p className="mb-2 text-sm" role="status">The visit amount is unavailable. Refresh your report to see the price before paying.</p>}
+      {rep.state === "awaiting" && (
+        <ReportTiming issueDeadline={rep.report_window_ends} billingDeadline={rep.charge_timer_blocked ? null : rep.deadline} />
       )}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
       {needsCardChoice && (
@@ -710,8 +697,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
               note above); "Report an issue" stays — the client can
               still flag a problem with the report. */}
           {!isFutureVisit && (
-          <Button variant="hero" disabled={busy} onClick={() => void act({ action: "approve" })}>
-            {busy ? "Processing payment…" : rep.amount ? `Approve & pay ${rep.amount}` : "Approve & pay"}
+          <Button variant="hero" disabled={busy || !rep.amount} onClick={() => void act({ action: "approve" })}>
+            {busy ? "Processing payment…" : rep.amount ? `Approve & pay ${rep.amount}` : "Price unavailable"}
           </Button>
           )}
           <Button variant="outline" disabled={busy} onClick={() => setShowIssue((v) => !v)}>
@@ -723,9 +710,18 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         <p className="mt-2 text-sm text-muted-foreground">Approving charges your saved card.</p>
       )}
       {canAct && rep.state === "awaiting" && (
-        <p className="mt-2 text-sm text-muted-foreground">Not happy? Report an issue — the automatic charge is blocked until you approve again.</p>
+        <p className="mt-2 text-sm text-muted-foreground">If you report an issue in time, automatic payment stays off for this visit. We’ll need your approval to charge your card.</p>
       )}
-      {canAct && showIssue && (
+      {rep.state === "paid" && <ReportTiming issueDeadline={rep.report_window_ends} damageDeadline={rep.damage_window_ends} />}
+      {rep.state === "paid" && rep.postpay_issue && (
+        <p className="mt-3 text-sm">Your issue was received. We’ll reply by email within one business day.</p>
+      )}
+      {rep.state === "paid" && !isPreview && !rep.postpay_issue && !showIssue && (
+        <button type="button" className="mt-3 min-h-[44px] text-sm underline" onClick={() => setShowIssue(true)}>
+          Report an issue
+        </button>
+      )}
+      {(canAct || (!isPreview && rep.state === "paid")) && showIssue && (
         <div className="mt-4">
           <IssueForm
             rooms={reportRooms}
@@ -736,8 +732,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             photoNote={issuePhotoNote}
             onPhotoPick={onPhotoPick}
             busy={busy}
-            submitLabel="Send issue — pause payment"
-            helper="Sending this pauses the automatic charge for this visit. We'll confirm by email and reply within one business day."
+            submitLabel={rep.state === "paid" ? "Send issue" : "Send issue — pause payment"}
+            helper={rep.state === "paid" ? "This visit has already been paid. We'll review your concern and reply by email within one business day." : "Sending this blocks automatic payment for this visit. We'll confirm by email and reply within one business day."}
             onSubmit={() => void act({ action: "issue", reason: issueText.trim(), room: issueRoom.trim() })}
             onCancel={() => setShowIssue(false)}
           />
@@ -1216,8 +1212,8 @@ const Visit = () => {
                 <h2 className="font-heading text-lg font-bold mb-2">Before your visit</h2>
                 <ul className="list-disc pl-5 space-y-1 text-sm text-foreground">
                   <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
-                  <li>Secure pets, or tell us below where they&apos;ll be.</li>
-                  <li>Entry: your booking choice is shown below — you can change it here and add private entry details after confirmation.</li>
+                  <li>Secure pets and let your cleaner know where they’ll be.</li>
+                  <li>Once your visit is confirmed and your cleaner is assigned, add your entry instructions and parking notes here.</li>
                   <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>
@@ -1257,11 +1253,11 @@ const Visit = () => {
                   ))}
                 </div>
                 {(entryMethod === "home" || entryMethod === "someone") && (
-                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. An optional note about intercom or parking is welcome below.</p>
+                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. You can add parking directions or other arrival instructions below.</p>
                 )}
                 {entryMethod && (
                   <>
-                    <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Note about intercom or parking (optional)</label>
+                    <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Parking, pet or arrival instructions (optional)</label>
                     <input
                       id="v-entry-note" value={entryNote} onChange={(e) => setEntryNote(e.target.value)} maxLength={500}
                       className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"

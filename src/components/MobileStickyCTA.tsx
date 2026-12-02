@@ -19,7 +19,7 @@ export const isMarketingRoute = (pathname: string): boolean =>
  */
 const MobileStickyCTA = () => {
   const { pathname } = useLocation();
-  const [ctaVisible, setCtaVisible] = useState(false);
+  const [ctaVisible, setCtaVisible] = useState(true);
   const [fieldFocused, setFieldFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [sampleOpen, setSampleOpen] = useState(false);
@@ -79,7 +79,7 @@ const MobileStickyCTA = () => {
         to="/quote"
         className="flex min-h-[48px] items-center justify-center rounded-full bg-primary px-6 text-base font-bold text-primary-foreground shadow-lg no-underline"
       >
-        See My Price
+        See my price
       </Link>
     </nav>
   );

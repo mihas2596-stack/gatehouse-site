@@ -472,6 +472,7 @@ const ContactSchema = z.object({
   entry_detail: z.enum(["door_code", "lockbox", "other"]).optional(),
   entry_notes: z.string().max(500).optional().or(z.literal("")),
   price: z.string().max(20).optional().or(z.literal("")),
+  reviewed_price_cents: z.number().int().nonnegative().optional(),
   // Exact quote inputs — the server recomputes the price from these and
   // never trusts the browser-sent price for the signed booking token.
   frequency: z.enum(["every2weeks", "onetime"]).optional(),
@@ -716,7 +717,7 @@ export default async function handler(req: Req, res: Res) {
     let bookingToken: string | null = null;
     let bookingId: string | null = null;
     let visitRowId: string | null = null;
-    let saveCardUrl: string | null = null;
+    let createdByThisCall = false;
     let visitUrl: string | null = null;
     // Server-verified first-visit price (recomputed, never the browser value).
     let serverFirst: string | undefined;
@@ -809,6 +810,10 @@ export default async function handler(req: Req, res: Res) {
           },
         });
       }
+      const reviewedCents = parsed.data.reviewed_price_cents;
+      const staleReview = reviewedCents !== undefined && (!server || reviewedCents !== Math.round(server.first_total * 100));
+      const priceConflict = () => json(409, { ok: false, errors: { price: "Your price has changed. Refresh this page and review your total before sending your request." } });
+      if (staleReview && !dbConfigured()) return priceConflict();
       needsCustomQuote = !server;
       let tokenPrice = (price ?? "").trim() || undefined;
       let tokenRecurring: string | undefined;
@@ -816,7 +821,7 @@ export default async function handler(req: Req, res: Res) {
         const browserPriceNum = tokenPrice ? parseFloat(tokenPrice.replace(/[^0-9.]/g, "")) : NaN;
         const displayedTestWindow = parsed.data.test_price_window;
         const staleTestPrice = !cutScale && browserPriceNum === Math.min(1.5, moneyRound(server.first_total * TEST_PRICE_SCALE));
-        if (!testScale && browserPriceNum !== server.first_total && (
+        if (!staleReview && !testScale && browserPriceNum !== server.first_total && (
           (displayedTestWindow !== undefined && displayedTestWindow !== cutScale) || staleTestPrice
         )) {
           return json(409, { ok: false, errors: { price: "Prices have changed. Review the updated total before sending your request." } });
@@ -879,6 +884,7 @@ export default async function handler(req: Req, res: Res) {
               success: true,
               ...(savedEmailSent !== undefined ? { customerEmailSent: savedEmailSent } : {}),
               duplicate: true,
+              created: false,
             };
           };
           // LB-42: an empty full_baths is "missing", not zero — `??`
@@ -904,7 +910,6 @@ export default async function handler(req: Req, res: Res) {
             `booking_id=eq.${encodeURIComponent(bookingId ?? "")}&visit_no=eq.1&limit=1`,
           );
           let visitRow = existingRows[0] ?? null;
-          let createdByThisCall = false;
           const naturalKey: NaturalBookingKey = {
             email: (email ?? "").trim().toLowerCase(),
             date: (date ?? "").trim(),
@@ -914,6 +919,7 @@ export default async function handler(req: Req, res: Res) {
             amountCents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
           };
           if (!visitRow) {
+            if (staleReview) return priceConflict();
             // Natural-key dedup (L2): the bid above is new (fresh
             // request_id — a new tab or browser), but the booking itself
             // may already exist. An identical booking created within the
@@ -1010,6 +1016,35 @@ export default async function handler(req: Req, res: Res) {
             }
           }
           if (!visitRow) return json(503, { ok: false, error: "booking_save_failed" });
+          // A lost success response can straddle a price change. Recover the
+          // same request at its stored amount, whether the old or refreshed
+          // calculator is retrying. Only the deterministic request ID reaches
+          // here; natural-key matches never receive a private token.
+          if (!createdByThisCall && reviewedCents !== undefined && (staleReview || visitRow.amount_cents !== reviewedCents)) {
+            const saved = visitRow;
+            if (!saved.client_email || saved.client_email.trim().toLowerCase() !== email?.trim().toLowerCase()
+              || saved.visit_date !== date || saved.address !== address || saved.amount_cents == null) {
+              return json(200, await duplicateBody(saved));
+            }
+            const history = await dbSelectStrict<{ event: string; detail?: { recurring_total?: number; sent?: boolean } }>("gh_events",
+              `visit_id=eq.${encodeURIComponent(saved.id)}&event=in.(visit_created,customer_confirmation)&order=created_at.desc`);
+            const receipt = history.rows.find((row) => row.event === "visit_created");
+            if (!history.ok || !receipt || !saved.created_at || !Number.isFinite(Date.parse(saved.created_at))) {
+              return json(503, { ok: false, error: "booking_save_failed" });
+            }
+            const first = String(saved.amount_cents / 100);
+            const total = receipt.detail?.recurring_total;
+            const sent = history.rows.find((row) => row.event === "customer_confirmation")?.detail?.sent;
+            const recurring = parsed.data.frequency !== "onetime" && typeof total === "number" ? String(total) : undefined;
+            const { token } = signBooking(bookingLinkSecret(signingSecret), {
+              bid: saved.booking_id, email: saved.client_email, name: saved.client_name ?? "",
+              service: saved.service ?? undefined, date: saved.visit_date, first, recurring,
+              ts: Math.floor(Date.parse(saved.created_at) / 1000),
+            });
+            return json(200, { ok: true, success: true, created: false, booking_id: saved.booking_id, bt: token,
+              server_first: first, ...(recurring ? { server_recurring: recurring } : {}),
+              ...(typeof sent === "boolean" ? { customerEmailSent: sent } : {}) });
+          }
           if (visitRow) {
             visitRowId = visitRow.id;
             // Keep contact with this visit. Older versions only put the phone
@@ -1063,7 +1098,6 @@ export default async function handler(req: Req, res: Res) {
           return json(503, { ok: false, error: "booking_save_failed" });
         }
       }
-      saveCardUrl = `${siteOrigin}/save-card?bt=${encodeURIComponent(bookingToken)}`;
       visitUrl = `${siteOrigin}/visit?bt=${encodeURIComponent(bookingToken)}`;
       log("booking", { bid: bookingId });
     }
@@ -1271,21 +1305,16 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           : "";
         const hasPrice = !needsCustomQuote && Boolean(serverFirst || price);
         const requestLines =
-          `Requested date: ${date ? emailDate(date) : "To be confirmed"}\nArrival preference: ${emailArrivalWindow(time || "flexible")}\nService: ${serviceLabel}\nFrequency: ${parsed.data.frequency === "onetime" ? "One-time" : "Every other week"}\n\n${hasPrice
+          `Requested date: ${date ? emailDate(date) : "To be confirmed"}${time ? `\nArrival preference: ${emailArrivalWindow(time)}` : ""}\nService: ${serviceLabel}\nFrequency: ${parsed.data.frequency === "onetime" ? "One-time" : "Every other week"}\n\n${hasPrice
             ? `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`
             : "Price: we'll confirm the exact price together with your visit confirmation — nothing is charged until after your cleaning."}`;
-        const action = needsCustomQuote ? undefined : {
-          url: cardOnFile
-            ? visitUrl ?? `${siteOrigin}/visit`
-            : saveCardUrl ?? `${siteOrigin}/save-card`,
-          label: cardOnFile ? "Choose my card — $0 today" : "Save my card — $0 today",
-        };
+        const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: "Your visit" } : undefined;
         const heading = needsCustomQuote ? "Custom quote requested" : "Cleaning request received";
         const nextStep = needsCustomQuote
           ? "We’ll email you a custom price before you choose a card or confirm a visit. Nothing is charged today."
           : cardOnFile
-          ? "Choose a card for this visit. $0 is charged today."
-          : "Save a card securely through Stripe to complete your request. $0 is charged today.";
+          ? "Open your private visit page to choose a card for this booking. $0 is charged today."
+          : "Open your private visit page to save your card with Stripe. $0 is charged today. We’ll email you when your visit is confirmed.";
         const payment = "After cleaning, approve your photo report to pay. If you don't approve or report an issue within 24 hours, we'll charge your card at the next scheduled billing time after that window. Reporting an issue stops automatic payment, and closing the issue does not restart it.";
         const paragraphs = [
           nextStep,
@@ -1345,6 +1374,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
       ...(serverFirst ? { server_first: serverFirst } : {}),
       ...(serverRecurring ? { server_recurring: serverRecurring } : {}),
       ...(needsCustomQuote ? { needs_custom_quote: true } : {}),
+      ...(isQuote ? { created: createdByThisCall } : {}),
       ...(bookingId ? { booking_id: bookingId } : {}),
       ...(bookingToken ? { bt: bookingToken } : {}),
     });

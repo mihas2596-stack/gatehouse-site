@@ -38,6 +38,7 @@ describe("/thank-you card states", () => {
     expect(screen.getByText(/You can cancel for free until we confirm your visit/)).toBeInTheDocument();
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=v2.test-token");
   });
 
   it("N23: a server-corrected price shows an Updated price note before the card step", async () => {
@@ -58,7 +59,7 @@ describe("/thank-you card states", () => {
     expect(screen.getByText(/Card saved\. \$0 charged today/)).toBeInTheDocument();
     expect(screen.getByText(/Your date is awaiting confirmation/)).toBeInTheDocument();
     expect(screen.getByText("client@example.com")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "View my visit" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your visit" })).toBeInTheDocument();
     expect(screen.getByText(/Nothing is charged today\. After the clean, approve your photo report to pay/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Save card/ })).not.toBeInTheDocument();
   });
@@ -94,5 +95,6 @@ describe("/thank-you revisit without router state", () => {
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Standard Cleaning")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=v2.test-token");
   });
 });

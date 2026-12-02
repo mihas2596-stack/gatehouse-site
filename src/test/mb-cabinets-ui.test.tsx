@@ -344,6 +344,7 @@ const REPORT_BASE = {
   state: "awaiting",
   amount: "$1.50",
   publication_id: "pub-1",
+  report_window_ends: "2026-11-16T10:00:00.000Z",
   deadline: "2026-11-16T10:00:00.000Z",
   photo_items: [{ url: "https://img.example/k.jpg", room: "Kitchen", kind: "after" }],
   checklist: { rooms: [{ name: "Kitchen", items: [{ label: "Wiped", done: true }] }] },
@@ -456,7 +457,8 @@ describe("MB-29 + K1-UI + MB-31: /visit dates, deadline wording, Refresh", () =>
   it("K1-UI: the deadline line says the charge has no exact minute", async () => {
     visitState = "report_sent";
     openVisit();
-    expect(await screen.findByText(/not at this exact minute/)).toBeInTheDocument();
+    expect(await screen.findByText(/Report any missed cleaning by/)).toHaveTextContent("Nov 16, 2026, 5:00 AM EST (Atlanta time)");
+    expect(screen.getByText(/your card can be charged at the next scheduled billing time/)).toHaveTextContent("after that deadline");
   });
 
   it("MB-31: a Refresh button reuses load()", async () => {
@@ -489,7 +491,8 @@ describe("MB-31/MB-33/K1-UI: /report Refresh, photo hint, deadline wording", () 
 
   it("shows a Refresh button that refetches, and the honest deadline line", async () => {
     openReport();
-    expect(await screen.findByText(/not at this exact minute/)).toBeInTheDocument();
+    expect(await screen.findByText(/Report any missed cleaning by/)).toHaveTextContent("Nov 16, 2026, 5:00 AM EST (Atlanta time)");
+    expect(screen.getByText(/your card can be charged at the next scheduled billing time/)).toHaveTextContent("after that deadline");
     expect(reportGets).toBe(1);
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(reportGets).toBe(2));

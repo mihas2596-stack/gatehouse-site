@@ -145,6 +145,8 @@ describe("early reminder (4h after report)", () => {
     expect(res.body["reminded"]).toBe(0);
     expect(res.body["charged"]).toBe(0);
     expect(subjects()).toEqual(["Your cleaning report is ready — a quick look"]);
+    expect(JSON.parse(resendCalls[0]).text).toMatch(/\/visit\?bt=\S+#report/);
+    expect(JSON.parse(resendCalls[0]).html).toContain("next scheduled billing time");
     expect(store[0]!.metadata["gh_early_reminded_at"]).toBeTruthy();
     expect(store[0]!.metadata["gh_reminded_at"]).toBeUndefined();
     expect(dbEvents.some((e) => e["event"] === "early_reminder_sent")).toBe(true);
@@ -236,6 +238,8 @@ describe("early reminder (4h after report)", () => {
     expect(res.body["reminded"]).toBe(1);
     expect(res.body["charged"]).toBe(0);
     expect(subjects()).toEqual(["Reminder: your cleaning report is waiting"]);
+    expect(JSON.parse(resendCalls[0]).text).toContain("The 24-hour review window ended");
+    expect(JSON.parse(resendCalls[0]).html).toMatch(/\/visit\?bt=\S+#report/);
   });
 
   it("C18: a repeat client gets the early reminder again when the flag belongs to the previous booking", async () => {

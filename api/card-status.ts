@@ -530,11 +530,11 @@ async function maybeSendCardSavedEmail(
   const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${price}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
   const confirmed = ownRow?.status !== "cancelled" && ownEvents.some((e) => e.event === "visit_confirmed");
   const nextStep = ownRow?.report_sent_at ? "Open your visit to review the cleaning report and payment status." : confirmed ? "Your cleaning is confirmed. Open your visit for the date, arrival window and cleaner." : `No action needed right now. We'll email you an update on your requested date, arrival window and cleaner by ${deadline}.`;
-  const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${[nextStep, requestSummary, explainer].filter(Boolean).join("\n\n")}\n\nView my visit:\n${visitUrl}\n\nGatehouse Home Cleaning\n`;
+  const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${[nextStep, requestSummary, explainer].filter(Boolean).join("\n\n")}\n\nYour visit:\n${visitUrl}\n\nGatehouse Home Cleaning\n`;
   const html = emailDocument({
     firstName, heading: "Card saved — $0 charged today",
     paragraphs: [nextStep, requestSummary, explainer],
-    action: { url: visitUrl, label: "View my visit" },
+    action: { url: visitUrl, label: "Your visit" },
   });
   try {
     const resp = await fetch("https://api.resend.com/emails", {

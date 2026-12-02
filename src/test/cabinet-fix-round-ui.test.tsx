@@ -234,7 +234,7 @@ describe("client /report: cleaner photo and future-visit gate", () => {
     reportData.receipt_sent = true;
     openReport();
     await screen.findByText("Paid — thank you");
-    const link = screen.getByRole("button", { name: /Something wasn't right\? Report an issue with this visit/ });
+    const link = screen.getByRole("button", { name: "Report an issue" });
     expect(link.className).toContain("text-xs");
     expect(screen.queryByRole("link", { name: "Back to Home" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to Home" })).not.toBeInTheDocument();

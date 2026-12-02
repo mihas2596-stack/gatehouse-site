@@ -4,6 +4,7 @@ import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lu
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
+import { ReportTiming } from "@/components/ReportTiming";
 import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -47,6 +48,8 @@ type ReportData = {
   report_sent_at?: string | null;
   publication_id?: string | null;
   deadline?: string | null;
+  report_window_ends?: string | null;
+  damage_window_ends?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
   delivery_failed?: boolean;
   charge_timer_blocked?: boolean;
@@ -88,20 +91,6 @@ type ReportData = {
   // returns already=true; followup_recorded confirms it was saved.
   already?: boolean;
   followup_recorded?: boolean;
-};
-
-const fmtDeadline = (iso: string): string => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
 };
 
 const Report = () => {
@@ -650,6 +639,7 @@ const Report = () => {
                 <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
               </p>
             )}
+            {!isPreview && !data.amount && <p className="mb-2 text-sm" role="status">The visit amount is unavailable. Refresh your report to see the price before paying.</p>}
             {!issueOpen ? (
               <>
               {/* B: the visit has not happened yet — no Approve for a
@@ -658,8 +648,8 @@ const Report = () => {
               {isFutureVisit && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
               <div className="flex flex-col sm:flex-row gap-3 justify-center">
                 {!isPreview && !isFutureVisit && (
-                <Button variant="hero" size="lg" disabled={busy} onClick={() => void act("approve")}>
-                  {busy ? "Processing payment…" : data.amount ? `Approve & pay ${data.amount}` : "Approve report"}
+                <Button variant="hero" size="lg" disabled={busy || !data.amount} onClick={() => void act("approve")}>
+                  {busy ? "Processing payment…" : data.amount ? `Approve & pay ${data.amount}` : "Price unavailable"}
                 </Button>
                 )}
                 {!isPreview && (
@@ -696,15 +686,11 @@ const Report = () => {
                   {data.amount ? <> — your card is then charged {data.amount}</> : null}.</>
                 )}
                 If something isn&apos;t right, report an issue and the automatic charge is blocked for this visit — it never runs on its own afterwards.
-                {data.deadline && !data.charge_timer_blocked ? (
-                  <> Review by <strong>{fmtDeadline(data.deadline)}</strong> (Atlanta time) — after that
-                  your saved card is charged automatically unless you report an issue. The charge runs after this deadline, at the
-                  next scheduled billing time — not at this exact minute.</>
-                ) : null}
                 {data.charge_timer_block_reason === "issue_ever" ? (
                   <> Automatic payment is disabled for this visit because an issue was reported.</>
                 ) : null}
               </p>
+              <ReportTiming issueDeadline={data.report_window_ends} billingDeadline={data.charge_timer_blocked ? null : data.deadline} />
             </div>
 </>)}
 {reportEmpty && (
@@ -789,8 +775,8 @@ const Report = () => {
               {!isPreview && !isFutureVisit && (
                 <>
                   <p id="issue-payment-effect" className="mb-3 text-sm text-muted-foreground">Approving closes your concern and charges your saved card.</p>
-                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", true)}>
-                    {busy ? "Processing payment…" : data.issue_decision?.decision === "payment_requested" && data.amount ? `Approve & Pay ${data.amount}` : data.amount ? `Resolve issue & pay ${data.amount}` : "Everything is fine now — approve"}
+                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy || !data.amount} onClick={() => void act("approve", true)}>
+                    {busy ? "Processing payment…" : data.amount ? `Approve & pay ${data.amount}` : "Price unavailable"}
                   </Button>
                 </>
               )}
@@ -870,8 +856,8 @@ const Report = () => {
             {!isPreview && (
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               {!isFutureVisit && (
-              <Button variant="hero" size="lg" disabled={busy} onClick={() => void act("approve")}>
-                {busy ? "Processing payment…" : data.amount ? `Try charging ${data.amount} again` : "Try the charge again"}
+              <Button variant="hero" size="lg" disabled={busy || !data.amount} onClick={() => void act("approve")}>
+                {busy ? "Processing payment…" : data.amount ? `Try charging ${data.amount} again` : "Price unavailable"}
               </Button>
               )}
               <Button variant="outline" size="lg" asChild>
@@ -904,8 +890,8 @@ const Report = () => {
             {isFutureVisit && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
             {!isPreview && !isFutureVisit && (
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <Button variant="hero" size="lg" disabled={busy} onClick={() => void act("approve")}>
-                {busy ? "Checking payment…" : data.amount ? `Try charging ${data.amount} again` : "Try again"}
+              <Button variant="hero" size="lg" disabled={busy || !data.amount} onClick={() => void act("approve")}>
+                {busy ? "Checking payment…" : data.amount ? `Try charging ${data.amount} again` : "Price unavailable"}
               </Button>
             </div>
             )}
@@ -969,6 +955,7 @@ const Report = () => {
             {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
               <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
             )}
+            <ReportTiming issueDeadline={data.report_window_ends} damageDeadline={data.damage_window_ends} />
             {data.postpay_issue ? (
               <p className="text-base text-foreground mb-6">
                 Your issue has been received. We&apos;ll review it and reply by email
@@ -987,7 +974,7 @@ const Report = () => {
                   className="text-xs underline text-muted-foreground/70"
                   onClick={() => setPaidIssueOpen(true)}
                 >
-                  Something wasn&apos;t right? Report an issue with this visit
+                  Report an issue
                 </button>
                 )}
               </>

@@ -51,7 +51,27 @@ export function reportEmail(options: {
     "Something missed? Choose \"Report an issue\" on your visit page. This blocks automatic charging for this visit; it does not resume on its own.",
   ];
   return {
-    text: `Hi ${options.firstName},\n\nYour cleaning report is ready.\n\n${paragraphs.join("\n\n")}\n\nReview my cleaning:\n${options.link}\n\nQuestions? Reply to this email.\n\nGatehouse Home Cleaning\n`,
-    html: emailDocument({ firstName: options.firstName, heading: "Your cleaning report is ready", paragraphs, action: { url: options.link, label: "Review my cleaning" } }),
+    text: `Hi ${options.firstName},\n\nYour cleaning report is ready.\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${options.link}\n\nQuestions? Reply to this email.\n\nGatehouse Home Cleaning\n`,
+    html: emailDocument({ firstName: options.firstName, heading: "Your cleaning report is ready", paragraphs, action: { url: options.link, label: "Your visit" } }),
+  };
+}
+
+export function reportReminderEmail(options: {
+  firstName: string; link: string; issueDeadline: number; now: number;
+}): { text: string; html: string } {
+  const deadline = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  }).format(options.issueDeadline);
+  const paragraphs = [
+    "Open your private report to review your photos and checklist. Choose Approve & pay to charge the visit amount shown.",
+    options.now > options.issueDeadline
+      ? `The 24-hour review window ended on ${deadline} (Atlanta time).`
+      : `For missed cleaning, select Report an issue by ${deadline} (Atlanta time). If you report an issue in time, we'll need your approval to charge your card.`,
+    "If you haven’t approved or reported an issue, automatic payment can run at the next scheduled billing time after the review window.",
+  ];
+  return {
+    text: `Hi ${options.firstName},\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${options.link}\n\nGatehouse Home Cleaning\n`,
+    html: emailDocument({ firstName: options.firstName, heading: "Your cleaning report is waiting", paragraphs, action: { url: options.link, label: "Your visit" } }),
   };
 }
