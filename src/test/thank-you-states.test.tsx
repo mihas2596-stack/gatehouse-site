@@ -33,8 +33,9 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 describe("/thank-you card states", () => {
   it("state A: request received — next step is saving a card", async () => {
     renderWith({ ok: true, booking: { first: "21.9", service: "Standard Cleaning", date: "2026-11-08" } });
-    expect(await screen.findByRole("heading", { name: "Request received", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save my card with Stripe" })).toBeInTheDocument();
+    expect(screen.getByText(/You can cancel for free until we confirm your visit/)).toBeInTheDocument();
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
   });
@@ -46,7 +47,7 @@ describe("/thank-you card states", () => {
         <ThankYou />
       </MemoryRouter>,
     );
-    expect(await screen.findByRole("heading", { name: "Request received", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByText(/Updated price:/)).toBeInTheDocument();
     expect(screen.getAllByText("$1.50")).toHaveLength(2);
   });
@@ -89,7 +90,7 @@ describe("/thank-you revisit without router state", () => {
         <ThankYou />
       </MemoryRouter>,
     );
-    expect(await screen.findByRole("heading", { name: "Request received", exact: true })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Standard Cleaning")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
