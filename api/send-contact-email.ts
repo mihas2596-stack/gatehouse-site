@@ -396,7 +396,7 @@ function earliestServiceDate(now = new Date()): string {
     timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
   }).formatToParts(now);
   const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
-  const date = new Date(Date.UTC(get("year"), get("month") - 1, get("day") + 3));
+  const date = new Date(Date.UTC(get("year"), get("month") - 1, get("day") + 1));
   return date.toISOString().slice(0, 10);
 }
 
@@ -514,7 +514,7 @@ const bookingErrors = (d: z.infer<typeof ContactSchema>): Record<string, string>
   if (d.state && d.state.trim() && d.state.trim().toUpperCase() !== "GA")
     errors.state = "We currently serve Georgia only — please enter GA.";
   if (!d.address || d.address.trim().length < 5) errors.address = "Enter your street address.";
-  if (!d.date || !validServiceDate(d.date) || d.date < earliestServiceDate()) errors.date = "Choose a valid preferred date at least 3 days ahead.";
+  if (!d.date || !validServiceDate(d.date) || d.date < earliestServiceDate()) errors.date = "Choose tomorrow or a later date (Atlanta time).";
   if (d.terms_consent !== true) errors.terms_consent = "Please agree to the Terms of Service and Privacy Policy.";
   if (d.photo_consent !== true) errors.photo_consent = "Please agree to the photo report.";
   return errors;
