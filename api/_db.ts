@@ -87,6 +87,21 @@ export async function dbSelectStrict<T = Record<string, unknown>>(
   return { ok: true, rows: r.data as T[] };
 }
 
+export function scheduleSnapshotMatch(row: { id: string; status: string | null; updated_at?: string | null }): string {
+  const status = row.status === null ? "is.null" : `eq.${encodeURIComponent(row.status)}`;
+  const revision = row.updated_at ? `&updated_at=eq.${encodeURIComponent(row.updated_at)}` : "";
+  return `id=eq.${row.id}&status=${status}${revision}`;
+}
+
+// Financial eligibility must use this visit's schedule history even if its
+// confirmation fell outside the booking's general activity feed.
+export function loadCancellationJournal(visitId: string) {
+  return dbSelectStrict<{ event: string; detail: Record<string, unknown> | null; created_at: string }>(
+    "gh_events",
+    `visit_id=eq.${encodeURIComponent(visitId)}&or=(event.in.(visit_confirmed,visit_cancelled,fee_charged,cancellation_fee_paid),and(event.eq.date_proposed,detail->>alt_dates.not.is.null))&order=created_at.desc,id.desc`,
+  );
+}
+
 // Service-role RPC for transitions that must update a visit and its journal atomically.
 export async function dbRpc<T>(name: string, params: Record<string, unknown>): Promise<T | null> {
   const cfg = dbConfig();

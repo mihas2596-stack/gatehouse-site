@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { SMS_CLIENT, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
@@ -1014,7 +1015,6 @@ const QuoteForm = () => {
                   {validServiceDate(booking.date) && booking.date >= minDate && !bookingErrors.date && (
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
-                  <p className="mt-1.5 text-sm text-muted-foreground">You can request a visit as early as tomorrow. We’ll email you once a cleaner is confirmed.</p>
                 </div>
                 <h3 className="font-heading text-base font-bold md:col-span-2">Contact details</h3>
                 <div>
@@ -1127,7 +1127,7 @@ const QuoteForm = () => {
                   <p>After cleaning, you have 24 hours to approve your report or report an issue. If you don’t approve or report an issue, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
                 </div>
               )}
-              <p className="mt-4 text-base leading-relaxed">Cancel free at least 48 hours before your visit. Later cancellations cost $25.</p>
+              <p className="mt-4 text-base leading-relaxed">{CANCELLATION_POLICY_SUMMARY}</p>
               <div className="mt-4 flex items-start gap-3">
                 <input
                   id="b-terms" name="termsConsent" type="checkbox" required ref={refs.termsConsent}

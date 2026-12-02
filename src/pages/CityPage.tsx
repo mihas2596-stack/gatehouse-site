@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { MapPin } from "lucide-react";
 import SEO from "@/components/SEO";
@@ -61,7 +62,7 @@ const CityPage = () => {
               <li><strong>Price:</strong> from {fmtPrice(disp(PRICES.recurring.S))} per visit for a small home — <Link to="/quote" className="text-primary underline">see your price</Link>.</li>
               <li><strong>First visit:</strong> choose Standard for regular upkeep or Deep for a more detailed clean.</li>
               <li><strong>Payment:</strong> nothing at booking; charged when you approve the photo report, or at the next scheduled billing time after your 24-hour review window if you haven&apos;t reported an issue.</li>
-              <li><strong>Schedule:</strong> each visit is arranged and confirmed with you; cancel free up to 48 hours before a visit; rescheduling is always free.</li>
+              <li><strong>Schedule:</strong> We confirm each visit with you. {CANCELLATION_POLICY_SUMMARY} Rescheduling is always free.</li>
             </ul>
           </div>
 

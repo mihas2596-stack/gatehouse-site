@@ -44,12 +44,12 @@ describe("C24: visitMomentMs uses the arrival-window start", () => {
 });
 
 describe("C24: cancelFeeCents and the 48h threshold", () => {
-  it("morning two days before a morning visit: $25 (was free at midday)", () => {
+  it("the same morning window inside 48h costs $25 only after confirmation", () => {
     // 2027-01-13 7:30 AM ET — the morning two days before the visit.
     // 47.5h before the 7 AM window start, 52.5h before midday.
     const now = Date.parse("2027-01-13T12:30:00Z");
     expect(cancelFeeCents(ready(VISIT, "morning"), "", now)).toBe(2500);
-    expect(cancelFeeCents({ gh_state: "card_ready" }, VISIT, now, "morning")).toBe(2500);
+    expect(cancelFeeCents({ gh_state: "card_ready" }, VISIT, now, "morning")).toBe(0);
   });
 
   it("exactly 48h before the window start is still free", () => {

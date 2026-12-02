@@ -35,6 +35,7 @@ describe("/thank-you card states", () => {
     renderWith({ ok: true, booking: { first: "21.9", service: "Standard Cleaning", date: "2026-11-08" } });
     expect(await screen.findByRole("heading", { name: "Request received" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save my card with Stripe" })).toBeInTheDocument();
+    expect(screen.getByText(/You can cancel for free until we confirm your visit/)).toBeInTheDocument();
     expect(screen.getByText("$21.90")).toBeInTheDocument();
     expect(screen.getByText("Awaiting confirmation")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=v2.test-token");

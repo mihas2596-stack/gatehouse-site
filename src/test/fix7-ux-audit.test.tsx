@@ -131,7 +131,8 @@ describe("fix7 — UX audit fixes", () => {
     expect(duration?.a).not.toContain("2–4 hours");
     const cancel = FAQS.find((f) => f.q === "How do I pause or cancel?");
     expect(cancel?.a).toContain("Rescheduling is always free.");
-    expect(cancel?.a).toContain("later cancellations cost $25");
+    expect(cancel?.a).toContain("cancel for free until we confirm your visit");
+    expect(cancel?.a).toContain("a $25 fee applies if you cancel less than 48 hours before your arrival window starts");
     const cost = FAQS.find((f) => f.q === "How much does it cost?");
     expect(cost?.a).toContain("Homes with 6+ bedrooms or 6+ full bathrooms");
   });

@@ -8,11 +8,12 @@ import type { Checklist } from "./_room_report.js";
 // stay in booking-action (confirm, set_cleaner, cleaner_link,
 // return_report, send_report, charge) — this endpoint never mutates.
 
-import { dbConfigured, dbConfig, dbSelectStrict, storageSignDownload } from "./_db.js";
+import { dbConfigured, dbConfig, dbSelectStrict, loadCancellationJournal, storageSignDownload } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { isAllowedOrigin } from "./_origin.js";
+import { cancellationForVisit } from "./visit.js";
 import { paymentBasis } from "./_payment_basis.js";
-import { confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
+import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
 import { decryptEntrySecret, loadAccess } from "./_visit_access.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 
@@ -234,6 +235,15 @@ export default async function handler(req: Req, res: Res) {
       if (!eventsRes.ok) return json(502, { ok: false, error: "db_error" });
       const events = eventsRes.rows;
       const journalEvents = events as JournalEvent[];
+      let schedule = journalEvents;
+      if (journalEvents.length >= 100) {
+        const cancellationJournal = await loadCancellationJournal(visitId);
+        if (!cancellationJournal.ok) return json(502, { ok: false, error: "db_error" });
+        schedule = cancellationJournal.rows;
+      }
+      const { feeCents } = cancellationForVisit(activeVisitConfirmation(schedule), {
+        status: visit["status"], visit_date: visit["visit_date"], window: visit["window"],
+      }, Date.now());
       // O5: opened binds to the row's current issuance, not to history.
       const openedAt = openedAtForIssuance(journalEvents, visit["cleaner_link_issuance"]);
       // O3: current failure only (a later success or a paid row clears it).
@@ -330,6 +340,7 @@ export default async function handler(req: Req, res: Res) {
           payment_failed: paymentFailed,
           can_charge: canCharge,
           visit_confirmed: visitConfirmed,
+          cancel_fee_cents: feeCents,
           // A2: the journal card signal (same as the list view) — the
           // detail "Card:" line must read the card state, not the
           // payment lifecycle state.

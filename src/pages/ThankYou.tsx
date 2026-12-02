@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { CheckCircle, Loader2 } from "lucide-react";
@@ -577,10 +578,10 @@ const ThankYou = () => {
 
       {visitLink}
       <p className="mt-8 text-sm leading-relaxed text-muted-foreground">
-        Free cancellation until 48 hours before your visit; after that a $25 fee applies.
+        {CANCELLATION_POLICY_SUMMARY}{" "}
         See our{" "}
         <Link to="/terms" className="font-semibold text-primary underline">Terms</Link>.
-        Need to change something before then? Email{" "}
+        Need help changing your visit? Email{" "}
         <a href="mailto:hello@gatehousehomecleaning.com" className="font-semibold text-primary underline">
           hello@gatehousehomecleaning.com
         </a>

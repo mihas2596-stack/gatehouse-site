@@ -21,7 +21,7 @@ const Terms = () => {
         <p className="mb-6 font-semibold">
           Effective Date: May 15, 2026
           <br />
-          Last Updated: November 10, 2026
+          Last Updated: December 2, 2026
         </p>
 
         <p className="mb-8">
@@ -150,13 +150,13 @@ const Terms = () => {
         <h2 id="terms-6" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">6. Cancellation and Rescheduling</h2>
         <ul className="list-disc pl-6 mb-8 space-y-2">
           <li>
-            <strong>Free cancellation:</strong> up to 48 hours before your visit.
+            You can cancel a request for free any time before we confirm your visit.
+          </li>
+          <li>
+            Once we confirm your visit, cancellation is free until 48 hours before your arrival window starts. If you cancel with less than 48 hours to go, the cancellation fee is $25.
           </li>
           <li>
             <strong>Rescheduling:</strong> free at any time.
-          </li>
-          <li>
-            <strong>Later cancellations:</strong> $25.
           </li>
         </ul>
         <p className="mb-8">

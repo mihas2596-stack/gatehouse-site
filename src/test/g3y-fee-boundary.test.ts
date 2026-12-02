@@ -6,7 +6,7 @@
 //   START (free at exactly 48h, $25 inside), with no +/-5h drift
 //   from timezone/window handling — including across the spring
 //   DST jump, where a fixed EST offset would shift the threshold.
-// - G4 L9: an unparseable visit date must never yield a free
+// - G4 L9: an unparseable confirmed date must never yield a free
 //   cancellation (fail closed -> fee-due).
 // - G3: isFutureVisitDate must not read an impossible calendar date
 //   ("2026-13-40") as future.
@@ -48,19 +48,17 @@ describe("G3: 48h fee boundary is exact at the window start", () => {
   });
 });
 
-describe("G4 L9: cancelFeeCents fails closed on a bad date", () => {
-  it("an impossible calendar date is fee-due, never free", () => {
+describe("cancelFeeCents with missing or invalid dates", () => {
+  it("an impossible confirmed calendar date retains the existing fee rule", () => {
     const now = Date.parse("2027-01-13T12:00:00Z");
     expect(visitMomentMs({}, "2026-13-40")).toBeNaN();
     expect(visitMomentMs({}, "2026-02-30")).toBeNaN();
     expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: "2026-13-40" }, "", now)).toBe(2500);
     expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: "2026-02-30" }, "", now)).toBe(2500);
-    expect(cancelFeeCents({ gh_state: "card_ready" }, "2026-13-40", now)).toBe(2500);
   });
 
-  it("a missing date is fee-due, never free", () => {
-    expect(cancelFeeCents({ gh_state: "card_ready" }, "", Date.now())).toBe(2500);
-    expect(cancelFeeCents({ gh_state: "card_ready" }, "not-a-date", Date.now())).toBe(2500);
+  it.each(["", "2026-13-40", "not-a-date"])("an unconfirmed request stays free with requested date %j", (requestedDate) => {
+    expect(cancelFeeCents({ gh_state: "card_ready" }, requestedDate, Date.now())).toBe(0);
   });
 
   it("terminal states still cancel free even with a bad date", () => {
@@ -70,7 +68,7 @@ describe("G4 L9: cancelFeeCents fails closed on a bad date", () => {
   });
 
   it("a genuinely past date is still free (B6, unchanged)", () => {
-    expect(cancelFeeCents({ gh_state: "card_ready" }, "2020-01-15", Date.now())).toBe(0);
+    expect(cancelFeeCents(ready("2020-01-15"), "", Date.now())).toBe(0);
   });
 });
 

@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 // All site FAQs live here so /faq and any JSON-LD stay in sync.
 // Groups render as sections on /faq: Booking, Payment, Access, Quality.
 export type FaqGroup = "Booking" | "Payment" | "Access" | "Quality";
@@ -32,7 +33,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "How do I pause or cancel?",
     group: "Booking",
-    a: "Cancel or reschedule on your visit page or by email. Rescheduling is always free. Cancelling is free up to 48 hours before your visit; later cancellations cost $25. There's no long-term commitment, so you can pause or stop the recurring schedule any time — the $25 fee applies only to cancelling a single booked visit inside 48 hours, never to pausing the schedule or rescheduling.",
+    a: `Cancel or reschedule on your visit page or by email. ${CANCELLATION_POLICY_SUMMARY} Rescheduling is always free. You can also pause or stop your recurring schedule at any time without a fee.`,
   },
   {
     q: "What if the cleaner can't make it?",

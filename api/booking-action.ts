@@ -30,7 +30,7 @@ import { reportReplyAddress } from "./_report_reply.js";
 import { z } from "zod";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createHash, randomBytes } from "crypto";
 import {
-  dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, dbDeleteCount, dbUpdate, dbUpdateCount, dbUpsert, logEvent, logEventStrict,
+  dbConfigured, dbSelect, dbSelectStrict, loadCancellationJournal, scheduleSnapshotMatch, dbInsert, dbDelete, dbDeleteCount, dbUpdate, dbUpdateCount, dbUpsert, logEvent, logEventStrict,
   newCleanerToken, hashToken, tokenHashEquals, storageSignDownload,
   storageSignUpload, storageObjectInfo, storageRemove, ALLOWED_PHOTO_TYPES, MAX_PHOTO_BYTES,
 } from "./_db.js";
@@ -41,7 +41,7 @@ import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 import { emailDate, emailArrivalWindow, emailDocument, reportEmail } from "./_email_copy.js";
 import { ownerNotificationEmail, ownerRequestEmailBody } from "./_owner_email.js";
 import { paymentBasis, issueStateFrom, clientApprovedEvent, latestIssueDecision } from "./_payment_basis.js";
-import { confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
+import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
 import { reconcileIntent, confirmIntent, getIntent, searchIntents, verifyIntentForObligation, type FoundIntent } from "./_payment_intent.js";
 import { chargeVisit } from "./_payment_obligation.js";
 import { listCustomerCards } from "./card-status.js";
@@ -53,7 +53,7 @@ import {
 } from "./_cleaner_link.js";
 // C5: the owner-cancel fee is the client's own 48h / $25 rule —
 // imported, never re-derived here (api/visit.ts cancelFeeCents).
-import { cancelFeeCents } from "./visit.js";
+import { cancellationForVisit } from "./visit.js";
 
 type BookingPayload = {
   bid: string;
@@ -140,6 +140,7 @@ const ActionSchema = z.object({
   // Roster actions carry no booking; the handler enforces booking_id
   // for every other action after the roster branch.
   booking_id: z.string().min(1).max(100).optional(),
+  expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
   amount_cents: z.number().int().positive().max(200000).optional(), // sanity cap $2000
   report_version: z.number().int().positive().max(1000).optional(),
@@ -908,7 +909,7 @@ async function reconcileCard(
 // booking the customer is not currently bound to; before acting on such a
 // booking we hydrate the metadata from its own record.
 type BookingRow = {
-  id: string; booking_id: string; status: string | null;
+  id: string; booking_id: string; status: string | null; updated_at?: string | null;
   amount_cents: number | null; cleaner_name: string | null;
   checklist?: Checklist | null;
   client_email: string | null; client_name?: string | null; report_sent_at: string | null;
@@ -1544,24 +1545,16 @@ export default async function handler(req: Req, res: Res) {
       if (visit.report_status === "sent" || visit.report_sent_at) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
-      // The row's visit_date is the effective visit date (confirm
-      // writes it there), so it feeds the same 48h rule the client
-      // cancel uses — including the free cancel for a past date.
-      // The row's window is the confirmed arrival window (confirm /
-      // assign_confirm write it there), so the 48h threshold runs to
-      // the window START, exactly like the client cancel — never to
-      // midday. Without it the owner could charge $25 when the client
-      // sees $0 (morning window: 7 AM is inside 48h while noon is
-      // not) or $0 when the client sees $25 (afternoon window: 2 PM
-      // is outside 48h while noon is not).
-      const feeMeta: Record<string, string> = {
-        gh_state: rowStatus,
-        gh_confirmed_date: visit.visit_date ?? "",
-      };
-      const fee = cancelFeeCents(feeMeta, visit.visit_date ?? "", Date.now(), visit.window ?? "");
+      const schedule = await loadCancellationJournal(visit.id);
+      if (!schedule.ok) return json(503, { ok: false, error: "db_unreadable" });
+      const { confirmed, feeCents: fee } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
+      const expected = parsed.data.expected_fee_cents;
+      if (expected !== undefined && fee > expected) {
+        return json(409, { ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fee });
+      }
       const changed = await dbUpdateCount(
         "gh_visits",
-        `id=eq.${visit.id}&status=eq.${encodeURIComponent(rowStatus)}`,
+        scheduleSnapshotMatch(visit),
         { status: "cancelled" },
       );
       if (changed !== 1) {
@@ -1584,8 +1577,8 @@ export default async function handler(req: Req, res: Res) {
           // not journaled yet, fall back to the fee computed from
           // this request's own pre-cancel snapshot — both requests
           // read the same row state, so the fee agrees.
-          const journal = await bookingEventsStrict(bookingId);
-          const cancelledEv = journal.ok ? latestEvent(journal.events, "visit_cancelled") : null;
+          const journal = await loadCancellationJournal(visit.id);
+          const cancelledEv = journal.ok ? latestEvent(journal.rows, "visit_cancelled") : null;
           const recordedFee = cancelledEv?.detail?.["fee_cents"];
           const settledFee = typeof recordedFee === "number" ? recordedFee : fee;
           log("owner_cancel", { booking: bookingId, fee_cents: settledFee, already_cancelled: true });
@@ -1593,9 +1586,18 @@ export default async function handler(req: Req, res: Res) {
         }
         if (currentStatus === "paid") return json(409, { ok: false, error: "already_paid" });
         if (currentStatus === "refunded") return json(409, { ok: false, error: "already_refunded" });
+        if (changed === 0 && (rowStatus !== currentStatus || visit.updated_at !== current.updated_at)) {
+          const history = await loadCancellationJournal(current.id);
+          if (!history.ok) return json(503, { ok: false, error: "db_unreadable" });
+          const fresh = cancellationForVisit(activeVisitConfirmation(history.rows), current, Date.now());
+          if (expected !== undefined && fresh.feeCents > expected) {
+            return json(409, { ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
+          }
+          return json(409, { ok: false, error: "visit_state_changed" });
+        }
         return json(503, { ok: false, error: "cancellation_not_saved" });
       }
-      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", fee_cents: fee });
+      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", fee_cents: fee, confirmed_at_cancellation: confirmed });
       if (!journaled) {
         await dbUpdateCount("gh_visits", `id=eq.${visit.id}&status=eq.cancelled`, { status: rowStatus });
         return json(503, { ok: false, error: "cancellation_not_saved" });
@@ -1627,7 +1629,7 @@ export default async function handler(req: Req, res: Res) {
               "Your visit has been cancelled. Any other confirmed visits are unchanged.",
               fee > 0
                 ? "Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies and will be charged to your saved card."
-                : "No fee — the visit was cancelled more than 48 hours before it.",
+                : "No fee applies to this cancellation.",
             ],
             buttonLabel: "Your visit",
           });
@@ -2234,12 +2236,13 @@ export default async function handler(req: Req, res: Res) {
       // Metadata refresh (idempotent): the client page reads confirmation
       // from metadata, and the shared customer record may currently carry
       // another booking's values.
-      await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
+      const syncConfirmation = () => stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
         "metadata[gh_booking_confirmed]": "1",
         "metadata[gh_confirmed_date]": date,
         "metadata[gh_confirmed_window]": win,
       });
       if (already) {
+        await syncConfirmation();
         // Repeating the same confirmation sends no second email.
         return json(200, {
           ok: true,
@@ -2262,12 +2265,13 @@ export default async function handler(req: Req, res: Res) {
       // the success return below can carry it.
       let linkRotationFailed = false;
       if (row) {
-        const rowOk = await dbUpdate("gh_visits", `id=eq.${row.id}`, {
+        const saved = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
           status: "confirmed",
           visit_date: date,
           window: win,
         });
-        if (!rowOk) {
+        if (saved === 0) return json(409, { ok: false, error: "visit_state_changed" });
+        if (saved < 0) {
           logErr("confirm", "visit row update failed");
           return json(502, { ok: false, error: "db_error" });
         }
@@ -2289,6 +2293,7 @@ export default async function handler(req: Req, res: Res) {
       // Email second: a failed send keeps the confirmation and surfaces
       // as notification status, never as a rolled-back confirmation.
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
+      await syncConfirmation();
       let emailSent = false;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
@@ -2397,7 +2402,7 @@ export default async function handler(req: Req, res: Res) {
       // Metadata refresh (idempotent): the client page reads
       // confirmation from metadata, and the shared customer record may
       // currently carry another booking's values.
-      await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
+      const syncConfirmation = () => stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
         "metadata[gh_booking_confirmed]": "1",
         "metadata[gh_confirmed_date]": date,
         "metadata[gh_confirmed_window]": win,
@@ -2405,6 +2410,7 @@ export default async function handler(req: Req, res: Res) {
         "metadata[gh_cleaner_photo]": roster.photo_url ?? "",
       });
       if (already) {
+        await syncConfirmation();
         return json(200, {
           ok: true,
           booking_confirmed: true,
@@ -2431,7 +2437,7 @@ export default async function handler(req: Req, res: Res) {
       // Save FIRST: one patch for assignment + confirmation, so the
       // record can never show one without the other. Report state is
       // untouched: a repair keeps a submitted report in review.
-      const rowOk = await dbUpdate("gh_visits", `id=eq.${row.id}`, {
+      const saved = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
         cleaner_id: cleanerId,
         cleaner_name: name.slice(0, 80),
         cleaner_profile: { phone: roster.phone, photo: roster.photo_url },
@@ -2439,10 +2445,12 @@ export default async function handler(req: Req, res: Res) {
         visit_date: date,
         window: win,
       });
-      if (!rowOk) {
+      if (saved === 0) return json(409, { ok: false, error: "visit_state_changed" });
+      if (saved < 0) {
         logErr("assign_confirm", "visit row update failed");
         return json(502, { ok: false, error: "db_error" });
       }
+      await syncConfirmation();
       // Task 4: a scheduled re-clean follows the cleaner — a
       // reassignment while a re-clean is pending moves the re-clean
       // to the new person (best-effort; the columns do not exist
@@ -4173,7 +4181,9 @@ export default async function handler(req: Req, res: Res) {
         // authorizes a fee charge (same rule as the cleaning charge).
         return json(409, { ok: false, error: "no_fee_record" });
       }
-      const cancelEv = events.find((e) => e.event === "visit_cancelled");
+      const journal = await loadCancellationJournal(row.id);
+      if (!journal.ok) return json(502, { ok: false, error: "db_unreadable" });
+      const cancelEv = latestEvent(journal.rows, "visit_cancelled");
       const feeCents = typeof cancelEv?.detail?.["fee_cents"] === "number"
         ? (cancelEv.detail["fee_cents"] as number)
         : NaN;
@@ -4221,9 +4231,16 @@ export default async function handler(req: Req, res: Res) {
       if (!feeRowRes.ok) return json(502, { ok: false, error: "db_error" });
       const feeRow = feeRowRes.rows[0] ?? null;
       if (feeRow?.fee_status === "fee_paid"
-        || events.some((e) => e.event === "fee_charged" || e.event === "cancellation_fee_paid")) {
+        || journal.rows.some((e) => e.event === "fee_charged" || e.event === "cancellation_fee_paid")) {
         return json(200, { ok: true, already: true, fee_cents: feeCents });
       }
+      // Older cancellations have no eligibility snapshot. Only the schedule
+      // that existed at cancellation can authorize collecting their recorded fee.
+      const snapshot = cancelEv?.detail?.["confirmed_at_cancellation"];
+      const eligible = typeof snapshot === "boolean" ? snapshot : Boolean(cancelEv && activeVisitConfirmation(
+        journal.rows.filter((e) => e.created_at < cancelEv.created_at),
+      ));
+      if (!eligible) return json(409, { ok: false, error: "no_fee_due" });
       // G3: verify the fee amount against the basis before charging.
       // The journal's visit_cancelled event is the basis; the amount a
       // previous charge_fee claim pinned on the row must agree with it
