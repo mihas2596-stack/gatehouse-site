@@ -91,10 +91,12 @@ describe("G4: assign_confirm rotates on roster-ID change, not name change", () =
       if (u.includes("/rest/v1/gh_visits")) {
         if (method === "PATCH") {
           const patch = JSON.parse(String(init?.body ?? "{}")) as Row;
-          for (const r of rows) {
-            if (r["id"] === rows[0]["id"] || r["booking_id"] === BID) Object.assign(r, patch);
-          }
-          return supRes(null);
+          const qs = new URLSearchParams(u.split("?")[1]);
+          const changed = rows.filter((row) => Array.from(qs).every(([key, value]) =>
+            !value.startsWith("eq.") || String(row[key]) === value.slice(3),
+          ));
+          for (const row of changed) Object.assign(row, patch);
+          return supRes(changed);
         }
         return supRes(rows.slice(0, 1));
       }

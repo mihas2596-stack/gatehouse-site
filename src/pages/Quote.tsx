@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { SMS_CLIENT, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useNavigate, Link } from "react-router-dom";
@@ -1215,7 +1216,6 @@ const Quote = () => {
                   {validServiceDate(booking.date) && booking.date >= minDate && !bookingErrors.date && (
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
-                  <p className="mt-1.5 text-sm text-muted-foreground">You can request a visit as early as tomorrow. We’ll email you once a cleaner is confirmed.</p>
                 </div>
                 <div className="md:col-span-2">
                   <label htmlFor="b-time" className="block text-sm font-medium mb-1.5">Preferred arrival window</label>
@@ -1375,7 +1375,7 @@ const Quote = () => {
               {step === 3 && (<>
               <div hidden aria-hidden="true"><label htmlFor="b-website">Leave this empty</label><input id="b-website" name="website" tabIndex={-1} autoComplete="off" value={booking.website} onChange={handleBookingChange} /></div>
               {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : <PaymentSummary compact />}
-              <p className="mt-4 text-base leading-relaxed">Cancel free at least 48 hours before your visit. Later cancellations cost $25.</p>
+              <p className="mt-4 text-base leading-relaxed">{CANCELLATION_POLICY_SUMMARY}</p>
               <div className="mt-4 flex items-start gap-3">
                 <input
                   id="b-terms" name="termsConsent" type="checkbox" required ref={refs.termsConsent}

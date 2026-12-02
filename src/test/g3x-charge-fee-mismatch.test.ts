@@ -51,6 +51,7 @@ const cancelledWithFee = (feeCents = 2500) => {
   events = [
     created(),
     ev("card_confirmed", { payment_method_id: PM_A, brand: "visa", last4: "4242" }, hoursAgo(2)),
+    ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(2)),
     ev("visit_cancelled", { fee_cents: feeCents }, hoursAgo(1)),
   ];
 };

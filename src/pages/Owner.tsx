@@ -79,6 +79,7 @@ type Visit = {
   card_confirmed?: boolean;
   can_charge?: boolean;
   visit_confirmed?: boolean;
+  cancel_fee_cents?: number;
   entry_agreed?: boolean;
   entry_method?: string | null;
   entry_detail?: string | null;
@@ -155,6 +156,8 @@ const humanActionError = (error: unknown): string => {
     case "server_error":
     case "db_not_configured":
       return "The server could not complete this — try again in a moment.";
+    case "cancellation_fee_changed":
+      return "The cancellation fee changed. Review the updated fee before cancelling.";
     case "fee_charge_failed":
       return "The $25 fee could not be charged to the saved card — check the card and try again.";
     case "card_not_found":
@@ -239,32 +242,6 @@ const fmtDateTimeET = (iso: string | null | undefined): string => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return `${new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).format(d)} ET`;
-};
-
-// The visit moment in America/New_York for a YYYY-MM-DD date — the
-// START of the confirmed arrival window (morning 7 AM, midday 11 AM,
-// afternoon 2 PM), the same rule the server's 48h cancel clock uses
-// (api/visit.ts visitMomentMs). A fixed -04:00/-05:00 offset is wrong
-// across EST/EDT, so the wall-clock reading is converted via Intl.
-// An unknown window (flexible / not yet confirmed) falls back to
-// midday, like the server. Used only for the owner's cancel-fee hint;
-// the server decides the real fee.
-const WINDOW_START_HOUR: Record<string, number> = { morning: 7, midday: 11, afternoon: 14 };
-
-const visitWindowStartETMs = (d: string, window: string | null | undefined): number => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return NaN;
-  const hour = WINDOW_START_HOUR[window ?? ""] ?? 12;
-  const [y, m, day] = d.split("-").map(Number);
-  const guess = Date.UTC(y, m - 1, day, hour, 0, 0);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", hour12: false,
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(new Date(guess));
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? NaN);
-  const wallAsUTC = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
-  if (!Number.isFinite(wallAsUTC)) return NaN;
-  return guess + (guess - wallAsUTC);
 };
 
 const initials = (name: string): string => {
@@ -1783,17 +1760,6 @@ const Owner = () => {
           const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.report_bounced && v.status !== "paid" && v.status !== "cancelled"
             ? (v.auto_charge_deadline ?? null)
             : null;
-          // C5: UI hint for the cancel confirm — true only when the
-          // visit is live and inside 48h of the WINDOW START (the
-          // same rule the server owner_cancel uses). A past date is
-          // free (the server decides the real fee either way).
-          const cancelLate = (() => {
-            if (!v.visit_date) return false;
-            const start = visitWindowStartETMs(v.visit_date, v.window);
-            if (!Number.isFinite(start)) return false;
-            const delta = start - Date.now();
-            return delta > 0 && delta < 48 * 3600 * 1000;
-          })();
           // Cancel gating — mirrors the server owner_cancel rule
           // exactly: the server refuses with 409 when the visit
           // is already cancelled/paid, or when the report was
@@ -2160,13 +2126,16 @@ const Owner = () => {
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={acting !== ""}
+                      disabled={acting !== "" || v.cancel_fee_cents == null}
                       onClick={() => {
                         void (async () => {
-                          if (!(await askConfirm("Cancel visit", cancelLate
-                            ? "Cancel this visit? The visit is within 48 hours, so the $25 late-cancellation fee from the Terms applies and will be charged to the saved card. This cannot be undone."
-                            : "Cancel this visit? No fee — the visit is more than 48 hours away. This cannot be undone.", "Cancel visit", true))) return;
-                          void runAction("Cancel visit", { action: "owner_cancel", booking_id: v.booking_id }, (j) => {
+                          const feeCents = v.cancel_fee_cents;
+                          if (feeCents == null) return;
+                          const message = feeCents > 0
+                            ? `Cancel this confirmed visit? A $${feeCents / 100} late-cancellation fee applies. You can charge the fee separately after cancelling.`
+                            : "Cancel this visit? There is no cancellation fee.";
+                          if (!(await askConfirm("Cancel visit", message, "Cancel visit", true))) return;
+                          void runAction("Cancel visit", { action: "owner_cancel", booking_id: v.booking_id, expected_fee_cents: feeCents }, (j) => {
                             const fee = typeof j["fee_cents"] === "number" ? (j["fee_cents"] as number) : null;
                             setActionMsg(fee !== null && fee > 0
                               ? `Visit cancelled. Late-cancellation fee: $${(fee / 100).toFixed(2)} — recorded on the booking.${j["email_sent"] === true ? " The client was emailed." : " The client email could not be sent — contact the client manually."}`

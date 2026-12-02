@@ -1,5 +1,6 @@
 import { trackFunnel } from "@/lib/measurement";
 import { formatArrivalWindow } from "@/lib/utils";
+import { fmtPrice } from "@/config/calculator";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
@@ -779,7 +780,7 @@ const Visit = () => {
   }, [data]);
   const [proposed, setProposed] = useState("");
   const [cancelScope, setCancelScope] = useState<"once" | "stop">("once");
-  const [confirmingCancel, setConfirmingCancel] = useState(false);
+  const [reviewedCancelFee, setReviewedCancelFee] = useState<number | null>(null);
   const [zones, setZones] = useState("");
   const [accessSaved, setAccessSaved] = useState(false);
   const [entryMethod, setEntryMethod] = useState<string | null>(null);
@@ -861,9 +862,18 @@ const Visit = () => {
         body: JSON.stringify({ bt, ...payload }),
       });
       const j = (await r.json()) as VisitData & { ok: boolean; error?: string };
+      if (payload.action === "cancel" && r.status === 409 && j.error === "cancellation_fee_changed") {
+        setReviewedCancelFee(null);
+        if (typeof j.cancel_fee_cents === "number") {
+          setData((current) => current && { ...current, cancel_fee_cents: j.cancel_fee_cents });
+        }
+        await load();
+        setError("Your visit is still active. The cancellation fee has changed. Open Cancel options to review it.");
+        return false;
+      }
       if (j && j.state && j.state !== "invalid_link") {
         setData(j);
-        setConfirmingCancel(false);
+        setReviewedCancelFee(null);
         return true;
       }
       setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
@@ -916,6 +926,7 @@ const Visit = () => {
   // but entry and no-photo zones only apply to a live visit.
   const canReschedule =
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined", "date_passed"].includes(data.state);
+  const canCancel = canReschedule || (!isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
   // H15: step 2 ("Cleaning") is the visit day itself — a confirmed
@@ -1070,7 +1081,7 @@ const Visit = () => {
             {data.state === "date_passed" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 The date for this visit has already passed, so nothing is booked for that day and
-                no card is needed. Pick a new date below, or cancel this visit — it&apos;s free.
+                no card is needed. Pick a new date below or review your cancellation options.
                 If you have any questions, email us and we&apos;ll reply within one business day.
               </p>
             )}
@@ -1106,7 +1117,7 @@ const Visit = () => {
                 {data.cancelled_scope === "stop"
                   ? "This visit is cancelled. Your request to stop repeat visits is recorded. Gatehouse will confirm changes to any other separately confirmed visits."
                   : "This visit is cancelled. Any other confirmed visits are unchanged."}{" "}
-                Your saved card stays on file for future bookings — email us any time to have it removed.
+                {data.has_card && "Your saved card stays on file for future bookings. Email us any time to have it removed."}
               </p>
             )}
             {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
@@ -1410,11 +1421,11 @@ const Visit = () => {
               </section>
             )}
 
-            {canReschedule && (
+            {canCancel && (
               <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
                 <h2 className="font-heading text-lg font-bold mb-3">Cancel</h2>
-                {!confirmingCancel ? (
-                  <Button variant="outline" disabled={busy} onClick={() => setConfirmingCancel(true)}>
+                {reviewedCancelFee === null ? (
+                  <Button variant="outline" disabled={busy} onClick={() => { setReviewedCancelFee(fee); setError(""); }}>
                     Cancel options…
                   </Button>
                 ) : (
@@ -1430,19 +1441,17 @@ const Visit = () => {
                       </label>
                     </div>
                     <p className="text-sm mb-3">
-                      {data.state === "date_passed" ? (
-                        <>Cancelling is <strong>free</strong> — this date has already passed, so there is no visit to miss.</>
-                      ) : fee > 0 ? (
-                        <>Cancelling now is inside 48 hours before the visit, so the <strong>$25 late-cancellation fee</strong> from our Terms applies.</>
+                      {reviewedCancelFee > 0 ? (
+                        <>A <strong>{fmtPrice(reviewedCancelFee / 100)} cancellation fee</strong> applies to this confirmed visit.</>
                       ) : (
-                        <>Cancelling now is <strong>free</strong> — more than 48 hours before the visit.</>
+                        <>You can cancel this visit for <strong>free</strong>.</>
                       )}
                     </p>
                     <div className="flex flex-col sm:flex-row gap-3">
-                      <Button variant="hero" disabled={busy} onClick={() => void post({ action: "cancel", scope: cancelScope })}>
-                        {busy ? "Working…" : fee > 0 ? "Yes, cancel — $25 fee applies" : "Yes, cancel — no fee"}
+                      <Button variant="hero" disabled={busy} onClick={() => void post({ action: "cancel", scope: cancelScope, expected_fee_cents: reviewedCancelFee })}>
+                        {busy ? "Working…" : reviewedCancelFee > 0 ? `Yes, cancel — ${fmtPrice(reviewedCancelFee / 100)} fee applies` : "Yes, cancel — no fee"}
                       </Button>
-                      <Button variant="outline" disabled={busy} onClick={() => setConfirmingCancel(false)}>
+                      <Button variant="outline" disabled={busy} onClick={() => setReviewedCancelFee(null)}>
                         Keep my visit
                       </Button>
                     </div>

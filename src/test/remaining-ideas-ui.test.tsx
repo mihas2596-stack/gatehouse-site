@@ -228,7 +228,7 @@ describe("remaining ideas: /owner", () => {
     status: "confirmed", report_status: "", cleaner_name: "Test Cleaner",
     cleaner_profile: { phone: "+17705550199", photo: null },
     issue_open: false, issue_ever: false, report_bounced: false, is_test: false,
-    visit_confirmed: true, entry_agreed: false, entry_method: null, entry_detail: null,
+    visit_confirmed: true, cancel_fee_cents: 0, entry_agreed: false, entry_method: null, entry_detail: null,
     entry_notes: null, checklist: { rooms: [] },
     cleaner_link_issued: true, cleaner_link_active: true, cleaner_link_reusable: true,
     cleaner_link_expires: "2099-01-01T00:00:00Z",

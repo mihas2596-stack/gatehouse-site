@@ -40,10 +40,25 @@ type JournalLike = {
 
 // A proposal with alternatives records that the requested date was declined.
 // A newer confirmation supersedes it.
-type DatedJournalEvent = JournalLike & { created_at: string };
+type DatedJournalEvent = JournalLike & { created_at: string; id?: number };
 export function isVisitDateDeclined(proposal: DatedJournalEvent | null, confirmation: DatedJournalEvent | null): boolean {
   return Boolean(proposal && typeof proposal.detail?.["alt_dates"] === "string"
     && (!confirmation || confirmation.created_at < proposal.created_at));
+}
+
+// A client's request to move a visit is not an agreement. Only confirmation
+// or an owner decline changes whether the cancellation policy applies.
+export function activeVisitConfirmation<T extends DatedJournalEvent>(events: T[]): T | null {
+  const confirmation = events.find((event) => event.event === "visit_confirmed");
+  if (!confirmation) return null;
+  const decline = events.find((event) =>
+    event.event === "date_proposed" && typeof event.detail?.["alt_dates"] === "string");
+  if (!decline) return confirmation;
+  if (decline.created_at === confirmation.created_at) {
+    return typeof confirmation.id === "number" && typeof decline.id === "number" && confirmation.id > decline.id
+      ? confirmation : null;
+  }
+  return isVisitDateDeclined(decline, confirmation) ? null : confirmation;
 }
 
 // The confirmed date from the journal: the latest visit_confirmed

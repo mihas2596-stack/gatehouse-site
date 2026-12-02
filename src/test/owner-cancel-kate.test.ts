@@ -107,6 +107,8 @@ describe("C5 owner_cancel + B4 row-based resolve (Kate, no Stripe customer)", ()
         };
         const bid = eq("booking_id");
         const ev = eq("event");
+        const vid = eq("visit_id");
+        if (vid) out = out.filter((e) => e.visit_id === vid);
         if (bid) out = out.filter((e) => e.booking_id === bid);
         if (ev) out = out.filter((e) => e.event === ev);
         return supRes(out);
@@ -204,8 +206,37 @@ describe("C5 owner_cancel + B4 row-based resolve (Kate, no Stripe customer)", ()
     expect(resendBodies[0].text).toContain("No fee");
   });
 
-  it("owner_cancel charges the $25 late fee inside 48h", async () => {
+  it("cancels a next-day request for free even with a card, approval, and a confirmed sibling visit", async () => {
     rows = [kateRow({ visit_date: datePlus(1) })];
+    const time = new Date().toISOString();
+    events = [
+      { event: "visit_confirmed", visit_id: "another-visit", booking_id: BID, detail: { date: datePlus(1) }, created_at: time },
+      { event: "request_approved", visit_id: VISIT_ID, booking_id: BID, created_at: time },
+      { event: "card_confirmed", visit_id: VISIT_ID, booking_id: BID, created_at: time },
+    ];
+    const r = await call({ action: "owner_cancel", booking_id: BID, expected_fee_cents: 0 });
+    expect(r.body).toMatchObject({ ok: true, fee_cents: 0 });
+    expect(events.find((e) => e.event === "visit_cancelled")?.detail).toMatchObject({
+      fee_cents: 0, confirmed_at_cancellation: false,
+    });
+    expect(resendBodies[0].text).toContain("No fee applies");
+    expect(resendBodies[0].text).not.toContain("48 hours");
+  });
+
+  it("rechecks a free preview before recording a newly confirmed late cancellation", async () => {
+    rows = [kateRow({ status: "confirmed", visit_date: datePlus(1) })];
+    events = [{ event: "visit_confirmed", visit_id: VISIT_ID, booking_id: BID, detail: { date: datePlus(1) }, created_at: new Date().toISOString() }];
+    const r = await call({ action: "owner_cancel", booking_id: BID, expected_fee_cents: 0 });
+    expect(r.code).toBe(409);
+    expect(r.body).toMatchObject({ error: "cancellation_fee_changed", cancel_fee_cents: 2500 });
+    expect(rows[0].status).toBe("confirmed");
+    expect(events.some((e) => e.event === "visit_cancelled")).toBe(false);
+    expect(resendBodies).toHaveLength(0);
+  });
+
+  it("owner_cancel records the $25 late fee for a confirmed visit inside 48h", async () => {
+    rows = [kateRow({ status: "confirmed", visit_date: datePlus(1) })];
+    events = [{ event: "visit_confirmed", visit_id: VISIT_ID, booking_id: BID, detail: { date: datePlus(1) }, created_at: new Date().toISOString() }];
     const r = await call({ action: "owner_cancel", booking_id: BID });
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(2500);

@@ -70,7 +70,7 @@ beforeEach(() => {
     visit_date: VISIT, window: "morning", issue_open: false, issue_ever: false,
     fee_status: null, fee_intent_id: null, fee_amount_cents: null,
   };
-  events = [created()];
+  events = [created(), ev("visit_confirmed", { date: VISIT }, hoursAgo(2))];
   storeMeta = {
     gh_booking_id: BID, gh_state: "confirmed",
     gh_first_price_cents: "20000", gh_payment_method: PM_B,
@@ -178,9 +178,37 @@ describe("Task 1 (a): charge_fee uses this booking's card, never another booking
     events = [
       created(),
       ev("card_confirmed", { payment_method_id: PM_A, brand: "visa", last4: "4242" }, hoursAgo(2)),
+      ev("visit_confirmed", { date: VISIT }, hoursAgo(2)),
       ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1)),
     ];
   };
+
+  it.each([
+    ["no confirmation", []],
+    ["confirmation after cancellation", [ev("visit_confirmed", { date: VISIT }, hoursAgo(0.5))]],
+    ["superseded confirmation", [
+      ev("visit_confirmed", { date: VISIT }, hoursAgo(4)),
+      ev("date_proposed", { alt_dates: VISIT }, hoursAgo(3)),
+      ev("date_proposed", { date: VISIT }, hoursAgo(2)),
+    ]],
+  ] as const)("refuses a historical fee with %s before claiming the card", async (_, history) => {
+    cancelledWithFee();
+    events = [...events.filter((e) => e.event !== "visit_confirmed"), ...history];
+    const r = await call({ action: "charge_fee" });
+    expect(r.code).toBe(409);
+    expect(r.body["error"]).toBe("no_fee_due");
+    expect(piCalls).toHaveLength(0);
+    expect(row["fee_status"]).not.toBe("fee_pending");
+  });
+
+  it("preserves a settled historical fee even if confirmation evidence is missing", async () => {
+    cancelledWithFee();
+    events = events.filter((e) => e.event !== "visit_confirmed");
+    row.fee_status = "fee_paid";
+    const r = await call({ action: "charge_fee" });
+    expect(r.body).toMatchObject({ ok: true, already: true, fee_cents: 2500 });
+    expect(piCalls).toHaveLength(0);
+  });
 
   it("two bookings, one email, two cards: cancelling the first charges only its card", async () => {
     cancelledWithFee();
@@ -214,7 +242,7 @@ describe("Task 1 (a): charge_fee uses this booking's card, never another booking
     row = { ...row, status: "cancelled" };
     // No card_confirmed event at all — only the shared card of another
     // booking sits on the customer.
-    events = [created(), ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1))];
+    events = [created(), ev("visit_confirmed", { date: VISIT }, hoursAgo(2)), ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1))];
     storeMeta = { ...storeMeta, gh_state: "cancelled", gh_payment_method: PM_B };
     const r = await call({ action: "charge_fee" });
     expect(r.code).toBe(409);
