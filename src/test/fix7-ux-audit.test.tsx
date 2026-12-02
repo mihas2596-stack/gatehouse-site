@@ -45,7 +45,7 @@ describe("fix7 — UX audit fixes", () => {
     openQuote();
     const iso = earliestServiceDate();
     const expected = new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
-    expect(screen.getByText(`Earliest visit: ${expected}`)).toBeInTheDocument();
+    expect(screen.getByText(`Earliest date you can request: ${expected}`)).toBeInTheDocument();
   });
 
   it("step 1: How often is two cards, not a select", () => {

@@ -104,6 +104,29 @@ const call = async (body: Record<string, unknown>) => {
 const roomNames = () =>
   ((inserts[0]?.["checklist"] as { rooms?: { name: string }[] } | undefined)?.rooms ?? []).map((rm) => rm.name);
 
+describe("booking lead time", () => {
+  beforeEach(() => {
+    // Friday, 11:59 p.m. in Atlanta. UTC has already reached Saturday.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-05T04:59:00Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("stores a Saturday request submitted on Friday night as pending", async () => {
+    const r = await call(base({ date: "2026-12-05" }));
+    expect(r.code).toBe(200);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toMatchObject({ visit_date: "2026-12-05", status: "requested" });
+  });
+
+  it.each(["2026-12-04", "2026-12-03"])("rejects today or earlier (%s) before storage or delivery", async (date) => {
+    const r = await call(base({ date }));
+    expect(r.code).toBe(400);
+    expect(r.body.errors).toHaveProperty("date");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
 describe("send-contact rooms and entry", () => {
   it("customer email shows readable request details and the complete payment rule", async () => {
     const r = await call(base());

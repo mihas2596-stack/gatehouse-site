@@ -363,7 +363,7 @@ const Quote = () => {
     termsConsent: useRef<HTMLInputElement>(null),
     photoConsent: useRef<HTMLInputElement>(null),
   };
-  // Preferred date: earliest is today + 3 days.
+  // The first requestable date is tomorrow in Atlanta.
   const minDate = earliestServiceDate();
 
   const handleBookingChange = (
@@ -1088,7 +1088,7 @@ const Quote = () => {
                 <p className="mt-3 text-base leading-relaxed text-foreground">See your photo report before payment. Approve to pay, or report an issue. You have 24 hours to review your report.</p>
               )}
               {showPrice && <p className="text-sm text-muted-foreground mt-2">Your price is locked in when you send your request.</p>}
-              <p className="text-sm text-muted-foreground mt-1">Earliest visit: {fmtDate(minDate)}</p>
+              <p className="text-sm text-muted-foreground mt-1">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
 
               <Button
                 type="button"
@@ -1215,7 +1215,7 @@ const Quote = () => {
                   {validServiceDate(booking.date) && booking.date >= minDate && !bookingErrors.date && (
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
-                  <p className="mt-1.5 text-sm text-muted-foreground">Choose a date at least 3 days ahead. We’ll confirm availability within one business day.</p>
+                  <p className="mt-1.5 text-sm text-muted-foreground">You can request a visit as early as tomorrow. We’ll email you once a cleaner is confirmed.</p>
                 </div>
                 <div className="md:col-span-2">
                   <label htmlFor="b-time" className="block text-sm font-medium mb-1.5">Preferred arrival window</label>
