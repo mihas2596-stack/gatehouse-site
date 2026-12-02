@@ -37,6 +37,12 @@ function applyDbFilters(list: Record<string, unknown>[], u: URL): Record<string,
   let out = [...list];
   for (const [k, v] of u.searchParams.entries()) {
     if (k === "order" || k === "limit" || k === "select") continue;
+    if (k === "or" && v.startsWith("(event.in.(")) {
+      const names = v.slice("(event.in.(".length).split(")")[0].split(",");
+      out = out.filter((r) => names.includes(String(r.event)) ||
+        (r.event === "date_proposed" && (r.detail as Record<string, unknown>)?.alt_dates != null));
+      continue;
+    }
     if (k === "or") {
       const inner = v.replace(/^\(|\)$/g, "");
       out = out.filter((r) => inner.split(",").some((c) => {
@@ -49,7 +55,7 @@ function applyDbFilters(list: Record<string, unknown>[], u: URL): Record<string,
     out = out.filter((r) => matchCond(r, k, v.slice(0, dot), v.slice(dot + 1)));
   }
   const order = u.searchParams.get("order");
-  if (order) { const [field, dir] = order.split("."); out.sort((a, b) => { const cmp = String(a[field] ?? "").localeCompare(String(b[field] ?? "")); return dir === "desc" ? -cmp : cmp; }); }
+  if (order) { const [field, dir] = order.split(",")[0].split("."); out.sort((a, b) => { const cmp = String(a[field] ?? "").localeCompare(String(b[field] ?? "")); return dir === "desc" ? -cmp : cmp; }); }
   const limit = u.searchParams.get("limit"); if (limit) out = out.slice(0, parseInt(limit, 10));
   return out;
 }
@@ -217,6 +223,45 @@ describe("/api/visit", () => {
     await visitHandler(get(btFor("bid-v", future(10))) as any, res as any);
     expect(res.body["state"]).toBe("confirmed");
     expect(res.body["cancel_fee_cents"]).toBe(0);
+  });
+
+  it("a next-day request with a saved card cancels for free on a legacy link", async () => {
+    delete store[0].metadata["gh_confirmed_date"];
+    const token = btFor("bid-v", future(1));
+    const before = response();
+    await visitHandler(get(token) as never, before as never);
+    expect(before.code).toBe(200);
+    expect(before.body).toMatchObject({ state: "awaiting_confirmation", cancel_fee_cents: 0 });
+
+    const result = response();
+    await visitHandler(post(token, { action: "cancel", scope: "once" }) as never, result as never);
+    expect(result.code).toBe(200);
+    expect(result.body).toMatchObject({ state: "cancelled", fee_cents: 0 });
+    expect(store[0].metadata["gh_cancel_fee_cents"]).toBe("0");
+    expect(piCalls).toHaveLength(0);
+    const clientEmail = resendCalls.find((mail) => mail["subject"] === "Your visit is cancelled");
+    expect(clientEmail?.["text"]).toContain("Your cancellation is free.");
+    expect(clientEmail?.["text"]).not.toMatch(/more than 48 hours|\$25/);
+  });
+
+  it("keeps the confirmed fee when other activity pushes confirmation outside the latest 60 events", async () => {
+    vi.stubEnv("SUPABASE_URL", "https://test.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_test");
+    const date = future(1);
+    const visit = { id: "row-next-day", booking_id: "bid-v", status: "confirmed", visit_date: date, window: "morning" };
+    dbRows = [visit];
+    const eventIds = { visit_id: visit.id, booking_id: visit.booking_id };
+    const confirmedAt = Date.now() - 72 * 3600000;
+    dbEvents = [
+      { ...eventIds, event: "visit_confirmed", detail: { date, window: "morning" }, created_at: new Date(confirmedAt).toISOString() },
+      ...Array.from({ length: 61 }, (_, index) => ({
+        ...eventIds, event: "access_updated", detail: {}, created_at: new Date(confirmedAt + index + 1).toISOString(),
+      })),
+    ];
+    const result = response();
+    await visitHandler(get(btFor(visit.booking_id, date)) as never, result as never);
+    expect(result.code).toBe(200);
+    expect(result.body).toMatchObject({ state: "confirmed", cancel_fee_cents: 2500 });
   });
 
   it("B6: a past requested date returns date_passed with no confirm-by promise and no fee", async () => {
@@ -429,7 +474,7 @@ describe("operator: decline_date / set_cleaner / charge_fee / delete_card", () =
       // Task 1: the fee charges THIS booking's confirmed card
       // (card_confirmed event), never the shared gh_payment_method.
       { visit_id: "row-fee-1", booking_id: "bid-v", event: "card_confirmed", detail: { payment_method_id: "pm_test_1", brand: "visa", last4: "4242" }, created_at: new Date(Date.now() - 3600 * 1000).toISOString() },
-      { visit_id: "row-fee-1", booking_id: "bid-v", event: "visit_cancelled", detail: { scope: "stop", fee_cents: 2500 }, created_at: new Date().toISOString() },
+      { visit_id: "row-fee-1", booking_id: "bid-v", event: "visit_cancelled", detail: { scope: "stop", fee_cents: 2500, confirmed_at_cancellation: true }, created_at: new Date().toISOString() },
     ];
     const res = response();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

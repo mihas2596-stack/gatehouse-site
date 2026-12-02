@@ -378,8 +378,8 @@ Low — 26 of 30 fixed; N3, N8, N25 stay open, N21 is accepted.
   email voids the clock until the report reaches the client another way.
   A bounced reminder voids the reminder, not the charge directly — the
   cron re-sends the reminder and the charge waits for a delivered one (N29).
-- Cancellation: free up to 48h before the visit's arrival-window start,
-  $25 after (Terms §6, N24). Client cancels on the visit page (this visit
+- Cancellation: free until confirmation. Once confirmed, cancellation is free
+  at least 48h before the arrival window starts and costs $25 inside 48h (Terms §6, N24). Client cancels on the visit page (this visit
   only, or this + all future recurring) or by email; the owner can also
   cancel from /owner (C5). Cancelling revokes the cleaner's entry access.
 - Reschedule: the client proposes a date from the visit page; the owner

@@ -56,7 +56,7 @@ beforeEach(() => {
     visit_date: VISIT, window: "morning", issue_open: false, issue_ever: false,
     fee_status: null, fee_intent_id: null, fee_amount_cents: null,
   };
-  events = [created()];
+  events = [created(), { event: "visit_confirmed", detail: { date: VISIT, window: "morning" }, created_at: new Date().toISOString() }];
   storeMeta = { gh_booking_id: BID, gh_state: "confirmed" };
   resendBodies = [];
   stripeCustomerPosts = [];

@@ -32,6 +32,7 @@ let piResponse: Record<string, unknown>;
 let stripePostOk: boolean;
 let patchFailTokenHash: boolean;
 let casReturnZero: boolean;
+let cancelDuringConfirmation: boolean;
 let upsertMode: "ok" | "null";
 let visitGets: number;
 let freshRow: Row | null;
@@ -140,7 +141,9 @@ function installFetch() {
           if (casReturnZero && u.search.includes("report_status=eq")) return okRes([]);
           const m = /id=eq\.([^&]+)/.exec(u.search);
           const key = m ? decodeURIComponent(m[1]) : "";
-          const matched = visitRows.filter((r) => r["id"] === key);
+          if (cancelDuringConfirmation && patch.status === "confirmed") visitRows[0].status = "cancelled";
+          const status = u.searchParams.get("status");
+          const matched = visitRows.filter((r) => r["id"] === key && (!status || status === `eq.${r.status}`));
           for (const r of matched) Object.assign(r, patch);
           return okRes(matched);
         }
@@ -214,6 +217,7 @@ beforeEach(() => {
   stripePostOk = true;
   patchFailTokenHash = false;
   casReturnZero = false;
+  cancelDuringConfirmation = false;
   upsertMode = "ok";
   visitGets = 0;
   freshRow = null;
@@ -457,6 +461,20 @@ describe("MB-18 / MB-21 — owner photos mirror the cleaner path", () => {
   });
 });
 
+describe("confirmation cannot overwrite a concurrent cancellation", () => {
+  it.each(["confirm", "assign_confirm"])("stops %s before confirming or emailing", async (action) => {
+    cancelDuringConfirmation = true;
+    visitRows[0].cleaner_name = "Dana";
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const r = await call({ action, cleaner_id: "cl_1", confirmed_date: tomorrow, confirmed_window: "midday" });
+    expect(r.code).toBe(409);
+    expect(r.body.error).toBe("visit_state_changed");
+    expect(visitRows[0].status).toBe("cancelled");
+    expect(events.some((e) => e.event === "visit_confirmed" || e.event === "confirmation_email_sent")).toBe(false);
+    expect(storeMeta.gh_booking_confirmed).not.toBe("1");
+  });
+});
+
 describe("LB-05 — charge_fee allowlist 0/2500", () => {
   it("a journal fee of 9999 is refused, never charged", async () => {
     visitRows[0]["status"] = "cancelled";
@@ -481,6 +499,7 @@ describe("MB-02 — charge_fee idempotency key is bound, search walks all fee in
     visitRows[0]["status"] = "cancelled";
     events = [
       ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(5)),
+      ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(6)),
       ev("card_confirmed", { payment_method_id: "pm_1", brand: "visa", last4: "4242" }, hoursAgo(6)),
       ...events,
     ];

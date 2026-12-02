@@ -15,7 +15,7 @@ const VISIT_ID = "11111111-2222-3333-4444-555555555555";
 const LINK_SECRET = "link-secret";
 
 type Row = Record<string, unknown>;
-type Ev = { event: string; detail: Record<string, unknown> | null; created_at: string; booking_id?: string };
+type Ev = { event: string; detail: Record<string, unknown> | null; created_at: string; booking_id?: string; visit_id?: string | null };
 
 let row: Row;
 let events: Ev[];
@@ -88,8 +88,8 @@ beforeEach(() => {
     no_photo_zones: null,
   };
   events = [
-    { event: "visit_created", detail: {}, created_at: hoursAgo(50), booking_id: BID },
-    { event: "visit_confirmed", detail: { date: visitDate, window: "morning" }, created_at: hoursAgo(49), booking_id: BID },
+    { event: "visit_created", detail: {}, created_at: hoursAgo(50), booking_id: BID, visit_id: VISIT_ID },
+    { event: "visit_confirmed", detail: { date: visitDate, window: "morning" }, created_at: hoursAgo(49), booking_id: BID, visit_id: VISIT_ID },
   ];
   accessRows = [];
   storeMeta = {
@@ -174,6 +174,80 @@ const bt = () => signBooking(LINK_SECRET, {
   bid: BID, email: "client@example.com", name: "Casey Client",
 }).token;
 const cancelReq = () => ({ method: "POST", headers: {}, body: { bt: bt(), action: "cancel", scope: "once" } });
+
+describe("client cancellation fee follows the booking's current agreement", () => {
+  it.each([
+    { bookingId: "other-booking", visitId: "other-visit" },
+    { bookingId: BID, visitId: "other-visit" },
+  ])("a next-day request stays free despite stale confirmation for $bookingId / $visitId", async ({ bookingId, visitId }) => {
+    row.status = "requested";
+    events[1].booking_id = bookingId;
+    events[1].visit_id = visitId;
+    const before = res();
+    await visitHandler({ method: "GET", headers: {}, query: { bt: bt() } } as never, before as never);
+    expect(before.code).toBe(200);
+    expect(before.body).toMatchObject({ state: "awaiting_confirmation", cancel_fee_cents: 0 });
+
+    const cancelled = res();
+    await visitHandler(cancelReq() as never, cancelled as never);
+    expect(cancelled.code).toBe(200);
+    expect(cancelled.body).toMatchObject({ state: "cancelled", fee_cents: 0 });
+    expect(row.status).toBe("cancelled");
+    expect(events.filter((e) => e.event === "visit_cancelled")).toMatchObject([
+      { booking_id: BID, detail: { scope: "once", fee_cents: 0 } },
+    ]);
+    expect(storeMeta.gh_cancel_fee_cents).toBe("0");
+  });
+
+  it("requires another confirmation if the fee increased since the client reviewed it", async () => {
+    row.status = "requested";
+    const [created, confirmation] = events;
+    events = [created];
+    const before = res();
+    await visitHandler({ method: "GET", headers: {}, query: { bt: bt() } } as never, before as never);
+    expect(before.body.cancel_fee_cents).toBe(0);
+
+    row.status = "confirmed";
+    events.push(confirmation);
+    const req = cancelReq();
+    const changed = res();
+    await visitHandler({
+      ...req, body: { ...req.body, expected_fee_cents: before.body.cancel_fee_cents },
+    } as never, changed as never);
+    expect(changed.code).toBe(409);
+    expect(changed.body).toMatchObject({ error: "cancellation_fee_changed", cancel_fee_cents: 2500 });
+    expect(row.status).toBe("confirmed");
+    expect(events.filter((event) => event.event === "visit_cancelled")).toHaveLength(0);
+    expect(stripePosts).toHaveLength(0);
+    expect(resendBodies).toHaveLength(0);
+
+    const accepted = res();
+    await visitHandler({
+      ...req, body: { ...req.body, expected_fee_cents: changed.body.cancel_fee_cents },
+    } as never, accepted as never);
+    expect(accepted.code).toBe(200);
+    expect(accepted.body.fee_cents).toBe(2500);
+    expect(events.filter((event) => event.event === "visit_cancelled")).toHaveLength(1);
+  });
+
+  it.each([
+    { declined: true, expectedFee: 0 },
+    { declined: false, expectedFee: 2500 },
+  ])("a client proposal preserves the prior agreement (owner declined: $declined)", async ({ declined, expectedFee }) => {
+    if (declined) {
+      events.push({ event: "date_proposed", detail: { alt_dates: future(5) }, created_at: hoursAgo(3), booking_id: BID, visit_id: VISIT_ID });
+    }
+    events.push({ event: "date_proposed", detail: { date: future(8) }, created_at: hoursAgo(2), booking_id: BID, visit_id: VISIT_ID });
+    const before = res();
+    await visitHandler({ method: "GET", headers: {}, query: { bt: bt() } } as never, before as never);
+    expect(before.code).toBe(200);
+    expect(before.body.cancel_fee_cents).toBe(expectedFee);
+    const cancelled = res();
+    await visitHandler(cancelReq() as never, cancelled as never);
+    expect(cancelled.code).toBe(200);
+    expect(cancelled.body.fee_cents).toBe(expectedFee);
+  });
+});
 
 describe("M11 twin: concurrent client cancels", () => {
   it("normal cancel still works: 200, fee $25, journal + Stripe sync + emails", async () => {
