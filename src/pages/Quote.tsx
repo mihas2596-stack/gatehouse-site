@@ -335,7 +335,7 @@ const QuoteForm = () => {
     termsConsent: useRef<HTMLInputElement>(null),
     photoConsent: useRef<HTMLInputElement>(null),
   };
-  // Preferred date: earliest is today + 3 days.
+  // The first requestable date is tomorrow in Atlanta.
   const minDate = earliestServiceDate();
 
   const handleBookingChange = (
@@ -976,7 +976,7 @@ const QuoteForm = () => {
 
               {showPrice && <p className="mt-4 border-t border-border pt-3 text-[1.125rem] font-bold text-sage-foreground sm:text-[1.25rem]">Due today: $0</p>}
               {showPrice && <p className="text-sm text-muted-foreground mt-2">Your price is locked in when you send your request.</p>}
-              <p className="text-sm text-muted-foreground mt-1">Earliest date you can request: {fmtDate(minDate)}</p>
+              <p className="text-sm text-muted-foreground mt-1">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
 
               <Button
                 type="button"
@@ -1014,7 +1014,7 @@ const QuoteForm = () => {
                   {validServiceDate(booking.date) && booking.date >= minDate && !bookingErrors.date && (
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
-                  <p className="mt-1.5 text-sm text-muted-foreground">Choose a date at least 3 days ahead. We’ll confirm availability within one business day.</p>
+                  <p className="mt-1.5 text-sm text-muted-foreground">You can request a visit as early as tomorrow. We’ll email you once a cleaner is confirmed.</p>
                 </div>
                 <h3 className="font-heading text-base font-bold md:col-span-2">Contact details</h3>
                 <div>

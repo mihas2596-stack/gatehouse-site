@@ -74,8 +74,14 @@ describe('contact delivery', () => {
   });
 });
 describe('Atlanta service dates', () => {
-  it('uses the Atlanta calendar day even when UTC is already tomorrow', () => {
-    expect(earliestServiceDate(new Date('2026-10-05T01:00:00Z'))).toBe('2026-10-07');
+  it.each([
+    ['2027-03-14T04:59:59Z', '2027-03-14'], // Saturday night before the spring clock change
+    ['2027-03-14T05:00:00Z', '2027-03-15'], // Midnight in Atlanta
+    ['2027-11-07T05:30:00Z', '2027-11-08'], // First 1:30 a.m. on the fall clock change
+    ['2027-11-07T06:30:00Z', '2027-11-08'], // Second 1:30 a.m.
+    ['2027-01-01T04:59:59Z', '2027-01-01'], // December 31 in Atlanta
+  ])('offers the next Atlanta calendar date at %s', (now, tomorrow) => {
+    expect(earliestServiceDate(new Date(now))).toBe(tomorrow);
   });
   it('rejects nonexistent dates and handles leap years', () => {
     expect(validServiceDate('2027-02-29')).toBe(false);

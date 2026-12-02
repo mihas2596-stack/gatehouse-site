@@ -38,7 +38,7 @@ const faqs = [
   },
   {
     q: "How far in advance do I need to book in my area?",
-    a: "Request at least 3 days ahead. We confirm your cleaner and arrival window by email. For recurring visits, we’ll arrange the next date with you.",
+    a: "You can request a cleaning as early as tomorrow, subject to cleaner availability. We confirm your cleaner and arrival window by email. For recurring visits, we’ll arrange the next date with you.",
   },
   {
     q: "Do you cover Atlanta proper or only the northern suburbs?",

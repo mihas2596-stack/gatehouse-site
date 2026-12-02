@@ -9,7 +9,7 @@ export function earliestServiceDate(now = new Date()): string {
     timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
   }).formatToParts(now);
   const get = (type: string) => Number(parts.find((part) => part.type === type)?.value);
-  const date = new Date(Date.UTC(get("year"), get("month") - 1, get("day") + 3));
+  const date = new Date(Date.UTC(get("year"), get("month") - 1, get("day") + 1));
   return date.toISOString().slice(0, 10);
 }
 
