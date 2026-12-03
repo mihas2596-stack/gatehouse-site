@@ -935,7 +935,7 @@ describe("mobile visit through the real handlers", () => {
       await requestAction.waitFor();
       await confirmationAction.waitFor();
       await requestAction.click();
-      await page.getByText("Owner notification failed", { exact: false }).waitFor();
+      await page.getByText("Owner notification failed — the request email did not go out.", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Resend owner notification" }).click();
       await page.getByText("Owner notification: sent.", { exact: true }).waitFor();
       const back = page.getByRole("button", { name: "← Back to visits" });
