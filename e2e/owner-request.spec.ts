@@ -115,7 +115,7 @@ test("mobile owner opens the linked record after email sign-in in a fresh browse
     await expect(mailTab.getByRole("heading", { name: first.client_name })).toBeVisible();
     await mailTab.getByRole("button", { name: "← Back to visits" }).click();
     await expect(mailTab.getByRole("heading", { name: "What needs your attention" })).toBeVisible();
-    await mailTab.getByRole("button", { name: "All visits (1)" }).click();
+    await mailTab.getByRole("button", { name: "All visits (1)", exact: true }).click();
     await expect(mailTab.getByRole("button", { name: /Morgan Example/ })).toBeVisible();
     expect(new URL(mailTab.url()).searchParams.has("visit")).toBe(false);
   } finally {
@@ -160,7 +160,7 @@ test("fresh owner list opens on prioritized actions and keeps history accessible
   await page.getByLabel("Hide test bookings").check();
   await page.getByRole("button", { name: /Cancelled \(0\)/ }).click();
   await expect(page.getByText("No cancelled visits.")).toBeVisible();
-  await page.getByRole("button", { name: "Show all visits (2)" }).click();
+  await page.getByRole("button", { name: "Show all visits (3)" }).click();
   await expect(page.getByRole("button", { name: /Taylor Sample/ })).toBeVisible();
   await expect(page.getByLabel("Hide test bookings")).not.toBeChecked();
 });
