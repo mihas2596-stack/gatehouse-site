@@ -91,9 +91,12 @@ function applyFilters<T extends Record<string, unknown>>(list: T[], u: URL): T[]
     }
   }
   if (u.searchParams.get("order")?.startsWith("created_at.desc")) {
-    out.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
+    out.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? ""))
+      || (u.searchParams.get("order")?.includes("id.desc") ? Number(b.id ?? 0) - Number(a.id ?? 0) : 0));
   }
   const limit = u.searchParams.get("limit");
+  const offset = Number(u.searchParams.get("offset") ?? 0);
+  if (offset) out = out.slice(offset);
   if (limit) out = out.slice(0, parseInt(limit, 10));
   return out;
 }
@@ -875,7 +878,83 @@ async function mobileWorld() {
   return { browser, context, page, origin, openRoom };
 }
 
+function seedOwnerEmailFailures() {
+  confirmedWorld();
+  rows[0].visit_date = nyDate(2);
+  rows[0].entry_method = "home";
+  const requestedId = "11111111-2222-4333-8444-555555555555";
+  const requestedBooking = "queue-request-without-card";
+  rows.push(baseRow({ id: requestedId, booking_id: requestedBooking, client_name: "New Request", visit_date: nyDate(2) }));
+  const created_at = new Date(Date.now() - 1000).toISOString();
+  evts.push(
+    { id: 12, visit_id: ROW_ID, booking_id: BID, event: "confirmation_email_sent", created_at },
+    { id: 13, visit_id: ROW_ID, booking_id: BID, event: "confirmation_email_failed", created_at },
+    { id: 14, visit_id: requestedId, booking_id: requestedBooking, event: "owner_notification_failed", created_at },
+  );
+  return { requestedId, requestedBooking };
+}
+
+it("reads both latest email outcomes through the real owner list and clears both on resend", async () => {
+  const { requestedId, requestedBooking } = seedOwnerEmailFailures();
+  const read = async (visitId?: string) => {
+    const r = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH },
+      query: visitId ? { view: "detail", visit_id: visitId } : { view: "list" } });
+    expect(r.code).toBe(200);
+    return r.body;
+  };
+  const lookup = (body: Row, id: string) => (body.visits as Row[]).find((row) => row.id === id);
+  const first = await read();
+  expect(lookup(first, requestedId)).toMatchObject({ owner_notification: "failed", card_confirmed: false, confirmation_email: null });
+  expect(lookup(first, ROW_ID)).toMatchObject({ confirmation_email: "failed", visit_confirmed: true, owner_notification: null });
+  expect((await read(ROW_ID)).visit).toMatchObject({ confirmation_email: "failed" });
+  resendFail = true;
+  const failAgain = await BA({ action: "resend_owner_notification", booking_id: requestedBooking });
+  expect(failAgain.body).toMatchObject({ ok: true, email_sent: false });
+  expect(lookup(await read(), requestedId)).toMatchObject({ owner_notification: "failed" });
+  resendFail = false;
+  const notice = await BA({ action: "resend_owner_notification", booking_id: requestedBooking });
+  const confirmation = await BA({ action: "resend_confirmation", booking_id: BID });
+  expect(notice.body).toMatchObject({ ok: true, email_sent: true });
+  expect(confirmation.body).toMatchObject({ ok: true, email_sent: true });
+  const after = await read();
+  expect(lookup(after, requestedId)).toMatchObject({ owner_notification: "sent" });
+  expect(lookup(after, ROW_ID)).toMatchObject({ confirmation_email: "sent" });
+  expect(piCalls).toHaveLength(0);
+});
+
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows both email failure actions and clears them after the owner resends", async () => {
+    seedOwnerEmailFailures();
+    const { browser, context, page, origin } = await mobileWorld();
+    try {
+      await context.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner");
+      const queue = page.getByRole("region", { name: "What needs your attention" });
+      const requestAction = queue.getByRole("button", { name: "Check request email: New Request" });
+      const confirmationAction = queue.getByRole("button", { name: "Check confirmation email: Casey Client" });
+      await requestAction.waitFor();
+      await confirmationAction.waitFor();
+      await requestAction.click();
+      await page.getByText("Owner notification failed", { exact: false }).waitFor();
+      await page.getByRole("button", { name: "Resend owner notification" }).click();
+      await page.getByText("Owner notification: sent.", { exact: true }).waitFor();
+      const back = page.getByRole("button", { name: "← Back to visits" });
+      await back.click();
+      await confirmationAction.waitFor();
+      expect(await requestAction.count()).toBe(0);
+      await confirmationAction.click();
+      await page.getByRole("button", { name: "Resend confirmation email" }).click();
+      await page.getByText("Confirmation email: sent.", { exact: true }).waitFor();
+      await back.click();
+      await queue.waitFor();
+      expect(await confirmationAction.count()).toBe(0);
+      expect(resendSubjects).toHaveLength(2);
+      expect(piCalls).toHaveLength(0);
+    } finally {
+      await browser.close();
+    }
+  }, 45_000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("assigns a cleaner, sends a mixed visit and returns a written correction for customer approval", async () => {
     const scope = ["Kitchen", "Bedroom", "Bathroom", "Office"].map((name) => ({
       name, items: [{ label: "Check " + name.toLowerCase() + " surfaces", done: false }],
