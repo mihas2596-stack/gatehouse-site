@@ -17,7 +17,11 @@ const other = {
   ...first, id: "1580347c-4b6c-48d5-a6a2-a41ce2b4be53", booking_id: "fixture-booking-2",
   client_name: "Morgan Example", is_test: false, status: "paid", report_status: "sent",
 };
-const records = [first, other];
+const issue = {
+  ...first, id: "0dbd5f13-8979-43b8-8a20-8d98461c8abe", booking_id: "fixture-booking-3",
+  client_name: "Jamie Issue", is_test: false, status: "confirmed", issue_open: true,
+};
+const records = [first, other, issue];
 
 function requestPath(id: string) {
   const url = new URL(ownerPanelUrl(id));
@@ -110,6 +114,8 @@ test("mobile owner opens the linked record after email sign-in in a fresh browse
     await mailTab.reload();
     await expect(mailTab.getByRole("heading", { name: first.client_name })).toBeVisible();
     await mailTab.getByRole("button", { name: "← Back to visits" }).click();
+    await expect(mailTab.getByRole("heading", { name: "What needs your attention" })).toBeVisible();
+    await mailTab.getByRole("button", { name: "All visits (1)" }).click();
     await expect(mailTab.getByRole("button", { name: /Morgan Example/ })).toBeVisible();
     expect(new URL(mailTab.url()).searchParams.has("visit")).toBe(false);
   } finally {
@@ -137,11 +143,19 @@ test("mobile owner opens the same request with an admin token when email fails",
   }
 });
 
-test("fresh owner list shows all visits and explains explicitly filtered empty results", async ({ context, page }) => {
-  await attachFixtures(context);
+test("fresh owner list opens on prioritized actions and keeps history accessible", async ({ context, page }) => {
+  await attachFixtures(context, [{ ...first, card_confirmed: true, request_approved: true }, other, issue]);
   await context.addInitScript(session => localStorage.setItem("gh_owner_session", session), mintOwnerSessionToken(secret, now()));
   await page.goto("/owner");
-  await expect(page.getByRole("button", { name: /Taylor Sample/ })).toBeVisible();
+  const queue = page.getByRole("region", { name: "What needs your attention" });
+  await expect(queue.getByRole("button").first()).toHaveAccessibleName("Review customer issue: Jamie Issue");
+  await expect(queue.getByRole("button", { name: "Open cleaner assignment: Taylor Sample" })).toBeVisible();
+  await expect(queue.getByText("Morgan Example")).toHaveCount(0);
+  await queue.getByRole("button", { name: "Review customer issue: Jamie Issue" }).click();
+  await expect(page.getByRole("heading", { name: "Jamie Issue" })).toBeVisible();
+  await expect(page.locator("#block-summary")).toBeFocused();
+  await page.getByRole("button", { name: "← Back to visits" }).click();
+  await page.getByRole("button", { name: "All visits (3)" }).click();
   await expect(page.getByRole("button", { name: /Morgan Example/ })).toBeVisible();
   await page.getByLabel("Hide test bookings").check();
   await page.getByRole("button", { name: /Cancelled \(0\)/ }).click();

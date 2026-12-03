@@ -1073,7 +1073,9 @@ const Visit = () => {
               <section className="rounded-xl border border-border bg-card p-4 mb-6 text-left" aria-labelledby="visit-entry-heading">
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
-                  {entryReady ? "Entry instructions saved." : "Tell your cleaner how to get in before the visit."}
+                  {entryReady ? "Entry instructions saved."
+                    : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
+                    : "Tell your cleaner how to get in before the visit."}
                 </p>
                 <Button
                   ref={entryToggleRef} className="mt-3 min-h-[44px]" variant={entryReady ? "outline" : "hero"}
@@ -1178,7 +1180,7 @@ const Visit = () => {
                   <p className="mt-2">If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.</p>
                 </details>
                 </div>
-                {entrySaved && entryEditorOpen && <p className="mt-3 text-sm text-sage-foreground" role="status">Saved.</p>}
+                {entrySaved && entryEditorOpen && <p className="mt-3 text-sm text-sage-foreground" role="status">Entry preference saved.</p>}
               </section>
             )}
             {data.state !== "cancelled" && (

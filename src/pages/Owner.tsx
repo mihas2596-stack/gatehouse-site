@@ -113,6 +113,7 @@ const topQueueAction = (v: Visit): QueueAction | null => {
   if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
   if (v.payment_failed) return { order: 2, label: "Review payment", reason: "A payment attempt failed.", focus: "payment" };
   if (isPastUnfinishedVisit(v) && ["none", "draft", "returned", ""].includes(v.report_status || "")) return { order: 3, label: "Review visit date", reason: "The visit date has passed.", focus: "schedule" };
+  if (!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) return { order: 3, label: "Review visit record", reason: "This report has no recorded visit confirmation.", focus: "schedule" };
   if (v.report_status === "submitted") return { order: 3, label: "Review cleaning report", reason: "The cleaner submitted a report.", focus: "report" };
   if (!v.visit_confirmed && !v.amount_cents && v.status === "requested") return { order: 4, label: "Review requested quote", reason: "No price is on file for this request.", focus: "summary" };
   if (!v.visit_confirmed && v.card_confirmed) {
@@ -728,17 +729,14 @@ const Owner = () => {
     scrolledIdRef.current = selected.id;
     const focus = pendingFocusRef.current;
     pendingFocusRef.current = null;
-    const t = window.setTimeout(() => {
-      if (focus) {
-        const section = document.getElementById(`block-${focus}`);
-        section?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-        section?.focus({ preventScroll: true });
-      } else {
-        window.scrollTo({ top: 0 });
-        document.getElementById("owner-detail-title")?.focus({ preventScroll: true });
-      }
-    }, 100);
-    return () => window.clearTimeout(t);
+    if (focus) {
+      const section = document.getElementById(`block-${focus}`);
+      section?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      section?.focus({ preventScroll: true });
+    } else {
+      window.scrollTo({ top: 0 });
+      document.getElementById("owner-detail-title")?.focus({ preventScroll: true });
+    }
   }, [selected]);
 
   const openVisit = useCallback(async (v: Visit, focus?: FocusBlock, loaded?: OwnerDetail) => {
@@ -1426,15 +1424,17 @@ const Owner = () => {
           <h1 className="font-heading text-3xl font-bold mb-4">Cleaning request</h1>
           {linkedError ? <p role="alert">{linkedError}</p> : <p role="status">Opening your request…</p>}
           {linkedError && <Button className="mt-4 mr-3" onClick={() => setLinkAttempt(n => n + 1)}>Try again</Button>}
-          <Button variant="outline" className="mt-4" onClick={clearRequestedVisit}>Back to all visits</Button>
+          <Button variant="outline" className="mt-4" onClick={() => { clearRequestedVisit(); setFilter("all"); }}>Back to all visits</Button>
         </div>
       </main>
     );
   }
 
-  // Next action for a list row — the shared nextActionFor, from the row
-  // alone (no event/stripe detail on the list).
-  const rowNextAction = (v: Visit): string => nextActionFor(v, Boolean(v.payment_failed));
+  const waitingForCard = (v: Visit): boolean => !v.card_confirmed && v.status === "requested" && Boolean(v.amount_cents);
+  // The history and search still show each visit; an unfinished ordinary
+  // card step is not a dispatch instruction.
+  const rowNextAction = (v: Visit): string => (topQueueAction(v)?.label
+    ?? (waitingForCard(v) ? "Waiting for the customer to save their card" : nextActionFor(v, Boolean(v.payment_failed))));
 
   // The list and every filter read through this so "Hide test bookings"
   // hides test rows everywhere at once.
@@ -1511,10 +1511,17 @@ const Owner = () => {
             Hide test bookings
           </label>
 
-          {showQueue && !loading && !error && (
+          {showQueue && (!loading || visits.length > 0) && (!error || visits.length > 0) && (
             <section className="mb-5 rounded-xl border border-border bg-card p-4" aria-labelledby="owner-action-queue">
               <h2 id="owner-action-queue" className="font-heading text-xl font-bold">What needs your attention</h2>
-              {actionQueue.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No action needed in the visits shown.</p> : (
+              {actionQueue.length === 0 ? (
+                <div>
+                  <p className="mt-2 text-sm text-muted-foreground">No action needed in the visits shown.</p>
+                  {visits.length > 0 && <Button variant="outline" className="mt-3" onClick={() => { setFilter("all"); setHideTestPersist(false); }}>
+                    Show all visits ({visits.length}{nextOffset !== null ? "+" : ""})
+                  </Button>}
+                </div>
+              ) : (
                 <ul className="mt-3 divide-y divide-border">
                   {actionQueue.map(({ visit, action }) => (
                     <li key={visit.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
@@ -1772,7 +1779,11 @@ const Owner = () => {
               decided_at: d.created_at,
             };
           })();
-          const nextAction = nextActionFor(v, paymentFailed);
+          const nextAction = !v.visit_confirmed && !v.issue_open && events.some((event) => event.event === "scope_review")
+            ? "Review the requested scope before confirming"
+            : !v.card_confirmed && cardMethod !== "saved" && v.status === "requested" && v.amount_cents
+              ? "Waiting for the customer to save their card"
+              : nextActionFor(v, paymentFailed);
           const assigned = Boolean(v.cleaner_name);
           const isTerminal = v.status === "cancelled" || v.status === "paid";
           const phone = v.cleaner_profile?.phone ?? null;
