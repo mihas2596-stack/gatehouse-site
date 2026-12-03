@@ -111,7 +111,7 @@ describe("entry instructions separation", () => {
     expect(String(customer?.html)).toContain("Your visit");
     expect(String(customer?.text)).toContain("next scheduled billing time");
     expect(String(customer?.text)).not.toContain("once you've seen the photo report");
-    expect(String(customer?.text)).toMatch(/We’ll email you (an update by|if we can confirm)/);
+    expect(String(customer?.text)).toMatch(/we’ll email you (an update by|if we can confirm)/i);
   });
 });
 

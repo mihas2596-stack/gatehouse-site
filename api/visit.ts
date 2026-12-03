@@ -38,7 +38,7 @@ import {
 // (pinned at submission) and gh_events (per-booking journal) win for any
 // booking the customer is not currently bound to.
 type BookingRow = {
-  id: string; booking_id: string; status: string | null; updated_at?: string;
+  id: string; booking_id: string; status: string | null; created_at?: string; updated_at?: string;
   client_name?: string | null; client_email?: string | null;
   amount_cents: number | null; cleaner_name: string | null;
   report_sent_at: string | null; report_bounced: boolean | null;
