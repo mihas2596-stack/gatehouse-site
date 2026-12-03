@@ -824,7 +824,11 @@ describe("visit guide and report delivery", () => {
 
 // Drive the built cabinet in a touch browser. Only vendor services are
 // faked. Every form uses its normal endpoint, verification and payment guards.
+let browserScenario = 0;
 async function mobileWorld() {
+  // Give each isolated test browser one stable fixture address; otherwise
+  // prior direct-handler tests spend the same in-memory request budget.
+  const fixtureIp = `192.0.2.${++browserScenario}`;
   const { chromium } = await import("@playwright/test");
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
   const origin = process.env.GATEHOUSE_MOBILE_URL!;
@@ -863,7 +867,7 @@ async function mobileWorld() {
     const handler = apiRoutes[url.pathname as keyof typeof apiRoutes];
     if (!handler) return route.fulfill({ status: 404, json: { error: "unexpected_test_endpoint" } });
     const r = await call(handler, { method: req.method(), query: Object.fromEntries(url.searchParams),
-      headers: { ...req.headers(), origin: "https://www.gatehousehomecleaning.com" },
+      headers: { ...req.headers(), origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": fixtureIp },
       body: req.method() === "POST" ? req.postDataJSON() : undefined });
     return route.fulfill({ status: r.code || 500, json: r.body });
   });
