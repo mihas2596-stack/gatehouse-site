@@ -59,7 +59,7 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
   const hasFailedUpload = roomUploads.some(([, u]) => u.status === "error");
   const isUploading = roomUploads.some(([, u]) => u.status === "working");
   const status = hasFailedUpload ? "Photo needs retry" : isUploading ? "Uploading photo" :
-    awaitingOwner ? "Waiting for Gatehouse" : need ? (room.result ? "Needs attention" : "Not started") : "Ready";
+    awaitingOwner ? "Approval needed" : need ? (room.result ? "Needs attention" : "Not started") : "Ready";
   const controls = (kind: "before" | "after") => {
     const after = kind === "after";
     return <div className="mt-2">

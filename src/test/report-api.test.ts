@@ -545,7 +545,11 @@ describe("report portal", () => {
     piRequiresAction = true;
     await sendReport();
     enableDb();
-    const sentAt = currentMeta["gh_report_sent_at"]!;
+    // Model reading the report before approving. The journal deliberately
+    // rejects equal publication/approval timestamps as ambiguous consent.
+    // Real users cannot open, read and approve a report in the same ms.
+    const sentAt = new Date(Date.now() - 1_000).toISOString();
+    currentMeta["gh_report_sent_at"] = sentAt;
     dbRows = [{
       id: "row-report-3ds", booking_id: BID, visit_no: 1, status: "report_sent",
       report_status: "sent", amount_cents: 18900, client_email: CUSTOMER.email,
@@ -596,7 +600,11 @@ describe("report portal", () => {
     piRequiresAction = true;
     await sendReport();
     enableDb();
-    const sentAt = currentMeta["gh_report_sent_at"]!;
+    // Model reading the report before approving. The journal deliberately
+    // rejects equal publication/approval timestamps as ambiguous consent.
+    // Real users cannot open, read and approve a report in the same ms.
+    const sentAt = new Date(Date.now() - 1_000).toISOString();
+    currentMeta["gh_report_sent_at"] = sentAt;
     dbRows = [{
       id: "row-report-3ds2", booking_id: BID, visit_no: 1, status: "report_sent",
       report_status: "sent", amount_cents: 18900, client_email: CUSTOMER.email,
