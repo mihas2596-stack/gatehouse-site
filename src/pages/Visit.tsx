@@ -792,6 +792,8 @@ const Visit = () => {
   const [entryNote, setEntryNote] = useState("");
   const [entrySecret, setEntrySecret] = useState("");
   const [entrySaved, setEntrySaved] = useState(false);
+  const [entryEditorOpen, setEntryEditorOpen] = useState(false);
+  const entryToggleRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(async () => {
     if (!bt) {
@@ -876,7 +878,7 @@ const Visit = () => {
         setError("Your visit is still active. The cancellation fee has changed. Open Cancel options to review it.");
         return false;
       }
-      if (j && j.state && j.state !== "invalid_link") {
+      if (r.ok && j && j.ok !== false && j.state && j.state !== "invalid_link") {
         setData(j);
         setReviewedCancelFee(null);
         return true;
@@ -932,6 +934,11 @@ const Visit = () => {
   const canReschedule =
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined", "date_passed"].includes(data.state);
   const canCancel = canReschedule || (!isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
+  // A parking-only note or an "add later" preference does not tell the cleaner how to get in.
+  const entryReady = data?.entry?.method === "home" || data?.entry?.method === "someone"
+    || (data?.entry?.method === "arrange" && (data.entry.has_secret
+      || (data.entry_choice?.detail === "other" && Boolean(data.entry.note.trim()))))
+    || (!data?.entry?.method && entryChoiceSettled(data?.entry_choice?.method));
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
   // H15: step 2 ("Cleaning") is the visit day itself — a confirmed
@@ -1061,6 +1068,118 @@ const Visit = () => {
                 </div>
                 {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
               </div>
+            )}
+            {!isPreview && data.state === "confirmed" && data.entry_available && (
+              <section className="rounded-xl border border-border bg-card p-4 mb-6 text-left" aria-labelledby="visit-entry-heading">
+                <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
+                <p className="mt-1 text-sm text-muted-foreground" role="status">
+                  {entryReady ? "Entry instructions saved." : "Tell your cleaner how to get in before the visit."}
+                </p>
+                <Button
+                  ref={entryToggleRef} className="mt-3 min-h-[44px]" variant={entryReady ? "outline" : "hero"}
+                  aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
+                  onClick={() => setEntryEditorOpen((open) => !open)}
+                >
+                  {entryEditorOpen ? "Hide entry settings" : entryReady ? "Edit entry instructions" : "Add entry instructions"}
+                </Button>
+                <div id="visit-entry-editor" hidden={!entryEditorOpen} className="mt-4">
+                <h3 className="font-semibold mb-3">How would you like to arrange entry?</h3>
+                {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
+                  <p className="mb-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm" role="status">
+                    You can choose an entry option or ask us to contact you.
+                  </p>
+                )}
+                {data.entry_choice?.method && (
+                  <p className="text-sm text-foreground mb-3">{`Your booking entry choice: ${entrySummaryLabel(data.entry_choice.method as EntryMethodChoice, data.entry_choice.detail as EntryDetailChoice | null).replace(/\.$/, "")}. You can change it below.`}</p>
+                )}
+                <div role="radiogroup" aria-label="How would you like to arrange entry?" className="space-y-2 mb-4">
+                  {[
+                    { key: "home", label: "I’ll be home to let the cleaner in." },
+                    { key: "someone", label: "Someone else will meet the cleaner." },
+                    { key: "arrange", label: "I’ll arrange entry before the visit." },
+                  ].map((o) => (
+                    <label key={o.key} className="flex min-h-[44px] items-center gap-2 text-sm">
+                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} onChange={() => { setEntryMethod(o.key); setEntrySaved(false); }} className="h-5 w-5" />
+                      {o.label}
+                    </label>
+                  ))}
+                </div>
+                {(entryMethod === "home" || entryMethod === "someone") && (
+                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. An optional note about intercom or parking is welcome below.</p>
+                )}
+                {entryMethod && (
+                  <>
+                    <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Note about intercom or parking (optional)</label>
+                    <input
+                      id="v-entry-note" value={entryNote} onChange={(e) => setEntryNote(e.target.value)} maxLength={500}
+                      className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
+                      placeholder="e.g. Intercom at the front gate, park in the driveway"
+                    />
+                    <p className="text-sm text-muted-foreground mb-3">Notes are not encrypted — never put codes in the note. Codes go in Entry details below, which are encrypted.</p>
+                  </>
+                )}
+                {entryMethod === "arrange" && (
+                  <>
+                    <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (optional — you can add these later)</label>
+                    <input
+                      id="v-entry-secret" value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
+                      className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
+                      placeholder="e.g. Temporary guest code, lockbox location"
+                    />
+                    <p className="text-sm text-muted-foreground mb-3">If your lock supports a temporary guest code, use that. Never share your main alarm code.</p>
+                  </>
+                )}
+                <div className="flex flex-wrap gap-3">
+                  <Button
+                    variant="hero" disabled={busy || !entryMethod}
+                    onClick={() => {
+                      setEntrySaved(false);
+                      void post({ action: "save_entry", method: entryMethod, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
+                    }}
+                  >
+                    {entryMethod === "arrange" ? "Add entry details" : "Save entry choice"}
+                  </Button>
+                  {entryMethod === "arrange" && (
+                    <Button
+                      variant="outline" disabled={busy}
+                      onClick={() => {
+                        setEntrySaved(false);
+                        void post({ action: "save_entry", method: "arrange", note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
+                      }}
+                    >
+                      Add later
+                    </Button>
+                  )}
+                  {data.entry?.method && (
+                    <Button
+                      variant="outline" disabled={busy}
+                      onClick={() => {
+                        setEntrySaved(false);
+                        void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
+                      }}
+                    >
+                      Remove entry arrangement
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline" disabled={busy}
+                    onClick={() => {
+                      setEntrySaved(false);
+                      void post({ action: "set_entry_choice", method: "decide_later" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
+                    }}
+                  >
+                    I’ll decide later — please contact me
+                  </Button>
+                </div>
+                {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
+                <details className="mt-3 text-sm text-muted-foreground">
+                  <summary className="cursor-pointer font-medium">Who can see entry details?</summary>
+                  <p className="mt-2">Entry details are encrypted and shown only to your assigned cleaner for this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
+                  <p className="mt-2">If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.</p>
+                </details>
+                </div>
+                {entrySaved && entryEditorOpen && <p className="mt-3 text-sm text-sage-foreground" role="status">Saved.</p>}
+              </section>
             )}
             {data.state !== "cancelled" && (
               <JourneySteps
@@ -1216,12 +1335,11 @@ const Visit = () => {
             )}
 
             {(data.state === "confirmed" || data.state === "awaiting_confirmation") && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-2">Before your visit</h2>
-                <ul className="list-disc pl-5 space-y-1 text-sm text-foreground">
+              <details className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
+                <summary className="cursor-pointer font-semibold">Before your visit</summary>
+                <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-foreground">
                   <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
                   <li>Secure pets, or tell us below where they&apos;ll be.</li>
-                  <li>After confirmation, add entry instructions and parking notes here.</li>
                   <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>
@@ -1229,114 +1347,9 @@ const Visit = () => {
                   If entry fails, we re-check your instructions, contact you and wait before we count the visit as missed.
                   You can meet your cleaner in person — no code needed.
                 </p>
-              </div>
+              </details>
             )}
 
-            {!isPreview && data.state === "confirmed" && data.entry_available && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">
-                  How would you like to arrange entry?
-                </h2>
-                {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
-                  <p className="mb-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm" role="status">
-                    Entry not settled yet — we will email you to help arrange entry before your visit. You can also choose an option below.
-                  </p>
-                )}
-                <p className="text-sm text-muted-foreground mb-3">
-                  You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.
-                </p>
-                {data.entry_choice?.method && (
-                  <p className="text-sm text-foreground mb-3">{`Your booking entry choice: ${entrySummaryLabel(data.entry_choice.method as EntryMethodChoice, data.entry_choice.detail as EntryDetailChoice | null).replace(/\.$/, "")}. You can change it below.`}</p>
-                )}
-                <div role="radiogroup" aria-label="How would you like to arrange entry?" className="space-y-2 mb-4">
-                  {[
-                    { key: "home", label: "I’ll be home to let the cleaner in." },
-                    { key: "someone", label: "Someone else will meet the cleaner." },
-                    { key: "arrange", label: "I’ll arrange entry before the visit." },
-                  ].map((o) => (
-                    <label key={o.key} className="flex min-h-[44px] items-center gap-2 text-sm">
-                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} onChange={() => { setEntryMethod(o.key); setEntrySaved(false); }} className="h-5 w-5" />
-                      {o.label}
-                    </label>
-                  ))}
-                </div>
-                {(entryMethod === "home" || entryMethod === "someone") && (
-                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. An optional note about intercom or parking is welcome below.</p>
-                )}
-                {entryMethod && (
-                  <>
-                    <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Note about intercom or parking (optional)</label>
-                    <input
-                      id="v-entry-note" value={entryNote} onChange={(e) => setEntryNote(e.target.value)} maxLength={500}
-                      className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
-                      placeholder="e.g. Intercom at the front gate, park in the driveway"
-                    />
-                    <p className="text-sm text-muted-foreground mb-3">Notes are not encrypted — never put codes in the note. Codes go in Entry details below, which are encrypted.</p>
-                  </>
-                )}
-                {entryMethod === "arrange" && (
-                  <>
-                    <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (optional — you can add these later)</label>
-                    <input
-                      id="v-entry-secret" value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
-                      className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
-                      placeholder="e.g. Temporary guest code, lockbox location"
-                    />
-                    <p className="text-sm text-muted-foreground mb-3">If your lock supports a temporary guest code, use that. Never share your main alarm code.</p>
-                  </>
-                )}
-                <div className="flex flex-wrap gap-3">
-                  <Button
-                    variant="hero" disabled={busy || !entryMethod}
-                    onClick={() => {
-                      setEntrySaved(false);
-                      void post({ action: "save_entry", method: entryMethod, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) setEntrySecret(""); });
-                    }}
-                  >
-                    {entryMethod === "arrange" ? "Add entry details" : "Save entry choice"}
-                  </Button>
-                  {entryMethod === "arrange" && (
-                    <Button
-                      variant="outline" disabled={busy}
-                      onClick={() => {
-                        setEntrySaved(false);
-                        void post({ action: "save_entry", method: "arrange", note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
-                      }}
-                    >
-                      Add later
-                    </Button>
-                  )}
-                  {data.entry?.method && (
-                    <Button
-                      variant="outline" disabled={busy}
-                      onClick={() => {
-                        setEntrySaved(false);
-                        void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
-                      }}
-                    >
-                      Remove entry arrangement
-                    </Button>
-                  )}
-                  <Button
-                    variant="outline" disabled={busy}
-                    onClick={() => {
-                      setEntrySaved(false);
-                      void post({ action: "set_entry_choice", method: "decide_later" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
-                    }}
-                  >
-                    I’ll decide later — please contact me
-                  </Button>
-                </div>
-                {entrySaved && <p className="mt-3 text-sm text-sage-foreground" role="status">Saved.</p>}
-                {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
-                <p className="mt-3 text-sm text-muted-foreground">
-                  Entry details are encrypted and shown only to your assigned cleaner for this visit.
-                </p>
-                <p className="mt-3 text-sm text-muted-foreground">
-                  Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest). If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.
-                </p>
-              </div>
-            )}
             {manageable && (data.state !== "confirmed" || !data.entry_available) && (
               <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
                 <h2 className="font-heading text-lg font-bold mb-3">Entry</h2>
