@@ -1262,7 +1262,7 @@ async function sendConfirmationEmail(args: {
   const paragraphs = [
     details,
     entry,
-    "Need to change or cancel? Open your visit or reply to this email. Cancel free at least 48 hours before your visit. Later cancellations cost $25.",
+    "Change or cancel on Your visit. Cancel free at least 48 hours ahead; later cancellations cost $25.",
   ];
   const renderedConfirmation = {
     text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
@@ -1478,6 +1478,8 @@ export default async function handler(req: Req, res: Res) {
           amountCents: visit.amount_cents ?? null,
           bookingId,
           isTest: visit.is_test ?? false,
+          scopeReview: journal.events.some((e) => e.event === "scope_review"),
+          needsCustomQuote: visit.amount_cents == null || visit.amount_cents <= 0,
         });
         try {
           const resp = await fetch("https://api.resend.com/emails", {
