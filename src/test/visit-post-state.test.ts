@@ -244,12 +244,12 @@ describe("V2: a client proposal is pending, not a new agreement", () => {
   });
 });
 
-describe("V8: confirm_by is pinned to the request time", () => {
-  it("GET quotes the deadline from visit_created, not from today", async () => {
+describe("V8: pending visits do not repeat expired deadlines", () => {
+  it("GET omits the stale deadline from visit_created", async () => {
     // Request 2026-10-20 (Tuesday) → next business day 6 PM ET is
     // Wednesday, October 21 — whatever day this test runs on.
     const r = await call("GET");
-    expect(r.body["confirm_by"]).toBe("Wednesday, October 21 at 6:00 PM ET");
+    expect(r.body["confirm_by"]).toBeUndefined();
   });
 });
 

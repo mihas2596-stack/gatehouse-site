@@ -23,7 +23,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "Do I need to be home?",
     group: "Access",
-    a: "No. You choose how we get in when you book — be home, have someone meet us, or arrange access separately — and you add any codes privately on your confirmed visit page, never in open booking notes. If you prefer to be home, that's fine too — we confirm your arrival window before each visit.",
+    a: "No. After we confirm your visit, open Your visit to tell us how to get in. You can be home, have someone meet us, or make another arrangement. Add any entry codes only on that private page.",
   },
   {
     q: "What about pets?",

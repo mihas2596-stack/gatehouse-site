@@ -246,7 +246,7 @@ describe("issue decision actions", () => {
     expect(clientMail?.subject).toBe("Update on your cleaning concern");
     expect(clientMail?.text).toContain("Our response: The original amount stays due");
     expect(clientMail?.text).toContain("Amount due: $149");
-    expect(clientMail?.text).toContain("/report?bt=");
+    expect(clientMail?.text).toMatch(/\/visit\?bt=[^\s]+#report/);
   });
 
   it("repeating the same decision sends no second email and logs no second event", async () => {

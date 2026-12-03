@@ -344,6 +344,7 @@ const REPORT_BASE = {
   state: "awaiting",
   amount: "$1.50",
   publication_id: "pub-1",
+  report_window_ends: "2026-11-16T10:00:00.000Z",
   deadline: "2026-11-16T10:00:00.000Z",
   photo_items: [{ url: "https://img.example/k.jpg", room: "Kitchen", kind: "after" }],
   checklist: { rooms: [{ name: "Kitchen", items: [{ label: "Wiped", done: true }] }] },
@@ -456,7 +457,8 @@ describe("MB-29 + K1-UI + MB-31: /visit dates, deadline wording, Refresh", () =>
   it("K1-UI: the deadline line says the charge has no exact minute", async () => {
     visitState = "report_sent";
     openVisit();
-    expect(await screen.findByText(/not at this exact minute/)).toBeInTheDocument();
+    expect(await screen.findByText(/Review by/)).toHaveTextContent("Nov 16, 5:00 AM EST (Atlanta time)");
+    expect(screen.getByText(/next scheduled billing time, not at the review deadline/)).toBeInTheDocument();
   });
 
   it("MB-31: a Refresh button reuses load()", async () => {

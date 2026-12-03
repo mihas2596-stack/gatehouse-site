@@ -39,9 +39,9 @@ export const PRICES: Record<"standardOnetime" | "deep" | "moveinout" | "recurrin
 };
 
 export const SERVICE_OPTIONS: { key: CalcServiceKey; label: string; tagline: string }[] = [
-  { key: "standard", label: "Standard", tagline: "Every room, top to bottom" },
-  { key: "deep", label: "Deep", tagline: "A detailed clean with oven, fridge, and cabinet interiors included." },
-  { key: "moveinout", label: "Move-in / Move‑out", tagline: "A full clean for an empty home when you're moving in or out." },
+  { key: "standard", label: "Standard", tagline: "Regular upkeep" },
+  { key: "deep", label: "Deep", tagline: "A deeper reset" },
+  { key: "moveinout", label: "Move-in / Move‑out", tagline: "For an empty home." },
 ];
 
 export const SERVICE_LABEL_CALC: Record<CalcServiceKey, string> = {

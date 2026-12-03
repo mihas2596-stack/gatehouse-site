@@ -1,3 +1,4 @@
+import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { trackFunnel } from "@/lib/measurement";
 import { formatArrivalWindow } from "@/lib/utils";
 import { fmtPrice } from "@/config/calculator";
@@ -85,9 +86,9 @@ const STATE_HEADLINE: Record<string, string> = {
   card_needed: "Request received — one step left",
   card_failed: "Your card couldn't be saved",
   awaiting_confirmation: "Request received — awaiting confirmation",
-  confirmed: "Your cleaning is confirmed",
+  confirmed: "Visit confirmed",
   date_declined: "That date doesn't work — pick another",
-  report_sent: "Your visit is done — report sent",
+  report_sent: "Report ready",
   issue_open: "We're sorting out your issue",
   approved: "Visit approved",
   paid: "Paid — all done",
@@ -115,6 +116,7 @@ type ReportData = {
   checklist?: ReportChecklistData | null;
   amount?: string | null;
   deadline?: string | null;
+  report_window_ends?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
   publication_id?: string | null;
   delivery_failed?: boolean;
@@ -687,11 +689,14 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (
         <p className="mb-3 text-sm">Automatic payment is paused for this visit because an issue was reported.</p>
       )}
+      {rep.state === "awaiting" && fmtDeadline(rep.report_window_ends ?? (!rep.charge_timer_blocked ? rep.deadline ?? "" : "")) && (
+        <p className="mb-3 text-sm">
+          Review by <strong>{fmtDeadline(rep.report_window_ends ?? rep.deadline ?? "")}</strong> (Atlanta time).
+        </p>
+      )}
       {rep.deadline && rep.state === "awaiting" && !rep.charge_timer_blocked && (
         <p className="mb-3 text-sm">
-          Review by <strong>{fmtDeadline(rep.deadline)}</strong> (Atlanta time) — after that your saved card
-          is charged automatically unless you report an issue. The charge runs after this deadline, at the
-          next scheduled billing time — not at this exact minute.
+          If you don’t approve or report an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
         </p>
       )}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
@@ -1075,7 +1080,7 @@ const Visit = () => {
             {data.state === "card_needed" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 We have your request. Nothing is booked or charged yet — the next step is saving
-                your card ($0 today). We confirm your date after that, within one business day.
+                your card ($0 today). {PENDING_VISIT_EMAIL}
               </p>
             )}
             {data.state === "date_passed" && (
@@ -1088,7 +1093,7 @@ const Visit = () => {
             {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
               <p className="text-lg text-foreground mb-6 text-center">
                 Your requested date is{" "}
-                <strong>not confirmed yet</strong> — we check it and reply within one business day.
+                <strong>not confirmed yet</strong>. {pendingVisitUpdate(data.confirm_by)}
                 If it doesn&apos;t work, we&apos;ll offer alternatives here — no forms to refill.
               </p>
             )}
@@ -1125,7 +1130,6 @@ const Visit = () => {
                 <p className="text-foreground font-semibold mb-1">Next step is ours.</p>
                 <p className="text-sm text-muted-foreground">
                   Your card is saved — $0 charged today.
-                  {data.confirm_by ? <> We&apos;ll confirm your cleaner and arrival window by <strong>{data.confirm_by}</strong>.</> : " We'll confirm your cleaner and arrival window by email within one business day."}
                 </p>
                 {data.scope_review_needed && (
                   <p className="text-sm text-muted-foreground mt-2">
@@ -1217,7 +1221,7 @@ const Visit = () => {
                 <ul className="list-disc pl-5 space-y-1 text-sm text-foreground">
                   <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
                   <li>Secure pets, or tell us below where they&apos;ll be.</li>
-                  <li>Entry: your booking choice is shown below — you can change it here and add private entry details after confirmation.</li>
+                  <li>After confirmation, add entry instructions and parking notes here.</li>
                   <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>

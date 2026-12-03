@@ -139,7 +139,7 @@ describe("send-contact rooms and entry", () => {
     expect(email.html).toContain("<br>Arrival preference:");
     expect(email.html).toContain("next scheduled billing time");
     expect(email.html).toContain("closing the issue does not restart it");
-    expect(email.html).toContain("Save my card — $0 today");
+    expect(email.html).toContain("Your visit");
     expect(String(email.html).match(/<table /g)).toHaveLength(1);
   });
 
@@ -249,5 +249,39 @@ describe("booking contact persistence", () => {
     expect(contactEvents).toEqual([expect.objectContaining({
       visit_id: "visit-1", event: "client_contact", detail: { phone: "7705550100" },
     })]);
+  });
+});
+
+
+describe("short request confirmation and exact displayed price", () => {
+  afterEach(() => vi.useRealTimers());
+  it.each([
+    ["Friday for Saturday", "2026-12-04T20:00:00Z", "2026-12-05", "morning", false],
+    ["weekday morning", "2026-12-07T20:00:00Z", "2026-12-08", "morning", false],
+    ["ordinary later date", "2026-12-07T20:00:00Z", "2026-12-14", "", true],
+  ])("%s stays pending and uses one private destination", async (_label, submitted, date, time, keepDeadline) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(submitted));
+    const r = await call(base({ date, time, entry_method: undefined, entry_detail: undefined, entry_notes: undefined, reviewed_price_cents: 18900 }));
+    expect(r.code).toBe(200);
+    expect(r.body).toMatchObject({ created: true, server_first: "189" });
+    expect(inserts[0]).toMatchObject({ status: "requested", entry_method: null, entry_detail: null, entry_notes: null });
+    const email = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"));
+    for (const body of [email?.text, email?.html]) {
+      if (keepDeadline) expect(body).toContain("Tuesday, December 8 at 6:00 PM ET");
+      else {
+        expect(body).toContain("We’ll email you if we can confirm your requested date.");
+        expect(body).not.toMatch(/6:00 PM ET|within one business day/);
+      }
+      expect(body).toMatch(/\/visit\?bt=/);
+    }
+  });
+
+  it("rejects a new stale-price request before creating a visit or sending mail", async () => {
+    const r = await call(base({ reviewed_price_cents: 14900 }));
+    expect(r.code).toBe(409);
+    expect(r.body.errors).toHaveProperty("price");
+    expect(inserts).toHaveLength(0);
+    expect(resendCalls).toHaveLength(0);
   });
 });

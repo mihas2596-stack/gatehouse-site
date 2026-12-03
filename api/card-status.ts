@@ -1,3 +1,4 @@
+import { pendingVisitDeadline, pendingVisitUpdate } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, logEvent, logEventStrict } from "./_db.js";
@@ -421,30 +422,6 @@ const fmtMoney = (dollars: string): string => {
   return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 };
 
-// Confirmation deadline promised to the customer: 6:00 PM Atlanta time on
-// the next business day (Mon-Fri). Mirrors confirmDeadlineLabel in
-// send-contact-email.ts so every surface quotes the same moment.
-function confirmDeadlineLabel(from = new Date()): string {
-  const tz = "America/New_York";
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz, year: "numeric", month: "numeric", day: "numeric",
-  }).formatToParts(from);
-  const get = (t: string) => Number(parts.find((x) => x.type === t)?.value ?? 0);
-  const y = get("year"), m = get("month"), d = get("day");
-  for (let i = 1; i <= 7; i++) {
-    const probe = new Date(Date.UTC(y, m - 1, d + i, 12));
-    const wd = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(probe);
-    if (wd === "Sat" || wd === "Sun") continue;
-    const label = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz, weekday: "long", month: "long", day: "numeric",
-    }).format(probe);
-    return `${label} at 6:00 PM ET`;
-  }
-  return "the end of the next business day";
-}
-
-
-
 // One-time "card saved" email. Guarded by gh_card_email_sent on the Stripe
 // customer: a claim is written before sending and cleared on failure, so
 // refreshes, repeat status checks and the webhook cannot duplicate it.
@@ -525,16 +502,16 @@ async function maybeSendCardSavedEmail(
     visitUrl = `${siteOrigin}/visit?bt=${token}`;
   }
   const created = latestEvent(ownEvents, "visit_created")?.created_at || ownRow?.created_at;
-  const deadline = confirmDeadlineLabel(created && !Number.isNaN(Date.parse(created)) ? new Date(created) : new Date());
+  const deadline = pendingVisitDeadline(date, created);
   const explainer = ownRow?.issue_ever || ownRow?.issue_open ? "Automatic payment stays off for this visit. You choose when to approve the report and pay." : "";
   const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${price}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
   const confirmed = ownRow?.status !== "cancelled" && ownEvents.some((e) => e.event === "visit_confirmed");
-  const nextStep = ownRow?.report_sent_at ? "Open your visit to review the cleaning report and payment status." : confirmed ? "Your cleaning is confirmed. Open your visit for the date, arrival window and cleaner." : `No action needed right now. We'll email you an update on your requested date, arrival window and cleaner by ${deadline}.`;
-  const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${[nextStep, requestSummary, explainer].filter(Boolean).join("\n\n")}\n\nView my visit:\n${visitUrl}\n\nGatehouse Home Cleaning\n`;
+  const nextStep = ownRow?.report_sent_at ? "Open your visit to review the cleaning report and payment status." : confirmed ? "Your cleaning is confirmed. Open your visit for the date, arrival window and cleaner." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
+  const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${[nextStep, requestSummary, explainer].filter(Boolean).join("\n\n")}\n\nYour visit:\n${visitUrl}\n\nGatehouse Home Cleaning\n`;
   const html = emailDocument({
     firstName, heading: "Card saved — $0 charged today",
     paragraphs: [nextStep, requestSummary, explainer],
-    action: { url: visitUrl, label: "View my visit" },
+    action: { url: visitUrl, label: "Your visit" },
   });
   try {
     const resp = await fetch("https://api.resend.com/emails", {
@@ -774,8 +751,6 @@ export default async function handler(req: Req, res: Res) {
           const events = row ? await bookingEvents(bookingId) : [];
           const cancelled = row?.status === "cancelled" || events.some((e) => e.event === "visit_cancelled");
           booking.auto_charge_blocked = row?.issue_ever || row?.issue_open || events.some((e) => e.event === "issue_opened") ? "1" : "";
-          const createdAt = latestEvent(events, "visit_created")?.created_at || row?.created_at;
-          if (createdAt && !Number.isNaN(Date.parse(createdAt))) booking.confirm_by = confirmDeadlineLabel(new Date(createdAt));
           if (row) {
             // LB-29 / DA-25: two decimals — String(149/100) is "1.49"
             // but String(150/100) is "1.5", and /save-card renders
@@ -858,6 +833,10 @@ export default async function handler(req: Req, res: Res) {
             if (boundCust.metadata["gh_confirmed_date"]) booking.confirmed_date = boundCust.metadata["gh_confirmed_date"];
             if (boundCust.metadata["gh_confirmed_window"]) booking.confirmed_window = boundCust.metadata["gh_confirmed_window"];
           }
+          if (!booking.booking_confirmed && !cancelled && !declined) {
+            const deadline = pendingVisitDeadline(booking.date, vcEv?.created_at || row?.created_at);
+            if (deadline) booking.confirm_by = deadline;
+          }
           if (!booking.has_card) {
             // Payment #12: the live Stripe payment-method list is
             // authoritative. A card removed via delete_card leaves
@@ -870,10 +849,6 @@ export default async function handler(req: Req, res: Res) {
       }
     }
 
-    if (booking && !booking.booking_confirmed && !booking.confirm_by) {
-      // The same deadline label the emails quote (next business day, 6 PM ET).
-      booking.confirm_by = confirmDeadlineLabel();
-    }
 
     if (!sessionId || !/^cs_(test|live)_/.test(sessionId)) {
       // No (valid) session id — nothing to verify. This is the case the old

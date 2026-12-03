@@ -1,9 +1,10 @@
+import { showExtras } from "./quote-form";
 // Group 1(b) — live run-through on 6f346a37 reported glued strings on
 // many pages ("2bed,1full bath", "Visit confirmed:yes",
 // "Nov 25, 20267–11 AM ET", "Rooms ready:0of6", "Standard· forTest
 // MaxHigh", "This visit is onWednesday…", "Your booking entry
 // choice:I'll be home.."). The joined lines are now composed as single
-// strings so no space can be lost between JSX nodes, the step-3
+// strings so no space can be lost between JSX nodes, the request
 // "Home" line pluralises ("1 full bathroom", "2 bedrooms"), and the
 // entry-choice line no longer doubles the period from the label.
 import { StrictMode } from "react";
@@ -166,27 +167,18 @@ describe("group 1(b): visit page joins + rooms", () => {
   });
 });
 
-// --- Quote: step-2 summary and step-3 review lines ---
-const fillStep2 = () => {
-  for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  }
-  fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
-  fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
-};
+// Quote summary
 
 describe("group 1(b): quote summary lines", () => {
-  it("step 2 and step 3 join bedrooms/bathrooms with spaces and pluralise", () => {
+  it("joins bedrooms and bathrooms with spaces and correct plurals", () => {
     render(<MemoryRouter><Quote /></MemoryRouter>);
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("Full bathrooms"), { target: { value: "1" } });
+    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByText("2 beds, 1 full bath, 1 half bath · ZIP 30024")).toBeInTheDocument();
-    fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByText("2 bedrooms · 1 full bathroom · 1 half bathroom")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
+    expect(screen.getByText("2 bedrooms · 1 full bathroom · 1 half bathroom · ZIP 30024")).toBeInTheDocument();
     expect(screen.queryByText(/1 full bathrooms/)).not.toBeInTheDocument();
     expect(screen.queryByText(/2bed/)).not.toBeInTheDocument();
   });
@@ -196,10 +188,7 @@ describe("group 1(b): quote summary lines", () => {
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText("Full bathrooms"), { target: { value: "1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByText("1 bed, 1 full bath · ZIP 30024")).toBeInTheDocument();
-    fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByText("1 bedroom · 1 full bathroom")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
+    expect(screen.getByText("1 bedroom · 1 full bathroom · ZIP 30024")).toBeInTheDocument();
   });
 });
