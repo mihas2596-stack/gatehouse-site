@@ -483,6 +483,9 @@ const Owner = () => {
   const visitEpochRef = useRef(0);
   const operationSeqRef = useRef(0);
   const isCurrentVisit = (id: string | null, epoch: number) => selectedIdRef.current === id && visitEpochRef.current === epoch;
+  // Invalidate outstanding detail/action continuations when this Owner
+  // screen unmounts. This also fences the previous StrictMode effect cycle.
+  useEffect(() => () => { visitEpochRef.current++; }, []);
   const pendingFocusRef = useRef<FocusBlock | null>(null);
 
   const headers = useCallback(

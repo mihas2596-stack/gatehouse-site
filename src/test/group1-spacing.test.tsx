@@ -131,6 +131,8 @@ describe("group 1(b): owner page joins", () => {
     await screen.findByRole("heading", { name: "Test MaxHigh" });
     expect(screen.getByText("Visit confirmed: yes")).toBeInTheDocument();
     expect(screen.getByText("Entry: Client will be home to let the cleaner in")).toBeInTheDocument();
+    // The summary renders before the async detail and card-status checks.
+    expect(await screen.findByText("Card: no Stripe customer — no card can be charged")).toBeInTheDocument();
     expect(screen.queryByText(/Visit confirmed:yes/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Entry:Client/)).not.toBeInTheDocument();
     expect(screen.queryByText(/20267–11/)).not.toBeInTheDocument();
