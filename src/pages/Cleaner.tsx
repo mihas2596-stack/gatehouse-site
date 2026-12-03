@@ -85,7 +85,7 @@ const Cleaner = () => {
     if (!el) return;
     const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     el.querySelector<HTMLElement>(":scope > summary")?.focus({ preventScroll: true });
-    el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    el.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "start" });
   }, []);
   const [checklist, setChecklist] = useState<Checklist>({ rooms: [] });
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -579,6 +579,8 @@ const Cleaner = () => {
   const roomHasFailedUpload = (name: string) => Object.values(uploads).some((u) => u.room === name && u.status === "error");
   const roomAwaitingOwner = (room: Checklist["rooms"][number]) =>
     skipNeedsOwner(room, checklist.concerns) || !!checklist.concerns?.some((c) => c.room === room.name && !c.decision);
+  const readyRoomCount = checklist.rooms.filter((room) => !unfinished.includes(room) &&
+    !roomAwaitingOwner(room) && !Object.values(uploads).some((u) => u.room === room.name)).length;
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
   const waitingForOwner = checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
@@ -917,8 +919,8 @@ const Cleaner = () => {
 
         {!locked && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
           <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
-          <p className="mt-2 font-semibold" aria-live="polite">Rooms ready: {checklist.rooms.length - notReadyCount} of {checklist.rooms.length}</p>
-          <progress className="mt-1 h-2 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={checklist.rooms.length - notReadyCount} />
+          <p className="mt-2 font-semibold" aria-live="polite">Rooms ready: {readyRoomCount} of {checklist.rooms.length}</p>
+          <progress className="mt-1 h-2 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={readyRoomCount} />
           <p className="mt-1 text-sm text-muted-foreground">Choose any room. You can reopen it at any time.</p>
         </div>}
         {!locked && checklist.rooms.map((room, i) => {
@@ -982,7 +984,7 @@ const Cleaner = () => {
               <h2 className="font-heading text-xl font-bold">3. Finish your job</h2>
               <p className="my-2">Gather your supplies and secure the home as instructed.</p>
               {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
-              {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}</button>: {roomNeeds(room, photos, v.no_photo_zones)}</p>)}
+              {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</button></p>)}
               {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {allRoomsReady && !uploadingCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
             </div>
@@ -995,11 +997,15 @@ const Cleaner = () => {
                   ? `Finish unlocks on ${fmtDateShort(v.date)}`
                   : uploadingCount > 0
                     ? "Uploading photos…"
-                    : checklist.rooms.length === 0
-                      ? "Finish & send report"
-                      : !allRoomsReady
-                        ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
-                        : "Finish & send report"}
+                    : saveState === "stale" || submitStale
+                      ? "Reload checklist before sending"
+                      : waitingForOwner
+                        ? "Waiting for Gatehouse"
+                        : checklist.rooms.length === 0
+                          ? "Finish & send report"
+                          : !allRoomsReady
+                            ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
+                            : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">
               Your work saves automatically. Wait for confirmation after sending.
