@@ -101,7 +101,7 @@ describe("cleaner room outcomes and uploads", () => {
     open();
     fireEvent.click(await screen.findByRole("radio", { name: "Skipped" }));
     fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "Client was on a call." } });
-    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Waiting for Gatehouse" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("The client asked me to skip this room"));
     expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
   });

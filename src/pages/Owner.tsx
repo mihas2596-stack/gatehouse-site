@@ -103,6 +103,32 @@ type Visit = {
   issue_photo_count?: number;
 };
 
+type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
+const topQueueAction = (v: Visit): QueueAction | null => {
+  if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
+  if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
+  if (v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
+  if (v.confirmation_email === "failed") return { order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.", focus: "schedule" };
+  if (["cancelled", "paid", "refunded"].includes(v.status)) return null;
+  if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
+  if (v.payment_failed) return { order: 2, label: "Review payment", reason: "A payment attempt failed.", focus: "payment" };
+  if (isPastUnfinishedVisit(v) && ["none", "draft", "returned", ""].includes(v.report_status || "")) return { order: 3, label: "Review visit date", reason: "The visit date has passed.", focus: "schedule" };
+  if (!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) return { order: 3, label: "Review visit record", reason: "This report has no recorded visit confirmation.", focus: "schedule" };
+  if (v.report_status === "submitted") return { order: 3, label: "Review cleaning report", reason: "The cleaner submitted a report.", focus: "report" };
+  if (!v.visit_confirmed && !v.amount_cents && v.status === "requested") return { order: 4, label: "Review requested quote", reason: "No price is on file for this request.", focus: "summary" };
+  if (!v.visit_confirmed && v.card_confirmed) {
+    return !v.request_approved
+      ? { order: 4, label: "Review card-ready request", reason: "Review the request and its scope before scheduling.", focus: "summary" }
+      : !v.cleaner_name
+        ? { order: 5, label: "Open cleaner assignment", reason: "The request was accepted and still needs a cleaner.", focus: "schedule" }
+        : { order: 5, label: "Review schedule", reason: "A cleaner is assigned, but the date is not confirmed.", focus: "schedule" };
+  }
+  if (attentionItems(v).some((item) => item.label === "Open: entry not agreed")) {
+    return { order: 3, label: "Review entry instructions", reason: "The visit is coming up and entry is not settled.", focus: "summary" };
+  }
+  return null;
+};
+
 type RosterCleaner = { id: string; name: string; phone: string | null; photo_url: string | null; active: boolean };
 
 type Photo = { id: string; room: string; kind: string; note: string | null; url: string | null; thumb_url?: string | null };
@@ -382,7 +408,7 @@ const Owner = () => {
   const nextOffsetRef = useRef<number | null>(null);
   const loadAllRef = useRef(false);
   useEffect(() => { nextOffsetRef.current = nextOffset; }, [nextOffset]);
-  const [filter, setFilter] = useState<OwnerFilter>("all");
+  const [filter, setFilter] = useState<OwnerFilter>("attention");
   const [confirmDate, setConfirmDate] = useState("");
   const [confirmWindow, setConfirmWindow] = useState("");
   const [acting, setActing] = useState("");
@@ -703,15 +729,14 @@ const Owner = () => {
     scrolledIdRef.current = selected.id;
     const focus = pendingFocusRef.current;
     pendingFocusRef.current = null;
-    const t = window.setTimeout(() => {
-      if (focus) {
-        document.getElementById(`block-${focus}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-      } else {
-        window.scrollTo({ top: 0 });
-        document.getElementById("owner-detail-title")?.focus({ preventScroll: true });
-      }
-    }, 100);
-    return () => window.clearTimeout(t);
+    if (focus) {
+      const section = document.getElementById(`block-${focus}`);
+      section?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      section?.focus({ preventScroll: true });
+    } else {
+      window.scrollTo({ top: 0 });
+      document.getElementById("owner-detail-title")?.focus({ preventScroll: true });
+    }
   }, [selected]);
 
   const openVisit = useCallback(async (v: Visit, focus?: FocusBlock, loaded?: OwnerDetail) => {
@@ -1399,15 +1424,17 @@ const Owner = () => {
           <h1 className="font-heading text-3xl font-bold mb-4">Cleaning request</h1>
           {linkedError ? <p role="alert">{linkedError}</p> : <p role="status">Opening your request…</p>}
           {linkedError && <Button className="mt-4 mr-3" onClick={() => setLinkAttempt(n => n + 1)}>Try again</Button>}
-          <Button variant="outline" className="mt-4" onClick={clearRequestedVisit}>Back to all visits</Button>
+          <Button variant="outline" className="mt-4" onClick={() => { clearRequestedVisit(); setFilter("all"); }}>Back to all visits</Button>
         </div>
       </main>
     );
   }
 
-  // Next action for a list row — the shared nextActionFor, from the row
-  // alone (no event/stripe detail on the list).
-  const rowNextAction = (v: Visit): string => nextActionFor(v, Boolean(v.payment_failed));
+  const waitingForCard = (v: Visit): boolean => !v.card_confirmed && v.status === "requested" && Boolean(v.amount_cents);
+  // The history and search still show each visit; an unfinished ordinary
+  // card step is not a dispatch instruction.
+  const rowNextAction = (v: Visit): string => (topQueueAction(v)?.label
+    ?? (waitingForCard(v) ? "Waiting for the customer to save their card" : nextActionFor(v, Boolean(v.payment_failed))));
 
   // The list and every filter read through this so "Hide test bookings"
   // hides test rows everywhere at once.
@@ -1416,7 +1443,13 @@ const Owner = () => {
   // Task-centered filters — one list, no duplicated queues. "Needs
   // attention" is the shared attentionItems rule (plus bounced reports,
   // which need a re-send); "Upcoming" is the active pipeline.
-  const isAttention = (v: Visit): boolean => attentionItems(v).length > 0 || v.report_bounced || isPastUnfinishedVisit(v);
+  const actionQueue = listedVisits.flatMap((visit) => {
+    const action = topQueueAction(visit);
+    return action ? [{ visit, action }] : [];
+  }).sort((a, b) => a.action.order - b.action.order
+    || (a.action.order === 0 ? String(b.visit.issue_opened_at ?? "").localeCompare(String(a.visit.issue_opened_at ?? "")) : 0));
+  const isAttention = (v: Visit): boolean => Boolean(topQueueAction(v));
+  const showQueue = filter === "attention" && !searchQuery.trim();
   const filterCounts: Record<OwnerFilter, number> = {
     attention: listedVisits.filter(isAttention).length,
     upcoming: listedVisits.filter((v) => v.status !== "cancelled" && v.status !== "paid" && !isPastUnfinishedVisit(v)).length,
@@ -1478,6 +1511,34 @@ const Owner = () => {
             Hide test bookings
           </label>
 
+          {showQueue && (!loading || visits.length > 0) && (!error || visits.length > 0) && (
+            <section className="mb-5 rounded-xl border border-border bg-card p-4" aria-labelledby="owner-action-queue">
+              <h2 id="owner-action-queue" className="font-heading text-xl font-bold">What needs your attention</h2>
+              {actionQueue.length === 0 ? (
+                <div>
+                  <p className="mt-2 text-sm text-muted-foreground">No action needed in the visits shown.</p>
+                  {visits.length > 0 && <Button variant="outline" className="mt-3" onClick={() => { setFilter("all"); setHideTestPersist(false); }}>
+                    Show all visits ({visits.length}{nextOffset !== null ? "+" : ""})
+                  </Button>}
+                </div>
+              ) : (
+                <ul className="mt-3 divide-y divide-border">
+                  {actionQueue.map(({ visit, action }) => (
+                    <li key={visit.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <div className="min-w-0 text-sm">
+                        <p className="font-semibold">{visit.client_name ?? "Visit"}{visit.is_test && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">TEST</span>}</p>
+                        <p className="mt-0.5 text-muted-foreground break-words">{fmtVisitDate(visit.visit_date)} · {action.reason}</p>
+                      </div>
+                      <Button variant="outline" size="sm" className="min-h-[44px]" aria-label={`${action.label}: ${visit.client_name ?? "visit"}`} onClick={() => {
+                        if (requestedVisitId && requestedVisitId !== visit.id) clearRequestedVisit();
+                        void openVisit(visit, action.focus);
+                      }}>{action.label}</Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           <details
             className="mb-5 rounded-xl border border-border bg-card p-4"
             onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !rosterLoaded) void loadRoster(); }}
@@ -1571,7 +1632,7 @@ const Owner = () => {
             ))}
           </div>
                   )}
-          {openIssues.length > 0 && (
+          {!showQueue && openIssues.length > 0 && (
             <section className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4" aria-label="Open issues">
               <h2 className="font-heading text-lg font-bold text-red-900">Open issues ({openIssues.length})</h2>
               <p className="text-sm text-red-900 mt-1">
@@ -1612,7 +1673,7 @@ const Owner = () => {
             </section>
           )}
           <div className="space-y-2">
-            {filteredVisits.map((v) => (
+            {!showQueue && filteredVisits.map((v) => (
               <button
                 key={v.id}
                 type="button"
@@ -1642,7 +1703,7 @@ const Owner = () => {
               </button>
             ))}
             {nextOffset !== null && <Button variant="outline" className="w-full mt-4" disabled={loadingMore} onClick={() => void loadMore()}>{loadingMore ? "Loading…" : "Load older visits"}</Button>}
-            {filteredVisits.length === 0 && !loading && !error && (
+            {!showQueue && filteredVisits.length === 0 && !loading && !error && (
               <div>
                 {searchQuery.trim() ? (
                   <>
@@ -1718,7 +1779,11 @@ const Owner = () => {
               decided_at: d.created_at,
             };
           })();
-          const nextAction = nextActionFor(v, paymentFailed);
+          const nextAction = !v.visit_confirmed && !v.issue_open && events.some((event) => event.event === "scope_review")
+            ? "Review the requested scope before confirming"
+            : !v.card_confirmed && cardMethod !== "saved" && v.status === "requested" && v.amount_cents
+              ? "Waiting for the customer to save their card"
+              : nextActionFor(v, paymentFailed);
           const assigned = Boolean(v.cleaner_name);
           const isTerminal = v.status === "cancelled" || v.status === "paid";
           const phone = v.cleaner_profile?.phone ?? null;
@@ -1832,7 +1897,7 @@ const Owner = () => {
               )}
 
               {/* A. Summary */}
-              <section id="block-summary" className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
+              <section id="block-summary" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
                 <h2 id="owner-detail-title" tabIndex={-1} className="font-heading text-2xl font-bold outline-none">{v.client_name ?? "—"}</h2>
                 <p className="text-sm text-muted-foreground">
                   {`${v.service ? `${v.service} · ` : ""}${fmtVisitDate(v.visit_date)}${v.window ? ` ${formatArrivalWindow(v.window)}` : ""} · ${money(v.amount_cents)}`}
@@ -2199,7 +2264,7 @@ const Owner = () => {
                   below already shows the cleaner state and the
                   dropdown, so there is nothing to show here. */}
               {(isTerminal || assigned || cleanerChanging) && (
-              <section id="block-cleaner" className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
+              <section id="block-cleaner" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
                 <h3 className="font-semibold mb-3">Cleaner</h3>
                 {isTerminal ? (
                   <div>
@@ -2438,7 +2503,7 @@ const Owner = () => {
               )}
 
               {/* C. Schedule — confirming the visit is the owner's explicit action */}
-              <section id="block-schedule" className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
+              <section id="block-schedule" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
                 <h3 className="font-semibold mb-3">Schedule</h3>
                 {v.proposed_pending && v.proposed_date && v.status !== "cancelled" && v.status !== "paid" && (
                   <p className="text-sm mb-3 rounded-lg bg-sky-50 border border-sky-200 p-3" role="status">
@@ -2564,7 +2629,7 @@ const Owner = () => {
               </section>
 
               {/* D. Report */}
-              <section id="block-report" className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
+              <section id="block-report" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
                 <h3 className="font-semibold mb-3">Report</h3>
                 <p className="text-sm mb-2">
                   {reportLabel(v.report_status)}
@@ -2816,7 +2881,7 @@ const Owner = () => {
               </section>
 
               {/* E. Payment — manual Charge lives in More; server rules unchanged */}
-              <section id="block-payment" className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
+              <section id="block-payment" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
                 <h3 className="font-semibold mb-3">Payment</h3>
                 <p className="text-sm">
                   {money(v.amount_cents)}

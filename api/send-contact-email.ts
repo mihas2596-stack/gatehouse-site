@@ -4,7 +4,7 @@ import { normalizePhone } from "./_sms.js";
 import { z } from "zod";
 import { buildWorkRooms } from "./_work_scope.js";
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent } from "./_db.js";
-import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
+import { ownerNotificationEmail, ownerPanelUrl, ownerRequestEmailBody } from "./_owner_email.js";
 import { emailDate, emailArrivalWindow, emailDocument, paymentEmailCopy } from "./_email_copy.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 
@@ -1152,6 +1152,14 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
     // their request failed when it did not. Without a visit row (general
     // inquiry) the email IS the record, so a failed send still fails the
     // submission.
+    const quoteNotice = isQuote ? ownerRequestEmailBody({
+      visitId: visitRowId, name, email, phone, service, date, window: time,
+      address: [address, city && !address?.toLowerCase().includes(city.toLowerCase()) ? city : null,
+        zip && !address?.includes(zip) ? zip : null].filter(Boolean).join(", "),
+      amountCents: serverFirst && Number.isFinite(Number(serverFirst)) ? Math.round(Number(serverFirst) * 100) : null,
+      bookingId, isTest: testScale, reducedPrice: testScale || cutScale, scopeReview: scope_review, scopeReasons: scope_reasons,
+      needsCustomQuote, extraZones: extra_zones, attribution: parsed.data.attribution,
+    }) : null;
     let ownerEmailSent = false;
     {
       let alreadyNotified = false;
@@ -1170,9 +1178,9 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
             from: FROM_OWNER,
             to: [ownerNotificationEmail()],
             reply_to: email || undefined,
-            subject: `${isQuote ? "New quote request" : "New general inquiry"} — ${name}${zip ? `, ${zip}` : ""}`,
-            html: htmlContent,
-            text: htmlContent.replace(/<\/tr>/g, "\n").replace(/<\/td>/g, " ").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"') + (visitRowId ? `\nOpen request: ${ownerUrl}` : ""),
+            subject: quoteNotice?.subject ?? `New general inquiry — ${name}${zip ? `, ${zip}` : ""}`,
+            html: quoteNotice?.html ?? htmlContent,
+            text: quoteNotice?.text ?? htmlContent.replace(/<\/tr>/g, "\n").replace(/<\/td>/g, " ").replace(/<[^>]*>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"'),
           }, parsed.data.request_id ? `owner/${parsed.data.force_new_booking ? "second/" : ""}${parsed.data.request_id}` : undefined);
           if (!sent.ok) {
             logErr("owner_notification", `provider ${sent.status}: ${sent.data?.name ?? ""} ${sent.data?.message ?? ""}`);
@@ -1275,7 +1283,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           : "";
         const hasPrice = !needsCustomQuote && Boolean(serverFirst || price);
         const requestLines =
-          `Requested date: ${date ? emailDate(date) : "To be confirmed"}\nArrival preference: ${emailArrivalWindow(time || "flexible")}\nService: ${serviceLabel}\nFrequency: ${parsed.data.frequency === "onetime" ? "One-time" : "Every other week"}\n\n${hasPrice
+          `Requested date: ${date ? emailDate(date) : "To be confirmed"}${time ? `\nArrival preference: ${emailArrivalWindow(time)}` : ""}\nService: ${serviceLabel} · Frequency: ${parsed.data.frequency === "onetime" ? "One-time" : "Every other week"}\n${hasPrice
             ? `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`
             : "Price: we'll confirm the exact price together with your visit confirmation — nothing is charged until after your cleaning."}`;
         const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: "Your visit" } : undefined;
@@ -1283,9 +1291,9 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         const nextStep = needsCustomQuote
           ? "We’ll email you a custom price before you choose a card or confirm a visit. Nothing is charged today."
           : cardOnFile
-          ? "Open Your visit to choose a card. $0 is charged today."
-          : "Open Your visit to save a card securely through Stripe. $0 is charged today.";
-        const payment = "After cleaning, approve your photo report to pay. If you don't approve or report an issue within 24 hours, we'll charge your card at the next scheduled billing time after that window. Reporting an issue stops automatic payment, and closing the issue does not restart it.";
+          ? "Choose a card on Your visit. $0 today."
+          : "Save a card through Stripe on Your visit. $0 today.";
+        const payment = "After cleaning, approve the photo report to pay. If you don’t approve or report an issue within 24 hours, we’ll charge at the next scheduled billing time after that window. Choose \"Report an issue\" within 24 hours to stop automatic payment; closing the issue does not restart it.";
         const paragraphs = [
           nextStep,
           requestLines,

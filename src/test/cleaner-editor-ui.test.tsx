@@ -22,16 +22,17 @@ let posts: Record<string, unknown>[];
 let holdSave: ((ok: boolean) => void) | null;
 let reads: number;
 let delaySaves: boolean;
+let failUpload: boolean;
 
 beforeEach(() => {
-  posts = []; holdSave = null; reads = 0; delaySaves = false;
+  posts = []; holdSave = null; reads = 0; delaySaves = false; failUpload = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (String(url).startsWith("/api/cleaner?") && !init?.method) {
       reads++;
       // Deliberately old server snapshot after a photo upload.
       return { ok: true, json: async () => view() };
     }
-    if (String(url) === "https://upload.example.com/fixture") return { ok: true };
+    if (String(url) === "https://upload.example.com/fixture") return { ok: !failUpload };
     const body = JSON.parse(String(init?.body ?? "{}")); posts.push(body);
     if (body.action === "checklist" && delaySaves) {
       const ok = await new Promise<boolean>((resolve) => { holdSave = resolve; });
@@ -44,6 +45,38 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const open = () => render(<StrictMode><HelmetProvider><MemoryRouter initialEntries={["/cleaner?ct=test-cleaner-token"]}><Cleaner /></MemoryRouter></HelmetProvider></StrictMode>);
 
 describe("cleaner editor with delayed network responses", () => {
+  it("opens only one room, keeps completed rooms available, and focuses the selected room", async () => {
+    const { container } = open();
+    const progress = await screen.findByRole("progressbar", { name: "Rooms ready" });
+    expect(progress).toHaveAttribute("value", "1");
+    const summaries = [...container.querySelectorAll("details > summary")];
+    const kitchen = summaries.find((s) => s.textContent?.startsWith("Kitchen"))!;
+    const bedrooms = summaries.find((s) => s.textContent?.startsWith("Bedrooms"))!;
+    expect(kitchen).toHaveAttribute("aria-expanded", "true");
+    expect(bedrooms).toHaveAttribute("aria-expanded", "false");
+    expect(bedrooms).toHaveTextContent("Ready");
+    fireEvent.click(bedrooms);
+    expect(kitchen).toHaveAttribute("aria-expanded", "false");
+    expect(bedrooms).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(bedrooms).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Next room — Kitchen" }));
+    await waitFor(() => expect(kitchen).toHaveFocus());
+    expect(bedrooms).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps retry next to the failed room photo and clears the error after retry", async () => {
+    failUpload = true;
+    const { container } = open();
+    await screen.findByRole("progressbar", { name: "Rooms ready" });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["photo"], "test.jpg", { type: "image/jpeg" })] } });
+    const retry = await screen.findByRole("button", { name: /^Retry$/ });
+    expect(retry.closest('details')?.querySelector('summary')).toHaveTextContent("Kitchen");
+    expect(retry.closest('details')?.querySelector('summary')).toHaveTextContent("Photo needs retry");
+    failUpload = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Retry$/ })).not.toBeInTheDocument());
+  });
+
   it("offers no photo controls in a restricted room and explains the alternative", async () => {
     const { container } = open();
     (await screen.findAllByRole("radio", { name: "Complete" }))[0];

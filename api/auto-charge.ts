@@ -1,6 +1,6 @@
 import { gatehouseSiteOrigin } from "./_origin.js";
 import { clientVisitLink } from "./_booking_links.js";
-import { emailDate, emailArrivalWindow, emailDocument } from "./_email_copy.js";
+import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } from "./_email_copy.js";
 // /api/auto-charge — the server-side 24h timer for "Approve, then pay".
 //
 // Invoked by Vercel Cron (see vercel.json) or manually by the operator.
@@ -654,11 +654,12 @@ export default async function handler(req: Req, res: Res) {
           });
           const ct = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
           const token = "v2." + Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64url");
-          const deadline = new Intl.DateTimeFormat("en-US", {
-            timeZone: "America/New_York",
-            weekday: "short", month: "short", day: "numeric",
-            hour: "numeric", minute: "2-digit", timeZoneName: "short",
-          }).format(new Date(sentMs + 24 * 3600 * 1000));
+          const reminder = reportReminderEmail({
+            firstName: (c.name || "").trim().split(/\s+/)[0] || "there",
+            link: `${gatehouseSiteOrigin()}/visit?bt=${token}#report`,
+            issueDeadlineMs: sentMs + 24 * 3600 * 1000,
+            nowMs: now,
+          });
           const resp = await fetch("https://api.resend.com/emails", {
             method: "POST",
             headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
@@ -667,11 +668,7 @@ export default async function handler(req: Req, res: Res) {
               to: [c.email],
               reply_to: "hello@gatehousehomecleaning.com",
               subject: "Your cleaning report is ready — a quick look",
-              html: emailDocument({ firstName: (c.name || "there").split(/\s+/)[0], heading: "Your report is ready to review", paragraphs: ["Open your photos and checklist. Choose Approve & pay if everything looks good, or Report an issue if something needs attention.", `Review by ${deadline} (Atlanta time). Approving charges the agreed visit amount immediately. Otherwise automatic payment follows the 24-hour rule unless you report an issue.`], action: { url: `${gatehouseSiteOrigin()}/visit?bt=${token}#report`, label: "Your visit" } }),
-              text:
-                `Hi ${(c.name || "").trim().split(/\s+/)[0] || "there"},\n\nYour photo report is ready — please take a quick look.\n\n${gatehouseSiteOrigin()}/visit?bt=${token}#report\n\n` +
-                `If everything looks good, tap Approve. If something isn't right, tap "Report an issue" — that pauses the charge while we make it right.\n\n` +
-                `As agreed, if we don't hear from you by ${deadline}, the visit is charged automatically.\n\nGatehouse Home Cleaning\n`,
+              ...reminder,
             }),
             signal: AbortSignal.timeout(15000),
           });
@@ -744,11 +741,12 @@ export default async function handler(req: Req, res: Res) {
           });
           const ct = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
           const token = "v2." + Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64url");
-          const deadline = new Intl.DateTimeFormat("en-US", {
-            timeZone: "America/New_York",
-            weekday: "short", month: "short", day: "numeric",
-            hour: "numeric", minute: "2-digit", timeZoneName: "short",
-          }).format(new Date(sentMs + 24 * 3600 * 1000));
+          const reminder = reportReminderEmail({
+            firstName: (c.name || "").trim().split(/\s+/)[0] || "there",
+            link: `${gatehouseSiteOrigin()}/visit?bt=${token}#report`,
+            issueDeadlineMs: sentMs + 24 * 3600 * 1000,
+            nowMs: now,
+          });
           const resp = await fetch("https://api.resend.com/emails", {
             method: "POST",
             headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
@@ -757,16 +755,7 @@ export default async function handler(req: Req, res: Res) {
               to: [c.email],
               reply_to: "hello@gatehousehomecleaning.com",
               subject: "Reminder: your cleaning report is waiting",
-              html: emailDocument({ firstName: (c.name || "there").split(/\s+/)[0], heading: "Your cleaning report is waiting", paragraphs: ["Please review your photos and checklist. Use Report an issue on your visit page if something was missed; this blocks automatic payment for this visit.", `Review by ${deadline} (Atlanta time). Approving charges the agreed visit amount immediately.`], action: { url: `${gatehouseSiteOrigin()}/visit?bt=${token}#report`, label: "Your visit" } }),
-              text:
-                `Hi ${(c.name || "").trim().split(/\s+/)[0] || "there"},\n\nA quick reminder: your photo report is still waiting for a look.\n\n${gatehouseSiteOrigin()}/visit?bt=${token}#report\n\n` +
-                `If everything looks good, tap Approve. If something isn't right, tap "Report an issue" — that pauses the charge while we make it right.\n\n` +
-                // M4: the reply_to of this reminder is hello@, not the
-                // signed report-reply address, so a reply here does NOT
-                // open a dispute automatically. Never tell the client
-                // to reply — point them at "Report an issue" on the
-                // report page instead.
-                `${sentMs + 24 * 3600 * 1000 <= now ? "The 24-hour review period has ended. If something isn't right, tap \"Report an issue\" on your report page — we'll review it with you." : `As agreed, if we don't hear from you by ${deadline}, the visit is charged automatically.`}\n\nGatehouse Home Cleaning\n`,
+              ...reminder,
             }),
             signal: AbortSignal.timeout(15000),
           });

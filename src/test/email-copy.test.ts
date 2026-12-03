@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emailArrivalWindow, emailDate, emailDocument, paymentEmailCopy, reportEmail } from "../../api/_email_copy";
+import { emailArrivalWindow, emailDate, emailDocument, paymentEmailCopy, reportEmail, reportReminderEmail } from "../../api/_email_copy";
 import { cleanerJobMessage } from "../lib/cleanerMessage";
 
 describe("customer email clarity", () => {
@@ -42,6 +42,25 @@ describe("customer email clarity", () => {
     const normal = reportEmail({ ...common, autoChargeBlocked: false });
     expect(normal.text).toContain("next scheduled billing time");
     expect(normal.text).toContain("Review by Friday, 3 PM (Atlanta time)");
+  });
+
+  it("report reminders use one private action, exact Atlanta time and no automatic-charge promise at that minute", () => {
+    const link = "https://example.com/visit?bt=fixture#report";
+    const issueDeadlineMs = Date.parse("2026-12-04T18:30:00Z");
+    const active = reportReminderEmail({ firstName: "Jane", link, issueDeadlineMs, nowMs: issueDeadlineMs - 1000 });
+    const ended = reportReminderEmail({ firstName: "Jane", link, issueDeadlineMs, nowMs: issueDeadlineMs });
+    for (const message of [active, ended]) {
+      expect(message.html.match(/<a href=/g)).toHaveLength(1);
+      expect(message.html).toContain(link);
+      expect(message.text).toContain(link);
+      expect(message.text).toContain("next scheduled billing time");
+      expect(message.text).not.toMatch(/reply to this email/i);
+      expect(message.html).not.toMatch(/reply to this email/i);
+    }
+    expect(active.text).toMatch(/Review by .+1:30 PM EST.*Atlanta time/);
+    expect(active.text).toContain("won’t restart on its own");
+    expect(ended.text).toContain("review period has ended");
+    expect(ended.html).not.toContain("Review by");
   });
 
   it("the manual cleaner message explains entry, room restrictions and when to finish", () => {
