@@ -1,0 +1,170 @@
+import { fillVisitDetails, showServiceChoices } from "./quote-form";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { HelmetProvider } from "react-helmet-async";
+import Quote from "@/pages/Quote";
+import Index from "@/pages/Index";
+import Services from "@/pages/Services";
+import About from "@/pages/About";
+import Areas from "@/pages/Areas";
+import FAQ from "@/pages/FAQ";
+import CityPage from "@/pages/CityPage";
+import { TIERS, TIER_ROOM_LABEL } from "@/config/calculator";
+import { FAQS } from "@/config/faqs";
+import { CITIES } from "@/config/cities";
+
+// Pinned past the global test-price window so regular-price assertions
+// stay deterministic.
+vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-14T00:00:00Z"));
+vi.mock("@/components/SEO", () => ({ default: () => null }));
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/lib/measurement", () => ({ campaignAttribution: () => ({}), trackFunnel: () => true }));
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const renderPage = (ui: React.ReactElement) =>
+  render(<MemoryRouter><HelmetProvider>{ui}</HelmetProvider></MemoryRouter>);
+
+const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
+
+const fillStep2 = () => {
+  fillVisitDetails();
+  fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
+};
+
+const goToStep2 = () => {
+  openQuote();
+  fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+  fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
+  expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
+};
+
+/** Client-facing copy must not use the jargon words. */
+const assertNoJargon = () => {
+  const text = document.body.textContent ?? "";
+  expect(text).not.toMatch(/calculator/i);
+  expect(text).not.toMatch(/sanitiz/i);
+  expect(text).not.toMatch(/\bscope\b/i);
+  expect(text).not.toContain("Fixed when you send");
+};
+
+describe("fix8 — clarity: tier wording", () => {
+  it("tier strings use one rule, and 6+ homes are a custom quote, not Large", () => {
+    expect(TIERS).toEqual([
+      { key: "S", label: "Small home", rooms: "Up to 2 bedrooms and up to 2 full bathrooms" },
+      { key: "M", label: "Medium home", rooms: "3 bedrooms or 3 full bathrooms" },
+      { key: "L", label: "Large home", rooms: "4–5 bedrooms or 4–5 full bathrooms" },
+    ]);
+    expect(TIER_ROOM_LABEL.L).toBe("4–5 bed or 4–5 bath");
+  });
+
+  it("homepage has no tariff table or starting price", () => {
+    renderPage(<Index />);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText(/visits from \$/i)).not.toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "See My Price" })).toHaveLength(2);
+  });
+
+  it("uses one link to open the sample and returns focus when it closes", () => {
+    renderPage(<Index />);
+    const heroLink = screen.getByRole("link", { name: "See a sample photo report" });
+    expect(heroLink).toHaveAttribute("href", "#sample-report");
+    expect(heroLink).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "View sample report" })).not.toBeInTheDocument();
+    fireEvent.click(heroLink);
+    expect(heroLink).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("SAMPLE — DEMO ONLY")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Hide sample report" }));
+    expect(heroLink).toHaveFocus();
+    expect(heroLink).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("SAMPLE — DEMO ONLY")).not.toBeInTheDocument();
+  });
+
+  it("services page states the same tier rule", () => {
+    renderPage(<Services />);
+    expect(screen.getByText(/Your price is set by the larger of your two counts: up to 2 is Small, 3 is Medium, 4–5 is Large\./)).toBeInTheDocument();
+  });
+});
+
+describe("fix8 — clarity: no jargon in client-facing copy", () => {
+  it("homepage, services, about, areas, faq and city pages have no calculator/sanitize/scope wording", () => {
+    renderPage(<Index />);
+    assertNoJargon();
+    cleanup();
+    renderPage(<Services />);
+    assertNoJargon();
+    cleanup();
+    renderPage(<About />);
+    assertNoJargon();
+    cleanup();
+    renderPage(<Areas />);
+    assertNoJargon();
+    cleanup();
+    renderPage(<FAQ />);
+    assertNoJargon();
+    cleanup();
+    render(
+      <MemoryRouter initialEntries={["/areas/duluth"]}>
+        <HelmetProvider>
+          <Routes><Route path="/areas/:city" element={<CityPage />} /></Routes>
+        </HelmetProvider>
+      </MemoryRouter>
+    );
+    assertNoJargon();
+  });
+
+  it("FAQ and city copy data contain no calculator/sanitize/scope wording", () => {
+    for (const data of [JSON.stringify(FAQS), JSON.stringify(CITIES)]) {
+      expect(data).not.toMatch(/calculator/i);
+      expect(data).not.toMatch(/sanitiz/i);
+      expect(data).not.toMatch(/\bscope\b/i);
+    }
+  });
+
+  it("quote step 1 has no jargon in the price box", () => {
+    openQuote();
+    assertNoJargon();
+    fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+    expect(screen.getByText(/Your price is locked in when you send your request\./)).toBeInTheDocument();
+  });
+
+  it("quote step 2 summary has no scope wording", () => {
+    goToStep2();
+    assertNoJargon();
+    expect(screen.getByText("Your price:")).toBeVisible();
+  });
+});
+
+describe("fix8 — clarity: step-1 validation is never silent", () => {
+  it("empty ZIP explains how to see the price without a dead-end button", () => {
+    openQuote();
+    showServiceChoices();
+    fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
+    expect(screen.queryByRole("button", { name: "Choose a date" })).not.toBeInTheDocument();
+    expect(screen.getByText("Enter your ZIP code to see your price.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Your visit" })).not.toBeInTheDocument();
+  });
+
+  it("partial ZIP shows a helpful hint instead of a dead-end button", () => {
+    openQuote();
+    showServiceChoices();
+    fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
+    fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "300" } });
+    expect(screen.queryByRole("button", { name: "Choose a date" })).not.toBeInTheDocument();
+    expect(screen.getByText("Enter a 5-digit ZIP code, e.g. 30518.")).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Your visit" })).not.toBeInTheDocument();
+  });
+});
+
+describe("quote bathroom summary", () => {
+  it("uses full bathrooms only and links the applicable Terms", () => {
+    goToStep2();
+    // The home summary uses the plural for both counts.
+    expect(screen.getByText(/3 bedrooms · 2 full bathrooms · ZIP 30024/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Half bathrooms")).not.toBeInTheDocument();
+    fillStep2();
+
+    expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "/terms");
+  });
+});

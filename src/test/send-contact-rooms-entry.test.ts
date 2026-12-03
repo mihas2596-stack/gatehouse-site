@@ -1,0 +1,287 @@
+// @vitest-environment node
+// send-contact: rooms are generated from THIS booking (bedrooms,
+// bathrooms, half baths, extra zones) and the quote-time entry choice is
+// stored on the visit row — never as a secret.
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import handler from "../../api/send-contact-email";
+
+vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-30T00:00:00Z"));
+
+type Row = Record<string, unknown>;
+let inserts: Row[];
+let resendCalls: unknown[];
+let contactEvents: Row[];
+
+function res() {
+  return {
+    code: 0,
+    body: {} as Record<string, unknown>,
+    status(code: number) { this.code = code; return this; },
+    json(body: Record<string, unknown>) { this.body = body; },
+    setHeader: vi.fn(),
+    end: vi.fn(),
+  };
+}
+
+const base = (over: Record<string, unknown> = {}) => ({
+  request_id: "123e4567-e89b-42d3-a456-426614174000",
+  name: "Test Person",
+  email: "test@example.com",
+  phone: "7705550100",
+  service: "Standard cleaning",
+  date: "2027-01-15",
+  time: "midday",
+  message: "3 bed · 2 full bath · 1 half bath",
+  extra_zones: "Home office",
+  bedrooms: "3",
+  bathrooms: "2.5",
+  full_baths: "2",
+  half_baths: "1",
+  zip: "30024",
+  address: "123 Test St, Sugar Hill, GA 30024",
+  price: "189",
+  frequency: "every2weeks",
+  service_key: "standard",
+  cleaned_recently: true,
+  addons: { insideOven: false, insideFridge: false, insideCabinets: false, interiorWindows: 0, pets: false },
+  source: "quote",
+  terms_consent: true,
+  photo_consent: true,
+  sms_consent: false,
+  entry_method: "arrange_before",
+  entry_detail: "lockbox",
+  entry_notes: "Park in driveway",
+  ...over,
+});
+
+beforeEach(() => {
+  vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+  vi.stubEnv("RESEND_API_KEY", "re_test");
+  vi.stubEnv("SUPABASE_URL", "https://test.supabase.co");
+  vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-key");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  inserts = [];
+  contactEvents = [];
+  resendCalls = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
+    const u = new URL(String(url));
+    const method = init?.method ?? "GET";
+    const okRes = (data: unknown) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
+    if (u.hostname === "api.resend.com") {
+      resendCalls.push(JSON.parse(String(init?.body ?? "{}")));
+      return okRes({ id: "email-1" });
+    }
+    if (u.hostname === "test.supabase.co") {
+      if (u.pathname.includes("/rest/v1/gh_visits")) {
+        if (method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Row;
+          inserts.push(body);
+          return okRes([{ id: "visit-1" }]);
+        }
+        return okRes([]);
+      }
+      if (u.pathname.includes("/rest/v1/gh_events") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Row;
+        if (body.event === "client_contact") contactEvents.push(body);
+        return okRes([{ id: 1 }]);
+      }
+      return okRes([]);
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  }));
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+const call = async (body: Record<string, unknown>) => {
+  const r = res();
+  await (handler as unknown as (req: unknown, res: unknown) => Promise<void>)(
+    { method: "POST", headers: { origin: "https://www.gatehousehomecleaning.com" }, body }, r as never,
+  );
+  return r;
+};
+
+const roomNames = () =>
+  ((inserts[0]?.["checklist"] as { rooms?: { name: string }[] } | undefined)?.rooms ?? []).map((rm) => rm.name);
+
+describe("booking lead time", () => {
+  beforeEach(() => {
+    // Friday, 11:59 p.m. in Atlanta. UTC has already reached Saturday.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-05T04:59:00Z"));
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("stores a Saturday request submitted on Friday night as pending", async () => {
+    const r = await call(base({ date: "2026-12-05" }));
+    expect(r.code).toBe(200);
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]).toMatchObject({ visit_date: "2026-12-05", status: "requested" });
+  });
+
+  it.each(["2026-12-04", "2026-12-03"])("rejects today or earlier (%s) before storage or delivery", async (date) => {
+    const r = await call(base({ date }));
+    expect(r.code).toBe(400);
+    expect(r.body.errors).toHaveProperty("date");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("send-contact rooms and entry", () => {
+  it("customer email shows readable request details and the complete payment rule", async () => {
+    const r = await call(base());
+    expect(r.code).toBe(200);
+    const email = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"))!;
+    expect(email).toBeDefined();
+    expect(email.text).toContain("Friday, January 15, 2027");
+    expect(email.text).toContain("11 AM–2 PM ET");
+    expect(email.text).toContain("Frequency: Every other week");
+    expect(email.html).toContain("<br>Arrival preference:");
+    expect(email.html).toContain("next scheduled billing time");
+    expect(email.html).toContain("closing the issue does not restart it");
+    expect(email.html).toContain("Your visit");
+    expect(String(email.html).match(/<table /g)).toHaveLength(1);
+  });
+
+  it("generates one room per bedroom/bathroom plus extra zones, and stores the entry choice", async () => {
+    const r = await call(base());
+    expect(r.code).toBe(200);
+    expect(r.body["ok"]).toBe(true);
+    expect(inserts).toHaveLength(1);
+    expect(roomNames()).toEqual([
+      "Kitchen",
+      "Bathroom 1", "Bathroom 2",
+      "Bedroom 1", "Bedroom 2", "Bedroom 3",
+      "Half bathroom",
+      "Living room",
+      "Home office",
+    ]);
+    expect(inserts[0]["entry_method"]).toBe("arrange_before");
+    expect(inserts[0]["entry_detail"]).toBe("lockbox");
+    expect(inserts[0]["entry_notes"]).toBe("Park in driveway");
+    // Extension bug #4: the owner IS notified at creation now — a
+    // standard quote no longer waits for the card. Owner notice +
+    // customer confirmation.
+    expect(resendCalls).toHaveLength(2);
+    const ownerEmail = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("nikolajmihasenok@gmail.com"))!;
+    expect(ownerEmail).toBeDefined();
+    expect(String(ownerEmail.html)).toContain("Park in driveway");
+    const customerEmail = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"))!;
+    expect(String(customerEmail.text ?? "")).not.toContain("Park in driveway");
+  });
+
+  it("splits extra zones instead of minting one-letter rooms, and falls back without counts", async () => {
+    const r = await call(base({
+      bedrooms: "", bathrooms: "", full_baths: "", half_baths: "",
+      extra_zones: "Home office, Garage",
+      entry_method: "home", entry_detail: undefined, entry_notes: "",
+    }));
+    expect(r.code).toBe(200);
+    expect(roomNames()).toEqual(["Kitchen", "Bathrooms", "Bedrooms", "Living room", "Home office", "Garage"]);
+    expect(roomNames().every((n) => n.length > 1)).toBe(true);
+    expect(inserts[0]["entry_method"]).toBe("home");
+    // A detail without arrange_before is dropped, not stored stale.
+    expect(inserts[0]["entry_detail"]).toBe(null);
+  });
+
+  it("a single bedroom/bathroom stays singular", async () => {
+    const r = await call(base({
+      bedrooms: "1", bathrooms: "1", full_baths: "1", half_baths: "0",
+      extra_zones: "", entry_method: "decide_later",
+    }));
+    expect(r.code).toBe(200);
+    expect(roomNames()).toEqual(["Kitchen", "Bathroom", "Bedroom", "Living room"]);
+    expect(inserts[0]["entry_method"]).toBe("decide_later");
+  });
+});
+
+describe("LB-04 — bad room counts are refused, big homes are a custom quote", () => {
+  it("bedrooms 'abc' is a 400, not a booking with the browser price", async () => {
+    const r = await call(base({ bedrooms: "abc" }));
+    expect(r.code).toBe(400);
+    expect(r.body["errors"]).toBeDefined();
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("a negative bathroom count is a 400", async () => {
+    const r = await call(base({ bathrooms: "-1" }));
+    expect(r.code).toBe(400);
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("7 bedrooms is a custom quote: 200, no server price, no price in the token", async () => {
+    const r = await call(base({ bedrooms: "7", bathrooms: "4", full_baths: "4", half_baths: "0" }));
+    expect(r.code).toBe(200);
+    expect(r.body["needs_custom_quote"]).toBe(true);
+    expect(r.body["server_first"]).toBeUndefined();
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0]["amount_cents"]).toBeNull();
+    const notice = (resendCalls as Row[]).find((mail) => JSON.stringify(mail.to).includes("test@example.com"));
+    expect(notice?.subject).toContain("custom cleaning quote");
+    expect(notice?.text).toContain("before you choose a card");
+    expect(notice?.text).not.toContain("/save-card");
+    expect(notice?.html).not.toContain("Save my card");
+
+  });
+});
+
+describe("LB-42 — empty full_baths falls back as full + half/2, not as the decimal", () => {
+  it("bathrooms '3' with 2 half baths is 2 full baths, not 3", async () => {
+    const r = await call(base({
+      bedrooms: "3", bathrooms: "3", full_baths: "", half_baths: "2",
+    }));
+    expect(r.code).toBe(200);
+    expect(roomNames()).toEqual([
+      "Kitchen",
+      "Bathroom 1", "Bathroom 2",
+      "Bedroom 1", "Bedroom 2", "Bedroom 3",
+      "Half bathroom 1", "Half bathroom 2",
+      "Living room",
+      "Home office",
+    ]);
+  });
+});
+
+describe("booking contact persistence", () => {
+  it("keeps the submitted phone on the same visit without putting it in the client token", async () => {
+    const r = await call(base({ phone: "(770) 555-0100" }));
+    expect(r.code).toBe(200);
+    expect(contactEvents).toEqual([expect.objectContaining({
+      visit_id: "visit-1", event: "client_contact", detail: { phone: "7705550100" },
+    })]);
+  });
+});
+
+
+describe("short request confirmation and exact displayed price", () => {
+  afterEach(() => vi.useRealTimers());
+  it.each([
+    ["Friday for Saturday", "2026-12-04T20:00:00Z", "2026-12-05", "morning", false],
+    ["weekday morning", "2026-12-07T20:00:00Z", "2026-12-08", "morning", false],
+    ["ordinary later date", "2026-12-07T20:00:00Z", "2026-12-14", "", true],
+  ])("%s stays pending and uses one private destination", async (_label, submitted, date, time, keepDeadline) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(submitted));
+    const r = await call(base({ date, time, entry_method: undefined, entry_detail: undefined, entry_notes: undefined, reviewed_price_cents: 18900 }));
+    expect(r.code).toBe(200);
+    expect(r.body).toMatchObject({ created: true, server_first: "189" });
+    expect(inserts[0]).toMatchObject({ status: "requested", entry_method: null, entry_detail: null, entry_notes: null });
+    const email = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"));
+    for (const body of [email?.text, email?.html]) {
+      if (keepDeadline) expect(body).toContain("Tuesday, December 8 at 6:00 PM ET");
+      else {
+        expect(body).toContain("We’ll email you if we can confirm your requested date.");
+        expect(body).not.toMatch(/6:00 PM ET|within one business day/);
+      }
+      expect(body).toMatch(/\/visit\?bt=/);
+    }
+  });
+
+  it("rejects a new stale-price request before creating a visit or sending mail", async () => {
+    const r = await call(base({ reviewed_price_cents: 14900 }));
+    expect(r.code).toBe(409);
+    expect(r.body.errors).toHaveProperty("price");
+    expect(inserts).toHaveLength(0);
+    expect(resendCalls).toHaveLength(0);
+  });
+});
