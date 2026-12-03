@@ -84,6 +84,7 @@ const Cleaner = () => {
     const el = roomRefs.current[name];
     if (!el) return;
     const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    el.querySelector<HTMLElement>(":scope > summary")?.focus({ preventScroll: true });
     el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
   }, []);
   const [checklist, setChecklist] = useState<Checklist>({ rooms: [] });
@@ -574,6 +575,10 @@ const Cleaner = () => {
   // normally happen; this is the backstop.)
   const unfinished = checklist.rooms.filter((r) => roomNeeds(r, photos, v.no_photo_zones));
   const notReadyCount = unfinished.length;
+  const selectRoom = (name: string) => { setOpenRoom(name); requestAnimationFrame(() => scrollToRoom(name)); };
+  const roomHasFailedUpload = (name: string) => Object.values(uploads).some((u) => u.room === name && u.status === "error");
+  const roomAwaitingOwner = (room: Checklist["rooms"][number]) =>
+    skipNeedsOwner(room, checklist.concerns) || !!checklist.concerns?.some((c) => c.room === room.name && !c.decision);
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
   const waitingForOwner = checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
@@ -912,17 +917,18 @@ const Cleaner = () => {
 
         {!locked && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
           <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
-          <p className="mt-2">Rooms ready: {checklist.rooms.length - notReadyCount} of {checklist.rooms.length}</p>
-          <p className="mt-1 text-muted-foreground">Open any booked room. Check the work, choose one result, and add an after photo where allowed.</p>
+          <p className="mt-2 font-semibold" aria-live="polite">Rooms ready: {checklist.rooms.length - notReadyCount} of {checklist.rooms.length}</p>
+          <progress className="mt-1 h-2 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={checklist.rooms.length - notReadyCount} />
+          <p className="mt-1 text-sm text-muted-foreground">Choose any room. You can reopen it at any time.</p>
         </div>}
         {!locked && checklist.rooms.map((room, i) => {
           const open = openRoom === undefined ? i === 0 : openRoom === room.name;
-          const selectRoom = (name: string) => { setOpenRoom(name); requestAnimationFrame(() => scrollToRoom(name)); };
-          const next = checklist.rooms[i + 1];
+          const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
+            .find((candidate) => !roomAwaitingOwner(candidate) && (unfinished.includes(candidate) || roomHasFailedUpload(candidate.name)));
           return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
             photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} concerns={checklist.concerns ?? []}
-            busy={busy} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
+            busy={busy} awaitingOwner={roomAwaitingOwner(room)} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
             upload={(kind, file) => void uploadPhoto(room.name, kind, file)} uploads={uploads} retry={retryUpload} dismiss={dismissUpload}
             remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
         })}
@@ -961,7 +967,10 @@ const Cleaner = () => {
             )}
             {Object.values(uploads).some((u) => u.status === "error") && (
               <p className="text-base text-destructive mt-4" role="alert">
-                Some photos failed to upload — retry them above before finishing, or they will not be in the report.
+                Photos not uploaded:{" "}
+                {checklist.rooms.filter((room) => roomHasFailedUpload(room.name)).map((room) => (
+                  <button key={room.name} type="button" className="mr-2 min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}</button>
+                ))}
               </p>
             )}
             {Object.values(uploads).some((u) => u.status === "working") && (
@@ -973,7 +982,7 @@ const Cleaner = () => {
               <h2 className="font-heading text-xl font-bold">3. Finish your job</h2>
               <p className="my-2">Gather your supplies and secure the home as instructed.</p>
               {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
-              {unfinished.map((room) => <p key={room.name}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</p>)}
+              {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}</button>: {roomNeeds(room, photos, v.no_photo_zones)}</p>)}
               {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {allRoomsReady && !uploadingCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
             </div>
