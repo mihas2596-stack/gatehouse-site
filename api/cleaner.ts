@@ -49,7 +49,7 @@ import { cleanerLinkSecretCandidates, verifyCleanerLinkV2 } from "./_cleaner_lin
 import { isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS } from "./_photo_policy.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
-import { reportEmail } from "./_email_copy.js";
+import { emailReviewDeadline, reportEmail } from "./_email_copy.js";
 import { cleanerEntryView, deleteAccess, loadAccess } from "./_visit_access.js";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
 
@@ -900,7 +900,8 @@ async function publishReportToClient(
     const renderedReportEmail = reportEmail({
       firstName, link,
       amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
-      deadline: "", autoChargeBlocked: visit.issue_ever === true || visit.issue_open === true ||
+      deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
+      autoChargeBlocked: visit.issue_ever === true || visit.issue_open === true ||
         meta["gh_issue_ever"] === "1" || (await dbSelect<{ id: number }>("gh_events", `visit_id=eq.${visit.id}&event=eq.issue_opened&limit=1`)).length > 0,
     });
     try {

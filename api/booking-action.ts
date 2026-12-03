@@ -38,7 +38,7 @@ import { isOwnerAuth } from "./_owner_auth.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
-import { emailDate, emailArrivalWindow, emailDocument, reportEmail } from "./_email_copy.js";
+import { emailDate, emailArrivalWindow, emailDocument, emailReviewDeadline, reportEmail } from "./_email_copy.js";
 import { ownerNotificationEmail, ownerRequestEmailBody } from "./_owner_email.js";
 import { paymentBasis, issueStateFrom, clientApprovedEvent, latestIssueDecision } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
@@ -3598,15 +3598,11 @@ export default async function handler(req: Req, res: Res) {
             ts: Math.floor(Date.now() / 1000),
           });
           const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
-          const deadline = new Intl.DateTimeFormat("en-US", {
-            timeZone: "America/New_York",
-            weekday: "short", month: "short", day: "numeric",
-            hour: "numeric", minute: "2-digit", timeZoneName: "short",
-          }).format(new Date(Date.parse(sentAt) + 24 * 3600 * 1000));
           const renderedReportEmail = reportEmail({
             firstName, link,
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
-            deadline: visitRow?.checklist?.rooms?.some((r) => r.result) ? "" : deadline, autoChargeBlocked: row ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",
+            deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
+            autoChargeBlocked: row ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",
           });
           try {
             const resp = await sendReportEmail(visitRow?.id ?? "", visitRow?.checklist ?? null, sentAt, RESEND_API_KEY, JSON.stringify({

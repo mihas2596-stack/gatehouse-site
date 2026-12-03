@@ -1,3 +1,4 @@
+import { emailDate } from "../../api/_email_copy";
 // @vitest-environment node
 // Extension bug #4: the owner notification about a new quote.
 // A quote whose client never saves a card used to notify the owner
@@ -215,8 +216,9 @@ describe("owner notification for a new quote", () => {
     expect(owner.html).toContain("123 Test Street");
     expect(owner.html).toContain("Sugar Hill");
     expect(owner.html).toContain("Standard cleaning");
-    expect(owner.html).toContain(body["date"] as string);
+    expect(owner.html).toContain(emailDate(String(body["date"])));
     expect(owner.html).toContain("Open request");
+    expect(owner.html.match(/<a href=/g)).toHaveLength(1);
     expect(owner.html).toContain(`href="${OWNER_URL}?visit=${VISIT_ID}"`);
     expect(owner.text).toContain(`${OWNER_URL}?visit=${VISIT_ID}`);
     expect(owner.html).not.toMatch(/ol1\.|os1\.|adm-secret/);
@@ -263,6 +265,26 @@ describe("owner notification for a new quote", () => {
     expect(resendCalls).toHaveLength(1);
     expect(resendCalls[0].html).toContain(`${OWNER_URL}?visit=${VISIT_ID}`);
     expect(resendCalls[0].text).toContain(`${OWNER_URL}?visit=${VISIT_ID}`);
+  });
+
+  it("asks for scope review, not assignment, after a test card becomes ready", async () => {
+    events.push({ visit_id: VISIT_ID, booking_id: "test-bid", event: "scope_review", detail: { reasons: "review" } });
+    const args = { id: VISIT_ID, booking_id: "test-bid", status: "requested",
+      service: "Standard", visit_date: serviceDate(), amount_cents: 149, is_test: true };
+    await notifyOwnerCardReady(args);
+    await notifyOwnerCardReady(args);
+    expect(resendCalls).toHaveLength(1);
+    expect(resendCalls[0].subject).toBe("[Test] Card ready — review request");
+    expect(resendCalls[0].text).toContain("Review the scope before confirming.");
+    expect(resendCalls[0].text).not.toMatch(/Assign a cleaner/i);
+    expect(resendCalls[0].html.match(/<a href=/g)).toHaveLength(1);
+  });
+
+  it("uses the custom pricing action before scheduling a visit", async () => {
+    await notifyOwnerCardReady({ id: VISIT_ID, booking_id: "test-bid", status: "requested",
+      service: "Standard", visit_date: serviceDate(), amount_cents: null });
+    expect(resendCalls[0].subject).toBe("Card ready — prepare custom price");
+    expect(resendCalls[0].text).not.toMatch(/Assign a cleaner/i);
   });
 
   it("keeps the first customer and owner emails on the preview branch", async () => {

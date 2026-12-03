@@ -41,6 +41,7 @@ export type OwnerRequestNotice = {
   amountCents?: number | null;
   bookingId?: string | null;
   isTest?: boolean | null;
+  reducedPrice?: boolean;
   scopeReview?: boolean;
   scopeReasons?: string | null;
   needsCustomQuote?: boolean;
@@ -50,7 +51,7 @@ export type OwnerRequestNotice = {
 };
 
 export function ownerRequestEmailBody(n: OwnerRequestNotice): { subject: string; html: string; text: string } {
-  const heading = n.isTest ? "Test cleaning request" : "New cleaning request";
+  const heading = n.isTest ? "TEST BOOKING — cleaning request" : "New cleaning request";
   const next = n.needsCustomQuote
     ? "Review the scope and send a custom price before confirming."
     : n.scopeReview ? "Review the scope before confirming."
@@ -64,6 +65,7 @@ export function ownerRequestEmailBody(n: OwnerRequestNotice): { subject: string;
     n.window && `Arrival preference: ${emailArrivalWindow(n.window)}`,
     n.address && `Address: ${n.address}`,
     n.amountCents != null && `Server-verified estimate: $${(n.amountCents / 100).toFixed(2)}`,
+    n.reducedPrice && !n.isTest && "Public test pricing applies; this is a regular request.",
     n.scopeReview && n.scopeReasons && `Scope: ${n.scopeReasons}`,
     n.extraZones && `Extra areas: ${n.extraZones}`,
     ...Object.entries(n.attribution ?? {}).map(([key, value]) => `${key}: ${value}`),
@@ -72,9 +74,9 @@ export function ownerRequestEmailBody(n: OwnerRequestNotice): { subject: string;
   const text = `${heading}\n\n${next}\n\n${details}\n\nOpen request: ${url}\n\nGatehouse Home Cleaning\n`;
   const html = emailDocument({
     firstName: "Gatehouse", heading, paragraphs: [next, details],
-    action: { url, label: "Open request" }, linkNote: false,
+    action: { url, label: "Open request" }, linkNote: false, supportNote: false,
   });
-  const subject = `${n.isTest ? "[Test] " : ""}New quote request — ${n.name || n.bookingId || "review"}${n.date ? `, ${emailDate(n.date)}` : ""}`;
+  const subject = `New quote request${n.isTest ? " [TEST]" : ""} — ${n.name || n.bookingId || "review"}${n.date ? `, ${emailDate(n.date)}` : ""}`;
   return { subject, html, text };
 }
 
@@ -118,7 +120,7 @@ export async function notifyOwnerCardReady(visit: ReadyVisit | null): Promise<vo
       to: [ownerNotificationEmail()],
       subject: `${visit.is_test ? "[Test] " : ""}${heading}`,
       text: `${heading}\n\n${details}\n\n${nextStep}\n\nOpen request: ${url}`,
-      html: emailDocument({ firstName: "Gatehouse", heading, paragraphs: [nextStep, details], action: { url, label: "Open request" }, linkNote: false }),
+      html: emailDocument({ firstName: "Gatehouse", heading, paragraphs: [nextStep, details], action: { url, label: "Open request" }, linkNote: false, supportNote: false }),
     }),
     signal: AbortSignal.timeout(5000),
   });

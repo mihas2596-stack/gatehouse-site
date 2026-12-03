@@ -44,10 +44,10 @@ export function reportEmail(options: {
 }): { text: string; html: string } {
   const amount = options.amount || "the visit amount shown on your report";
   const paragraphs = [
-    `If everything looks good, choose "Approve & pay" to charge your card ${amount} immediately.`,
+    `If everything looks good, choose "Approve & pay". This charges your card ${amount} immediately.`,
     options.autoChargeBlocked
       ? "Automatic charging is blocked for this visit. It won’t restart on its own."
-      : `You have 24 hours to review. If you take no action, we’ll charge at the next scheduled billing time after that window.${options.deadline ? ` Review by ${options.deadline} (Atlanta time).` : ""}`,
+      : `You have 24 hours to review. If you don’t approve or report an issue, we’ll charge at the next scheduled billing time after that window.${options.deadline ? ` Review by ${options.deadline} (Atlanta time).` : ""}`,
     'Something missed? Choose "Report an issue" on Your visit within the review window. This blocks automatic charging; it does not resume on its own.',
   ];
   const heading = "Your cleaning report is ready";
@@ -57,13 +57,17 @@ export function reportEmail(options: {
   };
 }
 
+export function emailReviewDeadline(deadlineMs: number): string {
+  return Number.isFinite(deadlineMs) ? new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  }).format(deadlineMs) : "";
+}
+
 export function reportReminderEmail(options: {
   firstName: string; link: string; issueDeadlineMs: number; nowMs: number;
 }): { text: string; html: string } {
-  const deadline = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric",
-    hour: "numeric", minute: "2-digit", timeZoneName: "short",
-  }).format(options.issueDeadlineMs);
+  const deadline = emailReviewDeadline(options.issueDeadlineMs);
   const heading = "Your cleaning report is waiting";
   const remaining = options.nowMs < options.issueDeadlineMs;
   const paragraphs = [
@@ -71,7 +75,7 @@ export function reportReminderEmail(options: {
     remaining
       ? `Review by ${deadline} (Atlanta time). Choose "Report an issue" in time to stop automatic payment; it won’t restart on its own.`
       : 'The 24-hour review period has ended. If something is wrong, open Your visit for available options.',
-    "If you took no action within 24 hours, automatic payment can run at the next scheduled billing time after the review period.",
+    "If you didn’t approve or report an issue within 24 hours, automatic payment can run at the next scheduled billing time after the review period.",
   ];
   return {
     text: `Hi ${options.firstName},\n\n${heading}.\n\n${paragraphs.join("\n\n")}\n\nYour visit: ${options.link}\n\nGatehouse Home Cleaning\n`,

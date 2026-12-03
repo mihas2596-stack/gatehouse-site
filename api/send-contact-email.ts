@@ -1153,9 +1153,11 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
     // inquiry) the email IS the record, so a failed send still fails the
     // submission.
     const quoteNotice = isQuote ? ownerRequestEmailBody({
-      visitId: visitRowId, name, email, phone, service, date, window: time, address,
+      visitId: visitRowId, name, email, phone, service, date, window: time,
+      address: [address, city && !address?.toLowerCase().includes(city.toLowerCase()) ? city : null,
+        zip && !address?.includes(zip) ? zip : null].filter(Boolean).join(", "),
       amountCents: serverFirst && Number.isFinite(Number(serverFirst)) ? Math.round(Number(serverFirst) * 100) : null,
-      bookingId, isTest: testScale || cutScale, scopeReview: scope_review, scopeReasons: scope_reasons,
+      bookingId, isTest: testScale, reducedPrice: testScale || cutScale, scopeReview: scope_review, scopeReasons: scope_reasons,
       needsCustomQuote, extraZones: extra_zones, attribution: parsed.data.attribution,
     }) : null;
     let ownerEmailSent = false;
@@ -1291,7 +1293,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           : cardOnFile
           ? "Choose a card on Your visit. $0 today."
           : "Save a card through Stripe on Your visit. $0 today.";
-        const payment = "After cleaning, approve the photo report to pay. If you take no action within 24 hours, we’ll charge at the next scheduled billing time after that window. Choose \"Report an issue\" within 24 hours to stop automatic payment; closing the issue does not restart it.";
+        const payment = "After cleaning, approve the photo report to pay. If you don’t approve or report an issue within 24 hours, we’ll charge at the next scheduled billing time after that window. Choose \"Report an issue\" within 24 hours to stop automatic payment; closing the issue does not restart it.";
         const paragraphs = [
           nextStep,
           requestLines,
