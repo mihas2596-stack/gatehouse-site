@@ -157,6 +157,35 @@ async function dbSelectPaged<T>(
   }
 }
 
+const EMAIL_EVENTS = [
+  "owner_notification", "owner_notification_failed",
+  "confirmation_email_sent", "confirmation_email_failed",
+] as const;
+type EmailStatus = "sent" | "failed" | null;
+type VisitEmailStatuses = { owner_notification: EmailStatus; confirmation_email: EmailStatus };
+const NO_EMAIL_STATUSES: VisitEmailStatuses = { owner_notification: null, confirmation_email: null };
+
+async function loadVisitEmailStatuses(ids: string[]) {
+  const statuses = new Map<string, VisitEmailStatuses>();
+  if (ids.length === 0) return { ok: true, truncated: false, statuses };
+  // Restrict the read to these four outcomes and never fetch message
+  // details. The event id breaks timestamp ties across pages.
+  const result = await dbSelectPaged<{ visit_id: string; event: typeof EMAIL_EVENTS[number] }>(
+    "gh_events",
+    `select=visit_id,event&visit_id=in.(${ids.join(",")})&event=in.(${EMAIL_EVENTS.join(",")})&order=created_at.desc,id.desc`,
+  );
+  for (const row of result.rows) {
+    const status = statuses.get(row.visit_id) ?? { ...NO_EMAIL_STATUSES };
+    if (row.event === "owner_notification" || row.event === "owner_notification_failed") {
+      status.owner_notification ??= row.event === "owner_notification" ? "sent" : "failed";
+    } else if (row.event === "confirmation_email_sent" || row.event === "confirmation_email_failed") {
+      status.confirmation_email ??= row.event === "confirmation_email_sent" ? "sent" : "failed";
+    }
+    statuses.set(row.visit_id, status);
+  }
+  return { ok: result.ok, truncated: result.truncated, statuses };
+}
+
 // (Removed: hasPaymentFailed treated any historical payment_failed event
 // as a current failure. Detail and list now compute it from the journal
 // with currentPaymentFailed, which weighs a later payment_succeeded and
@@ -298,18 +327,8 @@ export default async function handler(req: Req, res: Res) {
       const reportEmailEvents = (events as { event: string; detail: { email_sent?: boolean } | null; created_at: string }[])
         .filter((e) => e.event === "report_sent")
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-      // Confirmation-email status after the latest confirmation: the
-      // owner panel shows it next to the Schedule block, with a resend
-      // action when delivery failed. Event names only — no addresses.
-      const confirmEmailEvents = (events as { event: string; created_at: string }[])
-        .filter((e) => e.event === "confirmation_email_sent" || e.event === "confirmation_email_failed")
-        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-      // Owner-notification status after the latest request: the owner
-      // panel shows it next to the request, with a resend action when
-      // delivery failed. Event names only — no addresses.
-      const ownerNotifEvents = (events as { event: string; created_at: string }[])
-        .filter((e) => e.event === "owner_notification" || e.event === "owner_notification_failed")
-        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+      const emailStatuses = await loadVisitEmailStatuses([visitId]);
+      if (!emailStatuses.ok) return json(502, { ok: false, error: "db_error" });
       const entryRow = await loadAccess(visitId);
       const entryReminderSent = journalEvents.some((e) => e.event === "entry_reminder_sent");
       return json(200, {
@@ -353,16 +372,7 @@ export default async function handler(req: Req, res: Res) {
             : reportEmailEvents[0]?.detail?.email_sent === true
               ? "sent"
               : "failed",
-          confirmation_email: confirmEmailEvents[0]?.event === "confirmation_email_sent"
-            ? "sent"
-            : confirmEmailEvents[0]?.event === "confirmation_email_failed"
-              ? "failed"
-              : null,
-          owner_notification: ownerNotifEvents[0]?.event === "owner_notification"
-            ? "sent"
-            : ownerNotifEvents[0]?.event === "owner_notification_failed"
-              ? "failed"
-              : null,
+          ...(emailStatuses.statuses.get(visitId) ?? NO_EMAIL_STATUSES),
         },
         photos: photosWithUrls,
         events,
@@ -593,6 +603,9 @@ export default async function handler(req: Req, res: Res) {
         if (ph) clientPhone.set(c.visit_id, ph);
       }
     }
+    const emailStatuses = await loadVisitEmailStatuses(ids);
+    if (!emailStatuses.ok) return json(502, { ok: false, error: "db_error" });
+    signalsTruncated ||= emailStatuses.truncated;
     return json(200, {
       ok: true,
       // L5: explicit total + page size, so the panel can show
@@ -618,6 +631,7 @@ export default async function handler(req: Req, res: Res) {
         );
         return {
           ...annotateVisit(v, opened.get(v.id) ?? null),
+          ...(emailStatuses.statuses.get(v.id) ?? NO_EMAIL_STATUSES),
           photo_count: counts.get(v.id) ?? 0,
           issue_photo_count: issuePhotoCounts.get(v.id) ?? 0,
           payment_failed: failed.has(v.id),

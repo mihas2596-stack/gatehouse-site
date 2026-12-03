@@ -90,7 +90,7 @@ type Visit = {
   proposed_pending?: boolean;
   confirmation_email?: string | null;
   // Extension bug #4: the owner-notification status for a new request
-  // ("sent" / "failed" / null) — the detail view derives it from the
+  // ("sent" / "failed" / null) — the owner API derives it from the
   // owner_notification / owner_notification_failed journal events.
   owner_notification?: string | null;
   paid_at: string | null;
@@ -107,8 +107,8 @@ type QueueAction = { order: number; label: string; reason: string; focus: FocusB
 const topQueueAction = (v: Visit): QueueAction | null => {
   if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
   if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
-  if (v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
-  if (v.confirmation_email === "failed") return { order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.", focus: "schedule" };
+  if (v.status === "requested" && v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
+  if (v.visit_confirmed && !["cancelled", "paid", "refunded"].includes(v.status) && v.confirmation_email === "failed") return { order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.", focus: "schedule" };
   if (["cancelled", "paid", "refunded"].includes(v.status)) return null;
   if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
   if (v.payment_failed) return { order: 2, label: "Review payment", reason: "A payment attempt failed.", focus: "payment" };
