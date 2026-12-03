@@ -2,7 +2,7 @@ import { useState, type RefCallback } from "react";
 import { Camera, ImagePlus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { photoBlocked } from "@/lib/photoPolicy";
-import { roomNeeds, roomResults, skipNeedsOwner, type ChecklistRoom, type CleanerConcern, type RoomResult } from "../../api/_room_report";
+import { roomNeeds, roomResults, type ChecklistRoom, type CleanerConcern, type RoomResult } from "../../api/_room_report";
 
 export type CleanerPhoto = { id: string; room: string; kind: string; note: string | null; created_at: string; url: string | null; thumb_url?: string | null };
 export type UploadState = { room: string; kind: "before" | "after"; label: string; status: "working" | "error"; error?: string; file?: File; uploaded?: { path: string; blob: Blob } };
@@ -44,10 +44,10 @@ function ConcernForm({ room, concerns, disabled, send }: {
   </div>;
 }
 
-export default function CleanerRoom({ room, index, total, open, setOpen, roomRef, photos, zones, concerns, busy,
+export default function CleanerRoom({ room, index, total, open, setOpen, roomRef, photos, zones, concerns, busy, awaitingOwner,
   update, upload, uploads, retry, dismiss, remove, contact, next }: {
   room: ChecklistRoom; index: number; total: number; open: boolean; setOpen: () => void; roomRef: RefCallback<HTMLDetailsElement>;
-  photos: CleanerPhoto[]; zones: string | null; concerns: CleanerConcern[]; busy: boolean;
+  photos: CleanerPhoto[]; zones: string | null; concerns: CleanerConcern[]; busy: boolean; awaitingOwner: boolean;
   update: (changes: Partial<ChecklistRoom>) => void; upload: (kind: "before" | "after", file: File) => void;
   uploads: Record<string, UploadState>; retry: (id: string) => void; dismiss: (id: string) => void;
   remove: (p: CleanerPhoto) => void; contact: (c: CleanerConcern) => Promise<boolean>; next?: { name: string; open: () => void };
@@ -55,6 +55,11 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
   const bookedNoPhotos = photoBlocked(zones, room.name);
   const blocked = bookedNoPhotos || room.no_photos;
   const need = roomNeeds(room, photos, zones);
+  const roomUploads = Object.entries(uploads).filter(([, u]) => u.room === room.name);
+  const hasFailedUpload = roomUploads.some(([, u]) => u.status === "error");
+  const isUploading = roomUploads.some(([, u]) => u.status === "working");
+  const status = hasFailedUpload ? "Photo needs retry" : isUploading ? "Uploading photo" :
+    awaitingOwner ? "Approval needed" : need ? (room.result ? "Needs attention" : "Not started") : "Ready";
   const controls = (kind: "before" | "after") => {
     const after = kind === "after";
     return <div className="mt-2">
@@ -70,15 +75,12 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
         <input type="file" className="absolute inset-0 w-full cursor-pointer opacity-0" accept="image/*" capture={camera ? "environment" : undefined}
           multiple={!camera} disabled={busy} onChange={(e) => { for (const f of Array.from(e.target.files ?? [])) upload(kind, f); e.target.value = ""; }} />
       </label>)}</div>
-      {Object.entries(uploads).filter(([, u]) => u.room === room.name && u.kind === kind).map(([id, u]) => u.status === "working" ?
-        <p key={id} role="status">Uploading…</p> : <div key={id} role="alert" className="mt-2"><p>{u.error}</p>
-          {u.file && <Button variant="outline" onClick={() => retry(id)}>Retry</Button>} <Button variant="ghost" onClick={() => dismiss(id)}>Dismiss</Button></div>)}
     </div>;
   };
   return <details open={open} ref={roomRef} className="mt-4 scroll-mt-24 rounded-xl border border-border bg-card p-4">
     <summary aria-expanded={open} className="flex min-h-12 cursor-pointer flex-wrap items-center justify-between gap-2" onClick={(e) => { e.preventDefault(); setOpen(); }}>
       <span><strong className="block font-heading text-xl">{room.name}</strong><small>Room {index + 1} of {total}</small></span>
-      <span className="rounded bg-muted px-2 py-1">{room.result ? roomResults[room.result] : "Choose result"}</span>
+      <span className={`rounded px-2 py-1 text-sm font-semibold ${status === "Ready" ? "bg-primary/10 text-foreground" : "bg-muted"}`}>{status}</span>
     </summary>
     <p className="mt-3 text-sm text-muted-foreground">Check your work and fix anything you missed before choosing a result.</p>
     <ul className="mt-2 list-disc space-y-1 pl-5">{room.items.map((it, i) => <li key={i}>{it.label}</li>)}</ul>
@@ -97,7 +99,16 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
       <input type="checkbox" checked={!!room.no_photos} disabled={busy} onChange={(e) => update({ no_photos: e.target.checked })} />The client requested no photos here</label>}
     {!blocked && <>{room.result !== "skipped" && <div className="mt-3"><h3 className="font-semibold">After photo</h3>{controls("after")}</div>}
       <details className="mt-3"><summary className="min-h-11 cursor-pointer py-2">Existing damage before cleaning</summary>{controls("before")}</details></>}
+    {roomUploads.map(([id, u]) => u.status === "working" ?
+      <p key={id} role="status" className="mt-2">Uploading photo…</p> :
+      <div key={id} role="alert" className="mt-2 rounded-lg border p-3">
+        <p>{u.error || "Photo not uploaded."}</p>
+        {u.file && !blocked && (u.kind !== "after" || room.result !== "skipped") &&
+          <Button type="button" variant="outline" className="mt-1 min-h-11" disabled={busy} onClick={() => retry(id)}>Retry</Button>}
+        <Button type="button" variant="ghost" className="mt-1 min-h-11" disabled={busy} onClick={() => dismiss(id)}>Dismiss</Button>
+      </div>)}
     <ConcernForm room={room} concerns={concerns.filter((c) => c.room === room.name)} disabled={busy} send={contact} />
-    {!need && !skipNeedsOwner(room, concerns) && next && <Button variant="outline" className="mt-4 w-full min-h-12" onClick={next.open}>Next room — {next.name}</Button>}
+    {!need && !awaitingOwner && !hasFailedUpload && !isUploading && next &&
+      <Button type="button" variant="outline" className="mt-4 w-full min-h-12" onClick={next.open}>Next room — {next.name}</Button>}
   </details>;
 }

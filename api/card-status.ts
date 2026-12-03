@@ -506,7 +506,7 @@ async function maybeSendCardSavedEmail(
   const explainer = ownRow?.issue_ever || ownRow?.issue_open ? "Automatic payment stays off for this visit. You choose when to approve the report and pay." : "";
   const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${price}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
   const confirmed = ownRow?.status !== "cancelled" && ownEvents.some((e) => e.event === "visit_confirmed");
-  const nextStep = ownRow?.report_sent_at ? "Open your visit to review the cleaning report and payment status." : confirmed ? "Your cleaning is confirmed. Open your visit for the date, arrival window and cleaner." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
+  const nextStep = ownRow?.report_sent_at ? "Your report and payment status are on Your visit." : confirmed ? "Your cleaning is confirmed. Details are on Your visit." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
   const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${[nextStep, requestSummary, explainer].filter(Boolean).join("\n\n")}\n\nYour visit:\n${visitUrl}\n\nGatehouse Home Cleaning\n`;
   const html = emailDocument({
     firstName, heading: "Card saved — $0 charged today",

@@ -165,7 +165,8 @@ describe("send-contact rooms and entry", () => {
     expect(resendCalls).toHaveLength(2);
     const ownerEmail = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("nikolajmihasenok@gmail.com"))!;
     expect(ownerEmail).toBeDefined();
-    expect(String(ownerEmail.html)).toContain("Park in driveway");
+    expect(String(ownerEmail.html)).not.toContain("Park in driveway");
+    expect(String(ownerEmail.html)).toContain("Open request");
     const customerEmail = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"))!;
     expect(String(customerEmail.text ?? "")).not.toContain("Park in driveway");
   });
