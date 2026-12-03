@@ -1,3 +1,4 @@
+import { fillVisitDetails, showServiceChoices } from "./quote-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -27,17 +28,14 @@ const renderPage = (ui: React.ReactElement) =>
 const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
 
 const fillStep2 = () => {
-  for (const [label, value] of [["Your name *", "Test Person"], ["Email *", "test@example.com"], ["Phone *", "7705550100"], ["Street address *", "123 Test Street"], ["City *", "Sugar Hill"], ["State *", "GA"], ["Preferred date *", "2099-12-01"]]) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value } });
-  }
-  fireEvent.click(screen.getByRole("radio", { name: /I’ll be home/ }));
+  fillVisitDetails();
   fireEvent.click(screen.getByLabelText(/I agree to photos of the cleaned rooms/));
 };
 
 const goToStep2 = () => {
   openQuote();
   fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-  fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
   expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
 };
 
@@ -133,41 +131,40 @@ describe("fix8 — clarity: no jargon in client-facing copy", () => {
   it("quote step 2 summary has no scope wording", () => {
     goToStep2();
     assertNoJargon();
-    expect(screen.getAllByText("Your price:")).toHaveLength(2);
+    expect(screen.getByText("Your price:")).toBeVisible();
   });
 });
 
 describe("fix8 — clarity: step-1 validation is never silent", () => {
-  it("Continue with an empty ZIP shows a red error under the ZIP field", () => {
+  it("empty ZIP explains how to see the price without a dead-end button", () => {
     openQuote();
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter your ZIP code to see your price.");
+    expect(screen.queryByRole("button", { name: "Choose a date" })).not.toBeInTheDocument();
+    expect(screen.getByText("Enter your ZIP code to see your price.")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Your visit" })).not.toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByLabelText("ZIP code (service area check)"));
   });
 
-  it("Continue with a partial ZIP shows a red error under the ZIP field", () => {
+  it("partial ZIP shows a helpful hint instead of a dead-end button", () => {
     openQuote();
+    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "300" } });
-    fireEvent.click(screen.getByRole("button", { name: "Continue to visit details" }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Enter a 5-digit ZIP code, e.g. 30518.");
+    expect(screen.queryByRole("button", { name: "Choose a date" })).not.toBeInTheDocument();
+    expect(screen.getByText("Enter a 5-digit ZIP code, e.g. 30518.")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Your visit" })).not.toBeInTheDocument();
   });
 });
 
 describe("quote bathroom summary", () => {
-  it("uses full bathrooms only and links to the correct access terms", () => {
+  it("uses full bathrooms only and links the applicable Terms", () => {
     goToStep2();
-    // Group 1(b): the summary pluralises ("3 beds, 2 full baths") — the
-    // old singular-for-plural wording was the live-run finding.
-    expect(screen.getByText(/3 beds, 2 full baths · ZIP 30024/)).toBeInTheDocument();
+    // The home summary uses the plural for both counts.
+    expect(screen.getByText(/3 bedrooms · 2 full bathrooms · ZIP 30024/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Half bathrooms")).not.toBeInTheDocument();
     fillStep2();
-    fireEvent.click(screen.getByRole("button", { name: "Review my request" }));
-    expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
-    fireEvent.click(screen.getByText("View all details"));
-    expect(screen.getByRole("link", { name: "See how to arrange access" })).toHaveAttribute("href", "/terms#terms-4");
+
+    expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Terms" })).toHaveAttribute("href", "/terms");
   });
 });

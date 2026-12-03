@@ -1,3 +1,4 @@
+import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
 import { z } from "zod";
@@ -492,6 +493,7 @@ const ContactSchema = z.object({
   }).optional(),
   source: z.enum(["quote", "contact"]).default("contact"),
   terms_consent: z.boolean().optional(),
+  reviewed_price_cents: z.number().int().nonnegative().optional(),
   photo_consent: z.boolean().optional(),
   sms_consent: z.boolean().optional(),
   sms_version: z.string().max(30).optional(),
@@ -546,9 +548,7 @@ const corsHeaders = (origin: string | string[] | undefined): Record<string, stri
   return headers;
 };
 
-// Confirmation deadline promised to the customer: 6:00 PM Atlanta time on
-// the next business day (Mon-Fri). The same label is quoted in the card
-// confirmation email and on the visit pages, so every surface agrees.
+// Existing reply target for custom quotes only.
 export function confirmDeadlineLabel(from = new Date()): string {
   const tz = "America/New_York";
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -713,10 +713,10 @@ export default async function handler(req: Req, res: Res) {
     // Server-issued booking identity (quote bookings only). The HMAC-signed
     // token binds this booking to the card-saving step (/save-card?bt=...)
     // without a database. Signed with STRIPE_SECRET_KEY (inlined below, stateless).
+    let createdByThisCall = false;
     let bookingToken: string | null = null;
     let bookingId: string | null = null;
     let visitRowId: string | null = null;
-    let saveCardUrl: string | null = null;
     let visitUrl: string | null = null;
     // Server-verified first-visit price (recomputed, never the browser value).
     let serverFirst: string | undefined;
@@ -810,6 +810,10 @@ export default async function handler(req: Req, res: Res) {
         });
       }
       needsCustomQuote = !server;
+      const reviewed = parsed.data.reviewed_price_cents;
+      const priceChanged = reviewed !== undefined && (!server || Math.round(server.first_total * 100) !== reviewed);
+      const priceConflict = () => json(409, { ok: false, errors: { price: "Your price has changed. Refresh this page and review your total before sending your request." } });
+      if (priceChanged && !dbConfigured()) return priceConflict();
       let tokenPrice = (price ?? "").trim() || undefined;
       let tokenRecurring: string | undefined;
       if (server) {
@@ -904,7 +908,6 @@ export default async function handler(req: Req, res: Res) {
             `booking_id=eq.${encodeURIComponent(bookingId ?? "")}&visit_no=eq.1&limit=1`,
           );
           let visitRow = existingRows[0] ?? null;
-          let createdByThisCall = false;
           const naturalKey: NaturalBookingKey = {
             email: (email ?? "").trim().toLowerCase(),
             date: (date ?? "").trim(),
@@ -914,6 +917,7 @@ export default async function handler(req: Req, res: Res) {
             amountCents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
           };
           if (!visitRow) {
+            if (priceChanged) return priceConflict();
             // Natural-key dedup (L2): the bid above is new (fresh
             // request_id — a new tab or browser), but the booking itself
             // may already exist. An identical booking created within the
@@ -1063,7 +1067,6 @@ export default async function handler(req: Req, res: Res) {
           return json(503, { ok: false, error: "booking_save_failed" });
         }
       }
-      saveCardUrl = `${siteOrigin}/save-card?bt=${encodeURIComponent(bookingToken)}`;
       visitUrl = `${siteOrigin}/visit?bt=${encodeURIComponent(bookingToken)}`;
       log("booking", { bid: bookingId });
     }
@@ -1265,7 +1268,8 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
             }
           } catch { /* lookup is best-effort; the save-card email variant stays the default */ }
         }
-        const deadline = confirmDeadlineLabel();
+        const received = new Date();
+        const deadline = needsCustomQuote ? confirmDeadlineLabel(received) : pendingVisitDeadline(date, received, received);
         const scopeNote = scope_review
           ? "One note: we may check a couple of scope details with you before confirming. The quoted price above won't change unless you agree to a change."
           : "";
@@ -1274,23 +1278,20 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           `Requested date: ${date ? emailDate(date) : "To be confirmed"}\nArrival preference: ${emailArrivalWindow(time || "flexible")}\nService: ${serviceLabel}\nFrequency: ${parsed.data.frequency === "onetime" ? "One-time" : "Every other week"}\n\n${hasPrice
             ? `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`
             : "Price: we'll confirm the exact price together with your visit confirmation — nothing is charged until after your cleaning."}`;
-        const action = needsCustomQuote ? undefined : {
-          url: cardOnFile
-            ? visitUrl ?? `${siteOrigin}/visit`
-            : saveCardUrl ?? `${siteOrigin}/save-card`,
-          label: cardOnFile ? "Choose my card — $0 today" : "Save my card — $0 today",
-        };
+        const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: "Your visit" } : undefined;
         const heading = needsCustomQuote ? "Custom quote requested" : "Cleaning request received";
         const nextStep = needsCustomQuote
           ? "We’ll email you a custom price before you choose a card or confirm a visit. Nothing is charged today."
           : cardOnFile
-          ? "Choose a card for this visit. $0 is charged today."
-          : "Save a card securely through Stripe to complete your request. $0 is charged today.";
+          ? "Open Your visit to choose a card. $0 is charged today."
+          : "Open Your visit to save a card securely through Stripe. $0 is charged today.";
         const payment = "After cleaning, approve your photo report to pay. If you don't approve or report an issue within 24 hours, we'll charge your card at the next scheduled billing time after that window. Reporting an issue stops automatic payment, and closing the issue does not restart it.";
         const paragraphs = [
           nextStep,
           requestLines,
-          needsCustomQuote ? `We’ll contact you about your quote by ${deadline}.` : `Once your card is ready, we’ll email you an update on your date, arrival window and cleaner by ${deadline}.`,
+          needsCustomQuote ? `We’ll contact you about your quote by ${deadline}.` : deadline
+            ? `If your card is ready, we’ll email you an update by ${deadline}. Your visit is not confirmed yet.`
+            : PENDING_VISIT_EMAIL,
           scopeNote,
           testNote.trim(),
           deepPara.trim(),
@@ -1342,6 +1343,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
       success: true,
       customerEmailSent,
       ownerEmailSent,
+      ...(isQuote ? { created: createdByThisCall } : {}),
       ...(serverFirst ? { server_first: serverFirst } : {}),
       ...(serverRecurring ? { server_recurring: serverRecurring } : {}),
       ...(needsCustomQuote ? { needs_custom_quote: true } : {}),

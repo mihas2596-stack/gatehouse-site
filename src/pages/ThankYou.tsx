@@ -1,3 +1,4 @@
+import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
@@ -341,8 +342,7 @@ const ThankYou = () => {
   const emailNotice = submission.customerEmailSent === false && (
     <p className="text-sm text-muted-foreground mb-6">
       Your request reached us safely — no need to send it again. The automatic confirmation email
-      didn&apos;t go through (check your spam folder just in case); we&apos;ll still confirm
-      everything by email within one business day.
+      didn&apos;t go through. You can follow your request on Your visit.
     </p>
   );
 
@@ -358,7 +358,7 @@ const ThankYou = () => {
       <h1 className="font-heading text-3xl font-bold mb-4">{card.kind === "cancelled" ? "This visit is cancelled" : "We couldn’t verify your card status"}</h1>
       <p className="mb-6 text-lg">{card.kind === "cancelled" ? "No further card step is needed for this visit." : "Your request is saved. Check again before entering your card."}</p>
       {card.kind === "unknown" && <Button variant="hero" size="lg" onClick={checkCard}>Check again</Button>}
-      <p className="mt-6"><Link reloadDocument className="underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>View my visit</Link></p>
+      <p className="mt-6"><Link reloadDocument className="underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link></p>
     </div>);
   }
 
@@ -412,7 +412,7 @@ const ThankYou = () => {
                 {confirmedWindow ? <> · {confirmedWindow}</> : null}.
               </>
             ) : (
-              <>Your date is awaiting confirmation. We&apos;ll email your date, cleaner and arrival window by {card.booking?.confirm_by ? <strong>{card.booking.confirm_by}</strong> : "email within one business day"}.</>
+              <>Your date is awaiting confirmation. {pendingVisitUpdate(card.booking?.confirm_by)}</>
             )}
           </p>
           {recap.email && (
@@ -423,12 +423,12 @@ const ThankYou = () => {
         </div>
 
         <Button variant="hero" size="xl" className="w-full mb-6" asChild>
-          <Link reloadDocument to={`/visit?bt=${encodeURIComponent(bt)}`}>View my visit</Link>
+          <Link reloadDocument to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link>
         </Button>
         {summaryCard}
         <div className="mb-6 rounded-xl bg-sage/15 p-5 text-left">
           <h2 className="font-heading text-xl font-bold">What happens next</h2>
-          <p className="mt-2 text-lg">{card.kind === "confirmed" ? "Your cleaner arrives during the confirmed window. After cleaning, we email your photo report." : "We check availability and email your confirmation. You can follow the status on your visit page."}</p>
+          <p className="mt-2 text-lg">{card.kind === "confirmed" ? "Your cleaner arrives during the confirmed window. After cleaning, we email your photo report." : "We check availability. You can follow the status on Your visit."}</p>
         </div>
         <p className="mb-6 text-base leading-relaxed">Nothing is charged today. After the clean, approve your photo report to pay — if you haven&rsquo;t approved or reported an issue, we&rsquo;ll charge your card at the next scheduled billing time after your 24-hour review window.</p>
       </>,
@@ -542,8 +542,7 @@ const ThankYou = () => {
         </p>
       ) : (
         <p className="mb-8 text-base leading-relaxed">
-          Save your card to continue. There&apos;s no charge today. We&apos;ll email you within one business day
-          after you save your card with an update on your requested date. For cleaning, payment is taken
+          Save your card to continue. There&apos;s no charge today. {PENDING_VISIT_EMAIL} For cleaning, payment is taken
           when you approve the photo report, or at the next scheduled billing time after your 24-hour review window if you
           haven&apos;t reported an issue.
         </p>
@@ -552,7 +551,7 @@ const ThankYou = () => {
       {startError && (
         <p className="mb-4 rounded-lg bg-destructive/10 p-4 text-sm text-destructive">
           Something went wrong opening the secure card page. Your request is saved — please try
-          again, or use the save-card link in your email.
+          again, or open Your visit from your email.
         </p>
       )}
       <Button variant="hero" size="xl" className="w-full" onClick={startCard} disabled={starting || !bt}>
@@ -570,6 +569,7 @@ const ThankYou = () => {
       <p className="mt-3 text-center text-sm text-muted-foreground">
         You&apos;ll enter your card securely on Stripe. No Link account is required.
       </p>
+      {bt && <p className="mt-3 text-center"><Link reloadDocument className="font-semibold underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link></p>}
 
       <p className="mt-8 text-sm leading-relaxed text-muted-foreground">
         {CANCELLATION_POLICY_SUMMARY}{" "}

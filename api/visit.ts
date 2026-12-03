@@ -1,3 +1,4 @@
+import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { emailDocument } from "./_email_copy.js";
 // /api/visit — the client's "Manage your visit" page backend.
@@ -215,28 +216,6 @@ async function latestBookingRowStrict(bookingId: string): Promise<{ ok: boolean;
   if (!r.ok) return { ok: false, row: null };
   return { ok: true, row: r.rows[0] ?? null };
 }
-// Confirmation deadline promised to the customer: 6:00 PM Atlanta time on
-// the next business day (Mon-Fri). Mirrors confirmDeadlineLabel in
-// send-contact-email.ts so every surface quotes the same moment.
-function confirmDeadlineLabel(from = new Date()): string {
-  const tz = "America/New_York";
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz, year: "numeric", month: "numeric", day: "numeric",
-  }).formatToParts(from);
-  const get = (t: string) => Number(parts.find((x) => x.type === t)?.value ?? 0);
-  const y = get("year"), m = get("month"), d = get("day");
-  for (let i = 1; i <= 7; i++) {
-    const probe = new Date(Date.UTC(y, m - 1, d + i, 12));
-    const wd = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(probe);
-    if (wd === "Sat" || wd === "Sun") continue;
-    const label = new Intl.DateTimeFormat("en-US", {
-      timeZone: tz, weekday: "long", month: "long", day: "numeric",
-    }).format(probe);
-    return `${label} at 6:00 PM ET`;
-  }
-  return "the end of the next business day";
-}
-
 function issueOpenFrom(events: BookingEvent[]): boolean {
   const opened = latestEvent(events, "issue_opened");
   if (!opened) return false;
@@ -1051,21 +1030,9 @@ export default async function handler(req: Req, res: Res) {
         // Internal scope-review flag, surfaced to the customer only as a
         // plain explanation (the agreed price never changes silently).
         scope_review_needed: Boolean(latestEvent(events, "scope_review")),
-        // V8: when the visit is not confirmed yet, this is the moment we
-        // promised to confirm by — pinned to the REQUEST time (the
-        // visit_created event), never recomputed from today on each
-        // GET. Without a request-time record, fall back to today, as
-        // before. After expiry the label still names that past moment;
-        // the UI renders it as overdue instead of shifting it.
-        // B6: a past date never shows the confirm-by promise — the
-        // deadline is already gone, and the date_passed banner replaces it.
-        confirm_by: deriveVisitState(meta, requestedDate) === "date_passed" || meta["gh_confirmed_date"] ? "" : (() => {
-          const createdEv = latestEvent(events, "visit_created");
-          const createdAt = createdEv ? new Date(createdEv.created_at) : null;
-          return createdAt && !Number.isNaN(createdAt.getTime())
-            ? confirmDeadlineLabel(createdAt)
-            : confirmDeadlineLabel();
-        })(),
+        confirm_by: !meta["gh_confirmed_date"] && deriveVisitState(meta, requestedDate) === "awaiting_confirmation"
+          ? pendingVisitDeadline(requestedDate, latestEvent(events, "visit_created")?.created_at || row?.created_at)
+          : undefined,
       };
     };
 

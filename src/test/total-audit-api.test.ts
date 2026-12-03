@@ -82,6 +82,18 @@ describe("additional audit acceptance criteria — intended behavior",()=>{
  it("verified Checkout cannot claim success if the booking card event was not stored",async()=>{failEventWrites=true;const r=response();await cardHandler({method:"GET",headers:{},query:{bt:token(),session_id:"cs_test_audit"}},r as never);expect(r.code).toBe(503);expect(r.body.verified).toBe(false);expect(emails).toHaveLength(0);});
  it("verified Checkout records the exact SetupIntent card before reporting saved",async()=>{const r=response();await cardHandler({method:"GET",headers:{},query:{bt:token(),session_id:"cs_test_audit"}},r as never);expect(r.code).toBe(200);expect(r.body.verified).toBe(true);expect(events.some(e=>e.event==="card_confirmed"&&(e.detail as Record<string,unknown>).payment_method_id==="pm_audit")).toBe(true);});
  it("a card-saved email addresses the current booking's submitted name",async()=>{await cardPost();expect(String(emails.find(e=>String(e.subject).startsWith("Card saved"))?.text)).toContain("Hi Current");});
+ it("late card saves do not promise a response time already past", async () => {
+  vi.setSystemTime(new Date("2026-12-07T23:45:00Z"));
+  row.visit_date = "2026-12-08";
+  events = [{booking_id:BID, event:"visit_created", created_at:"2026-12-04T20:00:00Z", detail:{}}];
+  expect((await cardPost()).code).toBe(200);
+  const customer = emails.find(e => String(e.subject).startsWith("Card saved"));
+  for (const body of [customer?.text, customer?.html]) {
+   expect(body).toContain("We’ll email you if we can confirm your requested date.");
+   expect(body).not.toMatch(/6:00 PM ET|within one business day/);
+   expect(body).toMatch(/\/visit\?bt=/);
+  }
+ });
  it("emails the owner once when a previously saved card is selected for the request", async () => {
   vi.stubEnv("OWNER_NOTIFICATION_EMAIL", "owner@example.com");
   expect((await cardPost()).code).toBe(200);
@@ -150,7 +162,7 @@ describe("additional audit acceptance criteria — intended behavior",()=>{
  });
  it("first deep clean is explicit in the stored service and work scope",async()=>{const r=response();await quoteHandler(quoteRequest({cleaned_recently:false}),r as never);expect(r.code).toBe(200);expect(inserts[0]?.service).toMatch(/deep/i);expect(JSON.stringify(inserts[0]?.checklist)).toMatch(/Inside oven cleaned/);expect(JSON.stringify(inserts[0]?.checklist)).toMatch(/Inside fridge cleaned/);});
  it("untrusted extra-area and scope text stays escaped in owner email",async()=>{const r=response();await quoteHandler(quoteRequest({extra_zones:'<img src="x" onerror="bad">',scope_review:true,scope_reasons:'<a href="x">fake</a>'}),r as never);expect(r.code).toBe(200);const html=String(emails.find(e=>String(e.subject).startsWith("New quote"))?.html);expect(html).not.toContain('<img src="x"');expect(html).not.toContain('<a href="x">');expect(html).toContain('&lt;img');});
- it("confirmation deadline is pinned to the original request",async()=>{events=[{booking_id:BID,event:"visit_created",created_at:"2026-11-02T12:00:00Z",detail:{}}];const r=response();await cardHandler({method:"GET",headers:{},query:{bt:token()}},r as never);expect((r.body.booking as Record<string,string>).confirm_by).toContain("November 3");});
+ it("card status does not resurrect the old request deadline",async()=>{events=[{booking_id:BID,event:"visit_created",created_at:"2026-11-02T12:00:00Z",detail:{}}];const r=response();await cardHandler({method:"GET",headers:{},query:{bt:token()}},r as never);expect((r.body.booking as Record<string,string>).confirm_by).toBeUndefined();});
 
  it("next-visit invitation sends one review link and does not create a booking",async()=>{row.status="paid";const r=response();await ownerActionHandler({method:"POST",headers:{authorization:"Bearer audit-owner"},body:{action:"invite_next_visit",booking_id:BID}},r as never);expect(r.body.email_sent).toBe(true);expect(emails).toHaveLength(1);expect(String(emails[0].text)).toContain("/quote?service=standard&frequency=every2weeks");expect(inserts).toHaveLength(0);const again=response();await ownerActionHandler({method:"POST",headers:{authorization:"Bearer audit-owner"},body:{action:"invite_next_visit",booking_id:BID}},again as never);expect(again.body.already_sent).toBe(true);expect(emails).toHaveLength(1);});
  it("owner test flag is durably updated and database failures are visible",async()=>{const r=response();await ownerActionHandler({method:"POST",headers:{authorization:"Bearer audit-owner"},body:{action:"set_test_booking",booking_id:BID,is_test:true}},r as never);expect(r.body.ok).toBe(true);expect(row.is_test).toBe(true);failVisitUpdates=true;const failed=response();await ownerActionHandler({method:"POST",headers:{authorization:"Bearer audit-owner"},body:{action:"set_test_booking",booking_id:BID,is_test:false}},failed as never);expect(failed.body.ok).toBe(false);expect(row.is_test).toBe(true);});

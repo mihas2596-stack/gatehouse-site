@@ -85,7 +85,7 @@ describe("visit cancelled during card setup", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(cancelledResponse));
     render(<MemoryRouter initialEntries={["/save-card?bt=audit-token&saved=1&session_id=cs_test_audit"]}><SaveCard /></MemoryRouter>);
     expect(await screen.findByRole("heading", { name: "This visit is cancelled" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "View my visit" })).toHaveAttribute("href", "/visit?bt=audit-token");
+    expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=audit-token");
     expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
   });
 
@@ -102,7 +102,7 @@ describe("visit cancelled during card setup", () => {
     render(<MemoryRouter initialEntries={[path + "?bt=audit-token"]}><Page /></MemoryRouter>);
     fireEvent.click(await screen.findByRole("button", { name: button }));
     expect(await screen.findByRole("heading", { name: "This visit is cancelled" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "View my visit" })).toHaveAttribute("href", "/visit?bt=audit-token");
+    expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=audit-token");
     expect(screen.queryByRole("button", { name: button })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

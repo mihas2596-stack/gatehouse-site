@@ -105,7 +105,7 @@ describe("remaining ideas: /visit", () => {
     visitState = "confirmed";
     visitEntryAvailable = true;
     openVisit();
-    await screen.findByText("Your cleaning is confirmed");
+    await screen.findByRole("heading", { name: "Visit confirmed" });
     expect(screen.getByText("This visit")).toBeInTheDocument();
     expect(screen.queryByText("First visit")).not.toBeInTheDocument();
   });
@@ -128,7 +128,7 @@ describe("remaining ideas: /visit", () => {
     visitCleaner = null;
     visitEntryAvailable = false;
     openVisit();
-    await screen.findByText("Your cleaning is confirmed");
+    await screen.findByRole("heading", { name: "Visit confirmed" });
     expect(screen.getByText(/You'll arrange entry here once your cleaner is assigned/)).toBeInTheDocument();
     expect(screen.queryByText("How would you like to arrange entry?")).not.toBeInTheDocument();
   });

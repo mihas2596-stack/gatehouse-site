@@ -271,7 +271,7 @@ describe("/api/visit", () => {
     await visitHandler(get(btFor("bid-v", "2020-01-15")) as any, res as any);
     expect(res.body["state"]).toBe("date_passed");
     expect(res.body["booking"]["requested_date"]).toBe("2020-01-15");
-    expect(res.body["confirm_by"]).toBe("");
+    expect(res.body["confirm_by"]).toBeUndefined();
     expect(res.body["cancel_fee_cents"]).toBe(0);
   });
 

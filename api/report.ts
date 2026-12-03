@@ -892,6 +892,7 @@ export default async function handler(req: Req, res: Res) {
       const deadlineMs = sentAt && !timerBounced
         ? autoChargeDeadlineMs(sentAt, meta["gh_confirmed_date"] || row?.visit_date || "")
         : null;
+      const issueDeadlineMs = timerBounced ? null : reportIssueWindowEnds(row?.report_sent_at ?? sentAt);
       const deadline = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
       const items = canReadReport ? dbPhotoItems ?? readPhotoItems(meta).filter((p) => allowedPhoto(p.room ?? "")) : [];
       const amountCents = parseInt(
@@ -936,6 +937,7 @@ export default async function handler(req: Req, res: Res) {
         amount: Number.isFinite(amountCents) && amountCents > 0 ? money(String(amountCents)) : null,
         amount_cents: Number.isFinite(amountCents) && amountCents > 0 ? amountCents : null,
         report_sent_at: sentAt,
+        report_window_ends: issueDeadlineMs !== null ? new Date(issueDeadlineMs).toISOString() : null,
         deadline,
         delivery_failed: meta["gh_report_bounced"] === "1",
         // V3: the auto-charge timer's real eligibility, identical on

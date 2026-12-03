@@ -278,8 +278,8 @@ describe("owner notification for a new quote", () => {
     const client = resendCalls.find((message) => message.to.includes(email));
     expect(owner?.html).toContain(`href="${origin}/owner?visit=${VISIT_ID}"`);
     expect(owner?.text).toContain(`${origin}/owner?visit=${VISIT_ID}`);
-    expect(client?.html).toContain(`href="${origin}/save-card?bt=`);
-    expect(client?.text).toContain(`${origin}/save-card?bt=`);
+    expect(client?.html).toContain(`href="${origin}/visit?bt=`);
+    expect(client?.text).toContain(`${origin}/visit?bt=`);
   });
 
   it("does not send a second owner email when the same request is retried", async () => {

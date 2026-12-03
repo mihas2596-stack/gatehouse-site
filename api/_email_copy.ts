@@ -51,7 +51,7 @@ export function reportEmail(options: {
     "Something missed? Choose \"Report an issue\" on your visit page. This blocks automatic charging for this visit; it does not resume on its own.",
   ];
   return {
-    text: `Hi ${options.firstName},\n\nYour cleaning report is ready.\n\n${paragraphs.join("\n\n")}\n\nReview my cleaning:\n${options.link}\n\nQuestions? Reply to this email.\n\nGatehouse Home Cleaning\n`,
-    html: emailDocument({ firstName: options.firstName, heading: "Your cleaning report is ready", paragraphs, action: { url: options.link, label: "Review my cleaning" } }),
+    text: `Hi ${options.firstName},\n\nYour cleaning report is ready.\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${options.link}\n\nQuestions? Reply to this email.\n\nGatehouse Home Cleaning\n`,
+    html: emailDocument({ firstName: options.firstName, heading: "Your cleaning report is ready", paragraphs, action: { url: options.link, label: "Your visit" } }),
   };
 }
