@@ -217,7 +217,7 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     const id = `email_${resendSubjects.length}`;
     if (key) acceptedEmails.set(key, { body: String(init?.body), id });
     if (body.subject === "Your cleaning report is ready") {
-      reportEmailLink = String(body.text).split("\n").find((line) => /^https?:\/\/\S+\/visit\?bt=/.test(line)) ?? "";
+      reportEmailLink = String(body.text).match(/(?:^|\n)(?:Your visit:[ \t]*)?(https?:\/\/[^\s]+\/visit\?bt=[^\s]+#report)(?=\s|$)/)?.[1] ?? "";
       if (loseProviderResponse) { loseProviderResponse = false; throw new Error("response lost after acceptance"); }
     }
     return res(200, { id });
