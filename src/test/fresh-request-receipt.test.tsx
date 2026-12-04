@@ -113,7 +113,7 @@ describe("fresh successful request receipt while card status loads", () => {
   it.each([
     { name: "existing card choice", extra: { has_card: "1", card_brand: "visa", card_last4: "4242" }, heading: "Use your card on file?" },
     { name: "saved card", extra: { has_card: "1", card_confirmed: "1" }, heading: "Request received" },
-    { name: "confirmed visit", extra: { has_card: "1", booking_confirmed: "1", confirmed_date: "2099-01-16", confirmed_window: "midday" }, heading: "Your visit is confirmed" },
+    { name: "confirmed visit", extra: { has_card: "1", card_confirmed: "1", booking_confirmed: "1", confirmed_date: "2099-01-16", confirmed_window: "midday" }, heading: "Your visit is confirmed" },
     { name: "cancelled visit", extra: { visit_state: "cancelled" }, heading: "This visit is cancelled" },
   ])("lets the server's $name result replace the preparation state", async ({ name, extra, heading }) => {
     open();
