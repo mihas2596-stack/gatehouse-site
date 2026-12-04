@@ -69,6 +69,14 @@ type BookingPayload = {
   preview?: boolean;
 };
 
+// Standalone card setup also receives a signed token. Only visit evidence
+// may turn its receipt into a cleaning request or a private visit link.
+function hasCleaningRequest(row: BookingRow | null, payload: BookingPayload | null, metadata?: Record<string, string>): boolean {
+  if (row || payload?.service || payload?.date || payload?.first) return true;
+  return Boolean(payload && metadata?.gh_booking_id === payload.bid &&
+    (metadata.gh_booking_confirmed === "1" || metadata.gh_requested_date || Number(metadata.gh_first_price_cents) > 0));
+}
+
 const TOKEN_TTL_SECONDS = 60 * 24 * 3600;
 
 const b64urlEncode = (s: string): string =>
@@ -507,11 +515,14 @@ async function maybeSendCardSavedEmail(
   const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${price}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
   const confirmed = ownRow?.status !== "cancelled" && ownEvents.some((e) => e.event === "visit_confirmed");
   const nextStep = ownRow?.report_sent_at ? "Your report and payment status are on Your visit." : confirmed ? "Your cleaning is confirmed. Details are on Your visit." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
-  const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${[nextStep, requestSummary, explainer].filter(Boolean).join("\n\n")}\n\nYour visit:\n${visitUrl}\n\nGatehouse Home Cleaning\n`;
+  const hasVisit = hasCleaningRequest(ownRow, payload, customer.metadata);
+  const paragraphs = hasVisit ? [nextStep, requestSummary, explainer] : ["You haven’t requested a cleaning yet. Get a price and choose a date when you’re ready."];
+  const action = hasVisit ? { url: visitUrl, label: "Your visit" } : { url: `${siteOrigin}/quote`, label: "Get a cleaning price" };
+  const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${paragraphs.filter(Boolean).join("\n\n")}\n\n${action.label}:\n${action.url}\n\nGatehouse Home Cleaning\n`;
   const html = emailDocument({
     firstName, heading: "Card saved — $0 charged today",
-    paragraphs: [nextStep, requestSummary, explainer],
-    action: { url: visitUrl, label: "Your visit" },
+    paragraphs,
+    action,
   });
   try {
     const resp = await fetch("https://api.resend.com/emails", {
@@ -521,7 +532,7 @@ async function maybeSendCardSavedEmail(
         from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
         to: [to],
         reply_to: "hello@gatehousehomecleaning.com",
-        subject: "Card saved \u2014 your request is received",
+        subject: hasVisit ? "Card saved — your request is received" : "Your card is saved — $0 charged",
         text,
         html,
       }),
@@ -763,6 +774,7 @@ export default async function handler(req: Req, res: Res) {
           const confirmEv = latestEvent(events, "visit_confirmed");
           const cust = await bookingCardCustomer(revisitKey, bookingId, p.email, row?.stripe_customer_id);
           const boundCust = cust && isBookingCardCustomer(cust, bookingId, row?.stripe_customer_id) ? cust : null;
+          booking.request_received = hasCleaningRequest(row, p, boundCust?.metadata) ? "1" : "0";
           const declined = row
             ? !row.report_sent_at && row.status !== "paid" && row.status !== "refunded"
               && isVisitDateDeclined(latestEvent(events, "date_proposed"), confirmEv)
@@ -942,6 +954,9 @@ export default async function handler(req: Req, res: Res) {
           if (dbConfigured() && !persisted) throw new Error("card_confirmation_failed");
         }
         if (booking) {
+          // Re-evaluate from the verified Checkout customer and fresh row:
+          // the return must preserve the same request/standalone distinction.
+          booking.request_received = hasCleaningRequest(row, tokenPayload, cust.metadata) ? "1" : "0";
           booking.has_card = "1";
           booking.card_confirmed = "1";
           booking.card_brand = card.brand;

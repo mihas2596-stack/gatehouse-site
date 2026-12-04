@@ -5,7 +5,8 @@ import SaveCard from "@/pages/SaveCard";
 import ThankYou from "@/pages/ThankYou";
 
 vi.mock("@/components/SEO", () => ({ default: () => null }));
-afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+const analyticsWindow = window as Window & { Termly?: { getConsentState: () => { analytics: boolean } }; dataLayer?: Record<string, unknown>[] };
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); delete analyticsWindow.Termly; delete analyticsWindow.dataLayer; });
 const card = { first: "184", service: "Standard", date: "2026-11-16", has_card: "1", card_brand: "visa", card_last4: "4242" };
 
 describe("additional audit acceptance criteria — intended behavior", () => {
@@ -48,11 +49,12 @@ describe("additional audit acceptance criteria — intended behavior", () => {
     expect(screen.getByRole("link", { name: "Choose a new date" })).toHaveAttribute("href", "/visit?bt=audit-token#choose-date");
     expect(screen.queryByText(/No action needed|awaiting confirmation/i)).not.toBeInTheDocument();
   });
-  it("a standalone card save does not claim that a cleaning date is awaiting confirmation", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ ok: true, verified: true, status: "saved", booking: null }) }));
-    render(<MemoryRouter initialEntries={["/save-card?saved=1&session_id=cs_test_audit"]}><SaveCard /></MemoryRouter>);
+  it.each(["", "&bt=standalone-setup-token"])("a standalone card save offers a quote, including the actual tokenized Stripe return %s", async (token) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ ok: true, verified: true, status: "saved", booking: token ? { request_received: "0", has_card: "1", card_confirmed: "1" } : null }) }));
+    render(<MemoryRouter initialEntries={["/save-card?saved=1&session_id=cs_test_audit" + token]}><SaveCard /></MemoryRouter>);
     await screen.findByRole("heading", { name: "Card saved" });
-    expect(screen.queryByText(/Your date is awaiting confirmation/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Your visit" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Cleaning request received" })).toBeNull();
     expect(screen.getByRole("link", { name: "See price & request a cleaning" }).getAttribute("href")).toBe("/quote");
   });
   it("lets a customer retry card entry after Stripe reports a failed setup", async () => {
@@ -105,5 +107,39 @@ describe("visit cancelled during card setup", () => {
     expect(screen.getByRole("link", { name: "Your visit" })).toHaveAttribute("href", "/visit?bt=audit-token");
     expect(screen.queryByRole("button", { name: button })).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+describe("card-saved conversion classification", () => {
+  it.each([
+    { classification: "0", evidence: {}, expected: false },
+    { classification: undefined, evidence: {}, expected: false },
+    { classification: "1", evidence: {}, expected: true },
+    { classification: undefined, evidence: { service: "Standard", first: "184" }, expected: true },
+  ])("tracks only a verified cleaning request: $classification / $expected", async ({ classification, evidence, expected }) => {
+    analyticsWindow.Termly = { getConsentState: () => ({ analytics: true }) };
+    const bt = `private-classification-${classification}-${expected}`;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      ok: true, verified: true, status: "saved", booking: { request_received: classification, ...evidence, has_card: "1", card_confirmed: "1" },
+    }) }));
+    render(<MemoryRouter initialEntries={[`/save-card?saved=1&session_id=cs_test_private&bt=${bt}`]}><SaveCard /></MemoryRouter>);
+    await screen.findByRole("heading", { name: expected ? "Cleaning request received" : "Card saved" });
+    expect(analyticsWindow.dataLayer ?? []).toEqual(expected ? [{ event: "gh_card_saved", form_type: "quote" }] : []);
+    expect(JSON.stringify(analyticsWindow.dataLayer ?? [])).not.toMatch(/private-classification|cs_test_private/);
+    expect(sessionStorage.getItem("gh_funnel_emitted") ?? "").not.toContain(bt);
+    if (!expected) expect(screen.queryByRole("link", { name: "Your visit" })).not.toBeInTheDocument();
+  });
+
+  it("does not turn explicit standalone card confirmation into a quote conversion", async () => {
+    analyticsWindow.Termly = { getConsentState: () => ({ analytics: true }) };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, booking: { request_received: "0", has_card: "1", card_brand: "visa", card_last4: "4242" } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, card_brand: "visa", card_last4: "4242" }) }));
+    render(<MemoryRouter initialEntries={["/save-card?bt=standalone-choice-fixture"]}><SaveCard /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Use Visa ending in ••••4242 for this booking" }));
+    await screen.findByRole("heading", { name: "Card saved" });
+    expect(analyticsWindow.dataLayer ?? []).toEqual([]);
+    expect(screen.getByRole("link", { name: "See price & request a cleaning" })).toBeInTheDocument();
   });
 });

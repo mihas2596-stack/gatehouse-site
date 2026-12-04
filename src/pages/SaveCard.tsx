@@ -13,13 +13,21 @@ import { resolveLinkToken } from "@/lib/tokenStrip";
 
 type SavedCardOption = { id: string; brand: string; last4: string; exp_month?: number; exp_year?: number };
 type BookingSummary = {
-  first?: string; recurring?: string; service?: string; first_service?: string; date?: string;
+  request_received?: string; first?: string; recurring?: string; service?: string; first_service?: string; date?: string;
   has_card?: string; card_confirmed?: string; card_brand?: string; card_last4?: string;
   booking_confirmed?: string; confirmed_date?: string; confirmed_window?: string;
   visit_state?: string; auto_charge_blocked?: string; confirm_by?: string;
   cards?: SavedCardOption[];
 };
 type Status = "loading" | "ready" | "saved" | "pending" | "failed" | "unknown" | "cancelled";
+
+// New responses carry an explicit classification. Older cached responses
+// still need actual visit evidence; a signed standalone setup token is not a lead.
+const isCleaningBooking = (booking?: BookingSummary | null): boolean => {
+  if (!booking || booking.request_received === "0") return false;
+  return booking.request_received === "1" || Boolean(booking.service || booking.date || booking.first
+    || booking.confirmed_date || booking.booking_confirmed === "1");
+};
 
 const fmtMoney = (v?: string): string => {
   const n = v ? parseFloat(v.replace(/[^0-9.]/g, "")) : NaN;
@@ -60,7 +68,10 @@ export default function SaveCard() {
       if (response.ok === false || data.ok === false || (bt && !data.booking)) throw new Error("unknown");
       setBooking(data.booking ?? null);
       if (returning) {
-        if (data.verified && data.status === "saved") { setStatus("saved"); setEntry(false); trackFunnel("gh_card_saved", { form_type: "quote" }, bt || sessionId); }
+        if (data.verified && data.status === "saved") {
+          setStatus("saved"); setEntry(false);
+          if (bt && isCleaningBooking(data.booking)) trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
+        }
         else setStatus(data.status === "pending" ? "pending" : data.status === "failed" ? "failed" : "unknown");
       } else setStatus("ready");
     } catch { if (request === statusRequest.current) setStatus("unknown"); }
@@ -91,8 +102,9 @@ export default function SaveCard() {
         throw new Error("not saved");
       }
       setBooking((b) => ({ ...b, card_confirmed: "1", ...(data.card_brand ? { card_brand: data.card_brand } : {}), ...(data.card_last4 ? { card_last4: data.card_last4 } : {}) }));
-      setStatus("saved"); trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
-    } catch { setError("We couldn't confirm your choice. Your request is saved. Please try again."); }
+      setStatus("saved");
+      if (isCleaningBooking(booking)) trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
+    } catch { setError("We couldn't confirm your card choice. Please try again."); }
     finally { setBusy(false); }
   };
   const submit = async (event: React.FormEvent) => {
@@ -113,7 +125,7 @@ export default function SaveCard() {
       }
       if (!r.ok || !data.ok || typeof data.url !== "string") throw new Error("checkout");
       window.location.href = data.url;
-    } catch { setError("We couldn't open Stripe's secure page. Your request is saved — please try again."); setBusy(false); }
+    } catch { setError("We couldn't open Stripe's secure page. Please try again."); setBusy(false); }
   };
   const cancelled = status === "cancelled" || booking?.visit_state === "cancelled";
   const hasCard = booking?.has_card === "1";
@@ -123,7 +135,8 @@ export default function SaveCard() {
   const unknown = status === "unknown" || status === "pending" || status === "failed";
   const choice = status === "ready" && hasCard && !chosen && !entry;
   const done = !entry && (status === "saved" || (hasCard && chosen)) && !unknown;
-  const awaitingConfirmation = done && Boolean(bt) && !confirmed;
+  const hasVisit = Boolean(bt && isCleaningBooking(booking));
+  const awaitingConfirmation = done && hasVisit && !confirmed;
   const showForm = !cancelled && !unknown && status !== "loading" && !done && (!hasCard || entry);
   const visitLink = `/visit?bt=${encodeURIComponent(bt)}`;
   // Item 6: never render "Card" without digits — an unidentified saved
@@ -160,9 +173,8 @@ export default function SaveCard() {
             <p className="my-6">{status === "pending" ? "Stripe is still processing your card setup. Check again in a moment." : "Check again before re-entering your card. If this link no longer works, open the latest email from Gatehouse or contact us for a new link."}</p>
             <Button variant="hero" size="lg" onClick={() => void load()}>Check again</Button>
           </>}
-          {done && !bt && <Button asChild variant="hero" size="lg"><Link to="/quote">See price & request a cleaning</Link></Button>}
           <p className="mt-6"><a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a></p>
-          {bt && <p className="mt-6"><Link className="underline" to={visitLink}>Your visit</Link></p>}
+          {hasVisit && <p className="mt-6"><Link className="underline" to={visitLink}>Your visit</Link></p>}
         </> : done && bt && booking?.visit_state === "date_declined" ? (
           <ChooseNewVisitDate bookingToken={bt} />
         ) : <>
@@ -175,15 +187,15 @@ export default function SaveCard() {
           )}
           {done && !awaitingConfirmation && (
             <p className="mt-2 mb-4 text-base font-semibold text-foreground">
-              Card: saved ✓ · Visit: {!bt ? "not requested yet" : `confirmed for ${formatDateLong(booking?.confirmed_date)}`}
+              Card: saved ✓ · Visit: {!hasVisit ? "not requested yet" : `confirmed for ${formatDateLong(booking?.confirmed_date)}`}
             </p>
           )}
           {awaitingConfirmation ? (
             <p className="mb-6 text-lg leading-relaxed"><strong>No action needed right now.</strong> Your visit isn’t confirmed yet. {pendingVisitUpdate(booking?.confirm_by)}</p>
           ) : (
-            <p className="text-lg mb-6">{entry ? "Update your payment method securely through Stripe. Saving a different card does not change your visit." : choice ? "A card saved earlier is used for this booking only after you choose it." : done ? !bt ? "Your payment method is saved. To request a cleaning, choose your service and date below." : `Your cleaning is confirmed for ${formatDateLong(booking?.confirmed_date)}${booking?.confirmed_window ? ` · ${formatArrivalWindow(booking.confirmed_window)}` : ""}.` : bt ? "Save a card for this visit through Stripe. The card alone does not confirm your date." : "Save a payment method through Stripe. This page alone does not create a cleaning request."}</p>
+            <p className="text-lg mb-6">{entry ? "Update your payment method securely through Stripe. Saving a different card does not change your visit." : choice ? "A card saved earlier is used for this booking only after you choose it." : done ? !hasVisit ? "Your payment method is saved. To request a cleaning, choose your service and date below." : `Your cleaning is confirmed for ${formatDateLong(booking?.confirmed_date)}${booking?.confirmed_window ? ` · ${formatArrivalWindow(booking.confirmed_window)}` : ""}.` : bt ? "Save a card for this visit through Stripe. The card alone does not confirm your date." : "Save a payment method through Stripe. This page alone does not create a cleaning request."}</p>
           )}
-          {done && bt && <Button asChild variant="hero" size="lg" className="mb-6 w-full"><Link to={visitLink}>Your visit</Link></Button>}
+          {done && hasVisit && <Button asChild variant="hero" size="lg" className="mb-6 w-full"><Link to={visitLink}>Your visit</Link></Button>}
           {booking && <dl className="rounded-xl border border-border bg-card p-5 text-left space-y-3 mb-6">
             {booking.service && <div><dt className="font-semibold">Service</dt><dd>{booking.service}</dd></div>}
             {(booking.confirmed_date || booking.date) && <div><dt className="font-semibold">{confirmed ? "Confirmed date" : "Requested date"}</dt><dd>{formatDateLong(booking.confirmed_date || booking.date)}</dd></div>}
@@ -237,8 +249,8 @@ export default function SaveCard() {
               <p className="text-base text-muted-foreground text-center">You'll enter your card securely on Stripe. No Link account is required.</p>
             </form>
           </>}
-          {done && !bt && <Button asChild variant="hero" size="lg"><Link to="/quote">See price & request a cleaning</Link></Button>}
-          {bt && !done && <p className="mt-6"><Link to={visitLink} className="underline font-semibold">Your visit</Link></p>}
+          {done && !hasVisit && <Button asChild variant="hero" size="lg"><Link to="/quote">See price & request a cleaning</Link></Button>}
+          {hasVisit && !done && <p className="mt-6"><Link to={visitLink} className="underline font-semibold">Your visit</Link></p>}
         </>}
       </div>
     </div>
