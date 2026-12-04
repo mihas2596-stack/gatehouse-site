@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npm run build",
+  "buildCommand": "node scripts/readiness-test-db-capability-required.mjs && npm run build",
   "crons": [
     {
       "path": "/api/auto-charge",
@@ -41,7 +41,9 @@
     }
   ],
   "functions": {
-    "api/visit.ts": { "maxDuration": 60 },
+    "api/visit.ts": {
+      "maxDuration": 60
+    },
     "api/send-contact-email.ts": {
       "maxDuration": 40
     },
