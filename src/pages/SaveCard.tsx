@@ -136,7 +136,7 @@ export default function SaveCard() {
   return (
     <div className="page-shell readable-flow min-h-[80vh] bg-background">
       <SEO url="https://www.gatehousehomecleaning.com/save-card" title="Choose Your Card — $0 Today | Gatehouse Home Cleaning" description="Choose a card for your visit through Stripe. No charge for saving or updating your card." noindex />
-      <div className="container max-w-xl py-10 pb-24 text-center md:pb-12">
+      <div className="container max-w-xl py-10 pb-24 text-center md:pb-12"><p role="note">Stripe sandbox. Use a Stripe test card only.</p>
         {status === "loading" ? <>
           <Loader2 className="mx-auto mb-6 h-12 w-12 animate-spin" aria-hidden="true" />
           <h1 className="font-heading text-3xl font-bold">Checking your card…</h1>

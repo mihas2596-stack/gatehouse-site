@@ -1,3 +1,4 @@
+import {ready, sandboxName, sandboxEmail, sandboxBid, sandboxRequest} from './_manual_sandbox.js';
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
@@ -600,6 +601,17 @@ async function sendEmail(apiKey: string, payload: Record<string, unknown>, idemp
 }
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try { await ready(); } catch { return res.status(503).json({ok:false,error:'sandbox_not_available'}); }
+
+  if(String(req.method)!=='POST' || req.headers.origin!=='https://'+process.env.VERCEL_URL) return res.status(403).json({ok:false,error:'deployment_origin_required'});
+  const form = req.body as Record<string,unknown> | undefined;
+  if(!form || form.source!=='quote' || form.request_id!==sandboxRequest || form.name!==sandboxName || form.email!==sandboxEmail ||
+    String(form.phone??'').replace(/\D/g,'')!=='7705550100' || form.address!=='123 Example St, Sugar Hill, GA 30518' ||
+    form.test_token || form.force_new_booking || form.sms_consent || form.entry_detail || form.entry_notes || form.notes) {
+    return res.status(403).json({ok:false,error:'use_prefilled_synthetic_contact'});
+  }
+
   const origin = req.headers["origin"];
   if (origin && !isAllowedOrigin(origin, ALLOWED_ORIGINS)) {
     res.status(403).json({ ok: false, error: "origin_not_allowed" });

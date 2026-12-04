@@ -1,3 +1,4 @@
+import {ready, sandboxName, sandboxEmail, sandboxBid, sandboxRequest} from './_manual_sandbox.js';
 import { pendingVisitDeadline, pendingVisitUpdate } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
@@ -584,6 +585,13 @@ function isBookingCardCustomer(customer: StripeCustomerLite, bookingId: string, 
 }
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try { await ready(); } catch { return res.status(503).json({ok:false,error:'sandbox_not_available'}); }
+
+  if(String(req.method)!=='GET') return res.status(405).json({ok:false,error:'manual_sandbox_only'});
+  const claim=verifyBooking(process.env.BOOKING_LINK_SECRET!,q(req.query?.bt));
+  if(!claim.ok || claim.payload?.bid!==sandboxBid || claim.payload?.email!==sandboxEmail || claim.payload?.name!==sandboxName) return res.status(403).json({ok:false,error:'invalid_sandbox_link'});
+
   const origin = req.headers["origin"];
   const headers: Record<string, string> = { Vary: "Origin" };
   const o = Array.isArray(origin) ? origin[0] : origin;

@@ -50,6 +50,7 @@ const FROM_EMAIL = "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>";
 const THROTTLE_MS = 5 * 60 * 1000;
 
 export default async function handler(req: Req, res: Res) {
+  if (process.env.VERCEL_GIT_COMMIT_REF === "work/temporary-manual-checkout-20261204") return res.status(404).json({ ok: false, error: "unavailable_in_manual_checkout" });
   // N2 (09.11.2026): the catch-all rewrite in vercel.json points unknown
   // paths here (?notfound=1). Answer with the branded 404 before any
   // origin/auth check — a 404 must not depend on them.

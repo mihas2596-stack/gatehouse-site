@@ -604,6 +604,7 @@ async function readIssuePhotoCount(visitId: string): Promise<number | null> {
 }
 
 export default async function handler(req: Req, res: Res) {
+  if (process.env.VERCEL_GIT_COMMIT_REF === "work/temporary-manual-checkout-20261204") return res.status(404).json({ ok: false, error: "unavailable_in_manual_checkout" });
   const origin = req.headers["origin"];
   const o = Array.isArray(origin) ? origin[0] : origin;
   if (o && ALLOWED_ORIGINS.includes(o)) {

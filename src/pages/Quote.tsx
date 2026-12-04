@@ -265,15 +265,15 @@ const QuoteForm = () => {
   // ---- Booking request form ----
   const { toast } = useToast();
   const [booking, setBooking] = useState({
-    name: draft.contact?.name ?? "",
-    email: draft.contact?.email ?? "",
-    phone: draft.contact?.phone ?? "",
-    address: draft.contact?.address ?? "",
+    name: draft.contact?.name ?? "Gatehouse Sandbox",
+    email: draft.contact?.email ?? "checkout-readiness-dec04-2026@example.test",
+    phone: draft.contact?.phone ?? "7705550100",
+    address: draft.contact?.address ?? "123 Example St",
     date: draft.contact?.date ?? "",
     website: "",
     termsConsent: false,
     photoConsent: false,
-    city: draft.contact?.city ?? params.get("city")?.replace(/[^A-Za-z -]/g, "").slice(0, 60) ?? "",
+    city: draft.contact?.city ?? params.get("city")?.replace(/[^A-Za-z -]/g, "").slice(0, 60) ?? "Sugar Hill",
     state: normalizeStateInput(draft.contact?.state ?? "GA"),
     apt: draft.contact?.apt ?? "",
   });
@@ -546,7 +546,7 @@ const QuoteForm = () => {
         `photo_consent: ${booking.photoConsent} — "${PHOTO_CONSENT_TEXT}"`,
       ].join("\n");
       const payload = {
-        request_id: requestRef.current.id,
+        request_id: "a1713dba-d4d4-41bb-aba7-2bdc9b3c6e84",
         website: booking.website,
         name: booking.name.trim(),
         phone: booking.phone.trim(),

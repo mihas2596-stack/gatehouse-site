@@ -1,3 +1,4 @@
+import {ready, sandboxName, sandboxEmail, sandboxBid, sandboxRequest} from './_manual_sandbox.js';
 import { z } from "zod";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 import { dbConfigured, dbSelectStrict, dbUpdateCount } from "./_db.js";
@@ -270,6 +271,14 @@ const toCents = (raw: string | undefined): number | null => {
 };
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try { await ready(); } catch { return res.status(503).json({ok:false,error:'sandbox_not_available'}); }
+
+  if (String(req.method)!=='POST') return res.status(405).json({ok:false,error:'manual_sandbox_only'});
+  const body = req.body as {bt?:string} | undefined;
+  const claim=verifyBooking(process.env.BOOKING_LINK_SECRET!, body?.bt ?? '');
+  if(!claim.ok || claim.payload?.bid!==sandboxBid || claim.payload?.email!==sandboxEmail || claim.payload?.name!==sandboxName) return res.status(403).json({ok:false,error:'invalid_sandbox_link'});
+
   const originHeader = req.headers["origin"];
   const origin = typeof originHeader === "string" ? originHeader : "";
   const allowedOrigins = checkoutOrigins();

@@ -1,51 +1,26 @@
 {
-  "buildCommand": "npm run build",
-  "crons": [
-    {
-      "path": "/api/auto-charge",
-      "schedule": "0 10 * * *"
-    },
-    {
-      "path": "/api/auto-charge",
-      "schedule": "0 22 * * *"
-    }
-  ],
+  "buildCommand": "npx esbuild api/_manual_sandbox.ts --bundle --platform=node --format=esm --outfile=.manual-sandbox.mjs && node --input-type=module -e \"import {ready} from './.manual-sandbox.mjs'; await ready(); console.log('Sandbox isolation verified; no payment or booking was created.')\" && npm run build",
   "rewrites": [
     {
       "source": "/save-card",
       "destination": "/cabinet.html"
     },
     {
-      "source": "/cleaner",
-      "destination": "/cabinet.html"
-    },
-    {
-      "source": "/owner",
-      "destination": "/cabinet.html"
-    },
-    {
-      "source": "/report",
-      "destination": "/cabinet.html"
-    },
-    {
       "source": "/visit",
       "destination": "/cabinet.html"
-    },
-    {
-      "source": "/areas/:city",
-      "destination": "/"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/api/owner-auth?notfound=1"
     }
   ],
   "functions": {
-    "api/visit.ts": { "maxDuration": 60 },
+    "api/create-checkout-session.ts": {
+      "maxDuration": 40
+    },
+    "api/card-status.ts": {
+      "maxDuration": 40
+    },
     "api/send-contact-email.ts": {
       "maxDuration": 40
     },
-    "api/create-checkout-session.ts": {
+    "api/visit.ts": {
       "maxDuration": 40
     }
   },
@@ -56,50 +31,16 @@
         {
           "key": "Referrer-Policy",
           "value": "no-referrer"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow"
         }
       ]
-    }
-  ],
-  "redirects": [
-    {
-      "source": "/founding",
-      "destination": "/quote",
-      "permanent": true
-    },
-    {
-      "source": "/reviews",
-      "destination": "/quote",
-      "permanent": true
-    },
-    {
-      "source": "/gallery",
-      "destination": "/quote",
-      "permanent": true
-    },
-    {
-      "source": "/availability",
-      "destination": "/quote",
-      "permanent": true
-    },
-    {
-      "source": "/services/standard-cleaning",
-      "destination": "/services",
-      "permanent": true
-    },
-    {
-      "source": "/services/deep-cleaning",
-      "destination": "/services",
-      "permanent": true
-    },
-    {
-      "source": "/services/move-in-out-cleaning",
-      "destination": "/services",
-      "permanent": true
-    },
-    {
-      "source": "/services/recurring-plans",
-      "destination": "/services",
-      "permanent": true
     }
   ]
 }

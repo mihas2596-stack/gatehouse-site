@@ -193,6 +193,7 @@ async function preserveGhState(secretKey: string, customerId: string): Promise<b
 }
 
 export default async function handler(req: Req, res: Res) {
+  if (process.env.VERCEL_GIT_COMMIT_REF === "work/temporary-manual-checkout-20261204") return res.status(404).json({ ok: false, error: "unavailable_in_manual_checkout" });
   const requestId = Math.random().toString(36).slice(2);
   const log = (step: string, info?: unknown) =>
     console.log(JSON.stringify({ requestId, step, info }));

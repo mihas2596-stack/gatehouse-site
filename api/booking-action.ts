@@ -1290,6 +1290,7 @@ async function sendConfirmationEmail(args: {
 }
 
 export default async function handler(req: Req, res: Res) {
+  if (process.env.VERCEL_GIT_COMMIT_REF === "work/temporary-manual-checkout-20261204") return res.status(404).json({ ok: false, error: "unavailable_in_manual_checkout" });
   const origin = req.headers["origin"];
   if (origin && !isAllowedOrigin(origin, ALLOWED_ORIGINS)) {
     res.status(403).json({ ok: false, error: "origin_not_allowed" });
