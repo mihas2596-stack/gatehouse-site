@@ -159,7 +159,9 @@ describe("LB-29 — /save-card formats the visit price to two decimals", () => {
 
 describe("LB-31 — copy: custom quote, arrange entry, no doubled 'again'", () => {
   it("ThankYou no longer doubles 'again'", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => ({ ok: true, booking: null }) }));
+    // A failed connection is retryable; a successful response rejecting
+    // the booking token is a different, invalid-link state.
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network unavailable")));
     render(
       <MemoryRouter initialEntries={[{ pathname: "/thank-you", state: { submitted: true, kind: "booking", bt: "v2.test-token" } }]}>
         <ThankYou />

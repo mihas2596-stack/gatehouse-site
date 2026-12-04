@@ -20,5 +20,5 @@ export function showExtras() {
 }
 
 export function showServiceChoices() {
-  fireEvent.click(screen.getByText(/Change service or frequency/i));
+  fireEvent.click(screen.getByText(/Change cleaning type/i));
 }

@@ -45,8 +45,9 @@ describe("Standard ad links", () => {
     expect(screen.getByText(price)).toBeInTheDocument();
     // The plan and unit are visible beside the price, outside collapsed choices.
     expect(screen.getByText(`Standard · ${label} · Per visit`)).toBeVisible();
+    expect(screen.getByRole("radio", { name: label })).toBeVisible();
+    expect(screen.getByRole("radio", { name: label })).toBeChecked();
     showServiceChoices();
-    expect(screen.getByRole("radio", { name: label })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("radio", { name: /^Standard Regular upkeep/ })).toHaveAttribute("aria-checked", "true");
     expect(screen.queryByLabelText("Email *")).not.toBeInTheDocument();
   });
@@ -57,7 +58,6 @@ describe("Standard ad links", () => {
   ])("keeps a manual change from %s through editing and refresh", (path, selected, reviewPrice) => {
     const first = openQuote(path);
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
-    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: selected }));
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     fireEvent.change(screen.getByLabelText("Your name *"), { target: { value: "Example Customer" } });
@@ -81,7 +81,6 @@ describe("Standard ad links", () => {
   it("restores the earlier manual choice after a second click on the identical ad and Browser Back", () => {
     openQuote(oneTimePath);
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
-    showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: "Every other week" }));
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "4" } });
     const firstKey = currentLocation.state.quoteDraftKey;
@@ -100,10 +99,49 @@ describe("Standard ad links", () => {
     expect(screen.getByText("First visit (Standard): $239")).toBeInTheDocument();
   });
 
-  it("keeps the ordinary quote default", () => {
+  it("starts an ordinary quote with one visible one-time choice above the price", () => {
     openQuote("/quote");
+    const choice = screen.getByRole("group", { name: "How often" });
+    expect(choice).toBeVisible();
+    expect(screen.getByRole("radio", { name: "One-time" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Every other week" })).not.toBeChecked();
+    expect(choice.closest("details")).toBeNull();
+    fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
+    expect(screen.getByText("Standard · One-time · Per visit")).toBeInTheDocument();
+    const price = screen.getByText("One-time cleaning: $219");
+    expect(choice.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    showServiceChoices();
+    expect(screen.getAllByRole("group", { name: "How often" })).toHaveLength(1);
+    expect(screen.getAllByRole("radio", { name: "One-time" })).toHaveLength(1);
+    expect(screen.getAllByRole("radio", { name: "Every other week" })).toHaveLength(1);
+  });
+
+  it("keeps the recurring link already used by Services", () => {
+    openQuote("/quote?service=recurring");
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
     expect(screen.getByText("Standard · Every other week · Per visit")).toBeInTheDocument();
+    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Every other week" })).toBeChecked();
+  });
+
+  it.each(["onetime", "every2weeks"])("keeps the saved ordinary %s plan instead of applying a new default", frequency => {
+    sessionStorage.setItem("gh_quote_draft_v1", JSON.stringify({ savedAt: Date.now(), service: "standard", frequency, zip: "30518", bedrooms: 3, fullBaths: 2, step: 1 }));
+    openQuote("/quote");
+    const recurring = frequency === "every2weeks";
+    expect(screen.getByRole("radio", { name: recurring ? "Every other week" : "One-time" })).toBeChecked();
+    expect(screen.getByText(recurring ? "First visit (Standard): $189" : "One-time cleaning: $219")).toBeInTheDocument();
+  });
+
+  it.each([["deep", "$329"], ["moveinout", "$369"]])("offers no inapplicable frequency control for %s", (service, price) => {
+    openQuote(`/quote?service=${service}&frequency=every2weeks`);
+    fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
+    expect(screen.queryByRole("group", { name: "How often" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: "Every other week" })).not.toBeInTheDocument();
+    expect(screen.getByText(`One-time cleaning: ${price}`)).toBeInTheDocument();
+    showServiceChoices();
+    fireEvent.click(screen.getByRole("radio", { name: /^Standard Regular upkeep/ }));
+    expect(screen.getByRole("group", { name: "How often" })).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Every other week" })).toBeChecked();
     expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
   });
 });

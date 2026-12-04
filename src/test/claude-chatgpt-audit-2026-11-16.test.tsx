@@ -58,9 +58,9 @@ describe("quote: test-price cap notice (ChatGPT #1)", () => {
 
   it("shows the cap notice on step 1 when the cap actually lowers the total", () => {
     openQuote();
-    // Defaults are 3br/2ba recurring: $189 -> $1.89, capped to $1.50.
+    // Defaults are 3br/2ba one-time: $219 -> $2.19, capped to $1.50.
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("First visit (Standard): $1.50")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $1.50")).toBeInTheDocument();
     expect(screen.getByText("Test price cap applied. Selected extras are included in the total shown.")).toBeInTheDocument();
   });
 
@@ -94,7 +94,7 @@ describe("quote: test-price cap notice (ChatGPT #1)", () => {
 
   it("shows no cap notice on step 1 before a ZIP is entered or for an out-of-area ZIP (audit 17.11)", () => {
     openQuote();
-    // Defaults are 3br/2ba recurring: the cap WOULD lower the total —
+    // Defaults are 3br/2ba one-time: the cap WOULD lower the total —
     // but no price is shown yet, so the notice must not appear either.
     expect(screen.getByText("Enter your ZIP code to see your price.")).toBeInTheDocument();
     expect(screen.queryByText(/Test price cap applied/)).not.toBeInTheDocument();
@@ -111,10 +111,10 @@ describe("quote: cap notice stays off on ordinary prices", () => {
   it("adds the add-on at its real price and shows no cap notice", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
     expandAddons();
     fireEvent.click(screen.getByLabelText(/Inside oven/));
-    expect(screen.getByText("First visit (Standard): $224")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $254")).toBeInTheDocument();
     expect(screen.queryByText(/Test price cap applied/)).not.toBeInTheDocument();
   });
 });
@@ -124,6 +124,7 @@ describe("quote: quote price summary (ChatGPT #3)", () => {
 
   it("shows the per-visit total and $0 due today for an eligible ZIP", () => {
     openQuote();
+    fireEvent.click(screen.getByRole("radio", { name: "Every other week" }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByText("Future visits (Standard): $1.50 every other week")).toBeInTheDocument();
     expect(screen.getByText("Due today: $0")).toBeInTheDocument();
@@ -340,18 +341,17 @@ describe("V4: test prices are badged on Services while test mode is active (visu
 describe("V5: frequency is explicit and Services preselection flows into the total (visual report)", () => {
   beforeEach(() => setNow("2026-11-26T00:00:00Z"));
 
-  it("marks the selected frequency with a check and explains recurring confirmation", () => {
+  it("shows the selected native radio and explains an explicit recurring choice", () => {
     openQuote();
-    showServiceChoices();
     const recurring = screen.getByRole("radio", { name: "Every other week" });
     const onetime = screen.getByRole("radio", { name: "One-time" });
-    expect(recurring).toHaveAttribute("aria-checked", "true");
-    expect(recurring.querySelector("svg")).not.toBeNull();
-    expect(onetime).toHaveAttribute("aria-checked", "false");
-    expect(onetime.querySelector("svg")).toBeNull();
+    expect(onetime).toBeChecked();
+    expect(recurring).not.toBeChecked();
+    fireEvent.click(recurring);
+    expect(recurring).toBeChecked();
     expect(screen.getByText(/We confirm each visit.s date, arrival window and cleaner/)).toBeInTheDocument();
     fireEvent.click(onetime);
-    expect(screen.getByRole("radio", { name: "One-time" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "One-time" })).toBeChecked();
     expect(screen.queryByText(/We confirm each visit.s date, arrival window and cleaner/)).not.toBeInTheDocument();
   });
 
@@ -366,7 +366,7 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
   it("a one-time clean from Services shows the one-time total for that home", () => {
     render(<MemoryRouter initialEntries={["/quote?service=standard&frequency=onetime"]}><Quote /></MemoryRouter>);
     showServiceChoices();
-    expect(screen.getByRole("radio", { name: "One-time" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "One-time" })).toBeChecked();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
   });
@@ -374,7 +374,7 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
   it("a recurring clean from Services shows the per-visit total with its frequency", () => {
     render(<MemoryRouter initialEntries={["/quote?service=recurring"]}><Quote /></MemoryRouter>);
     showServiceChoices();
-    expect(screen.getByRole("radio", { name: "Every other week" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Every other week" })).toBeChecked();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByText("Future visits (Standard): $189 every other week")).toBeInTheDocument();
   });

@@ -3,7 +3,7 @@ import { bookingFrequency, bookingFrequencyLabel } from "@/lib/bookingFrequency"
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { CheckCircle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ChooseNewVisitDate from "@/components/ChooseNewVisitDate";
@@ -21,6 +21,9 @@ type Plan = {
 
 type SubmissionState = {
   submitted?: boolean;
+  // Set only on the immediate navigation from an accepted request, not
+  // on its saved receipt. A history reload must re-check current status.
+  justSubmitted?: boolean;
   kind?: "booking" | "contact" | "duplicate" | "custom";
   customerEmailSent?: boolean;
   bt?: string;
@@ -58,6 +61,7 @@ type CardState =
   | { kind: "checking"; slow: boolean }
   | { kind: "needed" }
   | { kind: "unknown" }
+  | { kind: "invalid" }
   | { kind: "cancelled" }
   | { kind: "failed" }
   | { kind: "saved"; booking: CardStatusBooking | null }
@@ -73,6 +77,7 @@ const parseMoney = (v?: string): number | null => {
 
 const ThankYou = () => {
   const { state } = useLocation();
+  const navigationType = useNavigationType();
   const [searchParams] = useSearchParams();
   const submission = (state ?? {}) as SubmissionState;
 
@@ -98,6 +103,11 @@ const ThankYou = () => {
 
   const received = submission.submitted === true || bt !== "";
   const isBooking = submission.kind === "booking" || (submission.kind === undefined && bt !== "");
+  // This receipt acknowledges the successful booking response only.
+  // It never proves that a card is saved or that a visit is confirmed.
+  // PUSH excludes reload/back/email visits even if history retains state.
+  const freshReceipt = navigationType === "PUSH" && submission.justSubmitted === true
+    && submission.submitted === true && submission.kind === "booking" && Boolean(submission.bt);
   const plan = submission.plan ?? {};
   const recap = submission.recap ?? {};
 
@@ -134,9 +144,9 @@ const ThankYou = () => {
         if (slowTimer.current) window.clearTimeout(slowTimer.current);
         const b = data.booking ?? null;
         setStatusBooking(b);
-        if (!b) { setCard({ kind: "unknown" }); }
+        if (!b) { setCard({ kind: "invalid" }); }
         else if (b.visit_state === "cancelled") { setCard({ kind: "cancelled" }); }
-        else if (b?.has_card === "1" && b?.booking_confirmed === "1") {
+        else if (b?.has_card === "1" && b?.card_confirmed === "1" && b?.booking_confirmed === "1") {
           setCard({ kind: "confirmed", booking: b });
         } else if (b?.has_card === "1" && b?.card_confirmed === "1") {
           setCard({ kind: "saved", booking: b });
@@ -182,7 +192,9 @@ const ThankYou = () => {
         body: JSON.stringify({ bt, action: "confirm_card", ...(selectedCard ? { payment_method_id: selectedCard } : {}) }),
       });
       if (res.ok && data.ok) {
-        setCard((c) => (c.kind === "choice" ? { kind: "saved", booking: c.booking } : c));
+        setCard((c) => (c.kind === "choice" ? {
+          kind: c.booking?.booking_confirmed === "1" ? "confirmed" : "saved", booking: c.booking,
+        } : c));
         // P1-1: the same gh_card_saved event SaveCard fires on an
         // explicit confirm — once per booking (the bt token is hashed
         // inside trackFunnel, never stored or sent).
@@ -206,7 +218,7 @@ const ThankYou = () => {
   };
 
   const startCard = async () => {
-    if (!bt || starting) return;
+    if (!bt || starting || !["needed", "failed", "choice"].includes(card.kind)) return;
     setStarting(true);
     setStartError(false);
     try {
@@ -280,8 +292,12 @@ const ThankYou = () => {
   const serviceLabel = plan.service ?? summaryBooking?.service ?? "Cleaning";
   const frequency = bookingFrequencyLabel(bookingFrequency(summaryBooking?.frequency) ?? bookingFrequency(plan.frequency));
   const requestedDate = recap.date ?? summaryBooking?.date ?? "";
-  const confirmedDate = card.kind === "confirmed" ? card.booking?.confirmed_date ?? "" : "";
-  const confirmedWindow = card.kind === "confirmed" ? card.booking?.confirmed_window ?? "" : "";
+  // The confirmed schedule survives a removed or failed card. Only the
+  // server's visit facts can confirm it; card readiness is a separate step.
+  const visitConfirmed = summaryBooking?.booking_confirmed === "1"
+    && !["cancelled", "date_declined"].includes(summaryBooking.visit_state ?? "");
+  const confirmedDate = visitConfirmed ? summaryBooking.confirmed_date ?? "" : "";
+  const confirmedWindow = visitConfirmed ? summaryBooking.confirmed_window ?? "" : "";
 
   const summaryCard = (
     <div className="mb-8 rounded-xl border border-border bg-card p-6 text-left">
@@ -314,12 +330,12 @@ const ThankYou = () => {
             </dd>
           </div>
         )}
-        {confirmedDate ? (
+        {visitConfirmed ? (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
             <dt className="font-semibold">Confirmed visit</dt>
             <dd className="flex flex-wrap items-center gap-2">
               <span>
-                {formatDateLong(confirmedDate)}
+                {confirmedDate ? formatDateLong(confirmedDate) : "Date details unavailable"}
                 {confirmedWindow ? <> · {confirmedWindow}</> : null}
               </span>
               <span className="rounded-full bg-sage/40 px-2.5 py-0.5 text-xs font-semibold">Confirmed</span>
@@ -337,7 +353,7 @@ const ThankYou = () => {
             </dd>
           </div>
         ) : null}
-        {!confirmedDate && recap.window && <div><dt className="font-semibold">Requested arrival window</dt><dd className="mt-1">{recap.window}</dd></div>}
+        {!visitConfirmed && recap.window && <div><dt className="font-semibold">Requested arrival window</dt><dd className="mt-1">{recap.window}</dd></div>}
         {recap.entry && <div><dt className="font-semibold">Home access</dt><dd className="mt-1">{recap.entry}</dd></div>}
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 border-t border-border pt-3">
           <dt className="font-semibold">Due today</dt>
@@ -346,6 +362,10 @@ const ThankYou = () => {
       </dl>
     </div>
   );
+
+  const requestStatusLine = <p className="text-lg mb-6">{visitConfirmed
+    ? <>Your visit is confirmed{confirmedDate ? ` for ${formatDateLong(confirmedDate)}` : ""}. You’ll pay $0 today.</>
+    : <>Your date isn’t confirmed yet. You’ll pay $0 today.</>}</p>;
 
   const emailNotice = submission.customerEmailSent === false && (
     <p className="text-sm text-muted-foreground mb-6">
@@ -360,6 +380,44 @@ const ThankYou = () => {
       <div className="container max-w-2xl py-8 pb-24 md:pb-12">{children}</div>
     </div>
   );
+
+  // Keep the accepted request visible while the next payment step loads.
+  // Card status remains authoritative: no setup or saved-card action is
+  // offered until its response has selected the appropriate existing flow.
+  if (freshReceipt && (card.kind === "checking" || card.kind === "unknown")) {
+    const unavailable = card.kind === "unknown";
+    return shell(
+      <>
+        <div className="text-center">
+          <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
+          <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">Request received</h1>
+          {requestStatusLine}
+          {emailNotice}
+        </div>
+        {summaryCard}
+        <div className="mb-6 rounded-xl bg-sage/15 p-5">
+          <h2 className="font-heading text-xl font-bold">Next: save a card with Stripe</h2>
+          <p className="mt-2 text-base">If you have a saved card, you can choose it instead.</p>
+          <p role={unavailable ? "alert" : "status"} className="mt-3 text-base">
+            {unavailable
+              ? "Your request is saved. We couldn’t load the card step. Check again before entering a card — you don’t need to send another request."
+              : "Preparing your card step…"}
+          </p>
+          {(unavailable || card.slow) && <Button variant="hero" size="lg" className="mt-3" onClick={checkCard}>Check again</Button>}
+        </div>
+        <p className="text-center"><Link reloadDocument className="font-semibold underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link></p>
+        <p className="mt-4 text-center text-sm"><a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a></p>
+      </>,
+    );
+  }
+
+  if (card.kind === "invalid") {
+    return shell(<div className="text-center">
+      <h1 className="font-heading text-3xl font-bold mb-4">This link isn’t valid</h1>
+      <p className="mb-6 text-lg">It may have expired or been copied incompletely. Open the latest email from Gatehouse or contact us for a fresh link.</p>
+      <a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a>
+    </div>);
+  }
 
   if (card.kind === "cancelled" || card.kind === "unknown") {
     return shell(<div className="text-center">
@@ -385,7 +443,7 @@ const ThankYou = () => {
         {card.slow && (
           <>
             <p className="text-base text-muted-foreground mb-6">
-              Still checking — your request is saved either way. You can keep waiting, check again, or
+              Still loading your current status. You can keep waiting, check again, or
               email us at{" "}
               <a href="mailto:hello@gatehousehomecleaning.com" className="font-semibold text-primary underline">
                 hello@gatehousehomecleaning.com
@@ -401,11 +459,12 @@ const ThankYou = () => {
     );
   }
 
+  if (summaryBooking?.visit_state === "date_declined") {
+    return shell(<ChooseNewVisitDate bookingToken={bt} cardSaved={summaryBooking.has_card === "1" && summaryBooking.card_confirmed === "1"} />);
+  }
+
   // State C — card saved (visit not yet confirmed, or confirmed).
   if (card.kind === "saved" || card.kind === "confirmed") {
-    if (card.booking?.visit_state === "date_declined") {
-      return shell(<ChooseNewVisitDate bookingToken={bt} />);
-    }
     return shell(
       <>
         <div className="text-center">
@@ -460,6 +519,7 @@ const ThankYou = () => {
         <div className="text-center">
           <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
           <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">Use your card on file?</h1>
+          {visitConfirmed && requestStatusLine}
           {emailNotice}
         </div>
         {summaryCard}
@@ -539,8 +599,9 @@ const ThankYou = () => {
       <div className="text-center">
         <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
         <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">
-          {failed ? "Your card wasn't saved" : "Request received"}
+          {failed ? "Your card wasn't saved" : visitConfirmed ? "Your visit is confirmed" : "Request received"}
         </h1>
+        {(!failed || visitConfirmed) && requestStatusLine}
         {emailNotice}
       </div>
 
@@ -548,12 +609,12 @@ const ThankYou = () => {
 
       {failed ? (
         <p className="mb-8 text-base leading-relaxed">
-          Nothing was charged, and your visit isn&apos;t confirmed. Your request is still saved —
-          save your card through Stripe to continue. Gatehouse never sees your full card number.
+          {visitConfirmed ? "Nothing was charged. Your confirmed date is unchanged." : "Nothing was charged, and your visit isn't confirmed. Your request is still saved."}{" "}
+          Save your card through Stripe to continue. Gatehouse never sees your full card number.
         </p>
       ) : (
         <p className="mb-8 text-base leading-relaxed">
-          Save your card to continue. There&apos;s no charge today. {PENDING_VISIT_EMAIL} For cleaning, payment is taken
+          {visitConfirmed ? "Save a card with Stripe for this confirmed visit." : `Save a card with Stripe to continue. ${PENDING_VISIT_EMAIL}`} For cleaning, payment is taken
           when you approve the photo report, or at the next scheduled billing time after your 24-hour review window if you
           haven&apos;t reported an issue.
         </p>

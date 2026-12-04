@@ -65,7 +65,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
         await page.goto(path);
         await page.getByLabel(/ZIP code/).fill("30518");
         await expect(page.getByText(`Standard · ${initialLabel} · Per visit`, { exact: true })).toBeVisible();
-        await page.getByText(/Change service or frequency/i).click();
+        await expect(page.getByRole("group", { name: "How often" })).toBeVisible();
         await page.getByRole("radio", { name: chosenLabel, exact: true }).click();
         await page.getByRole("button", { name: "Choose a date" }).click();
         await page.getByLabel("Your name *", { exact: true }).fill("Example Client");
@@ -93,12 +93,44 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       });
     }
 
+    test("ordinary homepage entry starts one-time and keeps a keyboard frequency change", async ({ page, baseURL }) => {
+      await isolateBooking(page, baseURL!);
+      await page.goto("/");
+      const start = page.locator("[data-main-cta]").first();
+      await expect(start).toHaveAttribute("href", "/quote");
+      await start.click();
+      const choice = page.getByRole("group", { name: "How often" });
+      await expect(choice).toBeVisible();
+      const oneTime = page.getByRole("radio", { name: "One-time", exact: true });
+      await expect(oneTime).toBeChecked();
+      await page.getByLabel(/ZIP code/).fill("30518");
+      const price = page.getByText("One-time cleaning: $219", { exact: true });
+      await expect(price).toBeVisible();
+      expect((await choice.boundingBox())!.y).toBeLessThan((await price.boundingBox())!.y);
+      await oneTime.focus();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByRole("radio", { name: "Every other week", exact: true })).toBeChecked();
+      await expect(page.getByText("First visit (Standard): $189", { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Choose a date" }).click();
+      await page.getByLabel("Your name *", { exact: true }).fill("Example Client");
+      await page.reload();
+      await expect(page.getByLabel("Your name *", { exact: true })).toHaveValue("Example Client");
+      await page.getByRole("button", { name: "Back to price" }).click();
+      await expect(page.getByRole("radio", { name: "Every other week", exact: true })).toBeChecked();
+      await page.goto("/about");
+      await page.goBack();
+      await expect(page.getByText("First visit (Standard): $189", { exact: true })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width + 1);
+    });
+
     test("ad quote, editable service, included extras, one request and verified fixture card return", async ({ page, baseURL }) => {
       await isolateBooking(page, baseURL!);
       const requests: Record<string, unknown>[] = [];
       const checkoutTokens: string[] = [];
       let acceptRequest!: () => void;
       const waitForAcceptance = new Promise<void>(resolve => { acceptRequest = resolve; });
+      let finishCardLookup!: () => void;
+      const waitForCardLookup = new Promise<void>(resolve => { finishCardLookup = resolve; });
       await page.route("**/api/send-contact-email", async route => {
         const order = route.request().postDataJSON();
         requests.push(order);
@@ -108,6 +140,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await page.route("**/api/card-status?**", async route => {
         const query = new URL(route.request().url()).searchParams;
         expect(query.get("bt")).toBe(visitToken);
+        await waitForCardLookup;
         const saved = query.get("session_id") === "cs_test_fixture";
         await route.fulfill({ json: { ok: true, status: saved ? "saved" : "ready", verified: saved,
           booking: { first: "254", service: "Standard", date: "2099-12-01",
@@ -132,7 +165,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByText("One-time cleaning: $219", { exact: true })).toBeVisible();
       await expect(page.getByLabel("Bedrooms")).toHaveValue("3");
       await expect(page.getByLabel("Full bathrooms")).toHaveValue("2");
-      await page.getByText(/Change service or frequency/i).click();
+      await page.getByText(/Change cleaning type/i).click();
       await expect(page.getByRole("radio", { name: /^Standard Regular upkeep/i })).toBeChecked();
       await expect(page.getByRole("radio", { name: "One-time", exact: true })).toBeChecked();
       await expect(page.getByRole("link", { name: /full room-by-room/i })).toHaveAttribute("href", "/whats-included");
@@ -148,6 +181,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByText(/Future visits \(Standard\): \$189 every other week/)).toBeVisible();
       for (const [name, price] of [[/^Deep A deeper reset/i, "$329"], [/^Move-in.*For an empty home/i, "$369"]] as const) {
         await page.getByRole("radio", { name }).click();
+        await expect(page.getByRole("group", { name: "How often" })).toHaveCount(0);
         await expect(page.getByText(`One-time cleaning: ${price}`, { exact: true })).toBeVisible();
         await expect(page.getByText(/Included in your price: inside the oven, fridge, and cabinets/i)).toBeVisible();
         for (const included of [/Inside oven/i, /Inside fridge/i, /Inside cabinets/i]) {
@@ -187,7 +221,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByRole("button", { name: "Sending..." })).toBeDisabled();
       expect(await countLeads(page)).toBe(0);
       acceptRequest();
-      await expect(page.getByRole("heading", { name: "Request received", exact: true })).toBeVisible();
+      try {
+        await expect(page.getByRole("heading", { name: "Request received", exact: true })).toBeVisible();
+        await expect(page.getByRole("main")).toContainText(/not confirmed|isn.t confirmed|awaiting confirmation/i);
+        await expect(page.getByRole("main")).toContainText("$0");
+        await expect(page.getByRole("heading", { name: /checking your card/i })).toHaveCount(0);
+        expect(checkoutTokens).toHaveLength(0);
+      } finally {
+        finishCardLookup();
+      }
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ zip: "30518", half_baths: "1", service_key: "standard",
         frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true });
