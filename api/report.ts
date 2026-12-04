@@ -1489,6 +1489,8 @@ export default async function handler(req: Req, res: Res) {
             return;
           }
         }
+        const chargedVisitId = row.id;
+        const chargedAmountCents = row.amount_cents;
         const outcome = await chargeVisit({
           secretKey: STRIPE_SECRET_KEY,
           bookingId: payload.bid,
@@ -1580,7 +1582,15 @@ export default async function handler(req: Req, res: Res) {
           });
         }
         meta["gh_state"] = "payment_unknown";
-        res.status(502).json({ ...(await refreshAfterCharge()), error: outcome.error });
+        const refreshed = await refreshAfterCharge();
+        // The timer may settle this same obligation while Approve observes
+        // an in-flight claim. A fresh, durable paid row resolves that race;
+        // shared metadata, another visit or a changed amount cannot do so.
+        if (row.id === chargedVisitId && row.amount_cents === chargedAmountCents && row.status === "paid") {
+          res.status(409).json({ ...refreshed, error: "already_paid" });
+          return;
+        }
+        res.status(502).json({ ...refreshed, error: outcome.error });
         return;
       }
       // No visit row: no durable obligation exists, so no charge.

@@ -27,9 +27,13 @@ let evts: Evt[];
 let customers: Cust[];
 let piCalls: Array<{ booking: string; version: string; amount: string; id: string; ok: boolean; idemKey?: string; pm?: string }>;
 let evSeq: number;
+let afterUnknown: (() => void) | undefined;
+let rowReadsFail: boolean;
 
 function res(code: number, body: unknown) {
-  return { ok: code >= 200 && code < 300, status: code, json: async () => body, text: async () => JSON.stringify(body) };
+  // HTTP responses are snapshots, not live aliases of the mocked database.
+  const serialized = JSON.stringify(body);
+  return { ok: code >= 200 && code < 300, status: code, json: async () => JSON.parse(serialized), text: async () => serialized };
 }
 
 function applyFilters<T extends Record<string, unknown>>(list: T[], u: URL): T[] {
@@ -137,7 +141,7 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
   if (host.includes("supabase")) {
     const table = u.pathname.split("/").pop() ?? "";
     if (method === "GET") {
-      if (table === "gh_visits") return res(200, applyFilters(rows, u));
+      if (table === "gh_visits") return rowReadsFail ? res(503, {}) : res(200, applyFilters(rows, u));
       if (table === "gh_events") return res(200, applyFilters(evts, u));
       if (table === "gh_photos") return res(200, []);
       return res(200, []);
@@ -148,6 +152,7 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
         evSeq += 1;
         const inserted = { ...body, created_at: new Date(Date.now() + evSeq).toISOString() };
         evts.push(inserted);
+        if (body.event === "payment_unknown") afterUnknown?.();
         return res(201, [inserted]);
       }
       if (table === "gh_visits") {
@@ -200,6 +205,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   rows = []; evts = []; customers = [];
   piCalls = []; evSeq = 0;
+  afterUnknown = undefined; rowReadsFail = false;
   vi.stubGlobal("fetch", vi.fn(fetchMock));
 });
 
@@ -242,8 +248,50 @@ describe("approve vs timer race", () => {
     expect(piCalls.filter((p) => p.ok)[0].amount).toBe("20000");
     expect(rows[0]["status"]).toBe("paid");
     expect(cron.body["ok"]).toBe(true);
-    expect(approve.code === 200 || approve.code === 409).toBe(true);
+    expect(approve.code === 200 || approve.code === 409, JSON.stringify({ code: approve.code, body: approve.body })).toBe(true);
   });
+
+  it.each(["same_visit_paid", "other_visit_paid", "price_changed", "still_pending", "read_failed"] as const)(
+    "classifies an unknown attempt from fresh visit evidence: %s", async scenario => {
+      const sentAt = new Date(Date.now() - 30 * 3600 * 1000).toISOString();
+      rows = [{
+        id: ROW_ID, booking_id: BID, status: "payment_pending", report_status: "sent",
+        amount_cents: 20000, client_email: EMAIL, visit_date: "2026-11-10",
+        issue_open: false, issue_ever: false, report_bounced: false, report_sent_at: sentAt,
+      }];
+      customers = [{ id: "cus_race_1", email: EMAIL, name: "Casey Client", pm: "pm_race_1", metadata: {
+        gh_booking_id: BID, gh_state: "paid", gh_payment_method: "pm_race_1",
+        gh_first_price_cents: "20000", gh_report_sent_at: sentAt,
+      } }];
+      evts = [{ visit_id: ROW_ID, booking_id: BID, event: "report_sent", detail: { version: 1, email_sent: true }, created_at: sentAt }];
+      // Another caller holds the claim, but its journal/create are not yet
+      // visible. It can finish while Approve prepares its unknown response.
+      afterUnknown = () => {
+        if (scenario === "read_failed") rowReadsFail = true;
+        if (scenario === "same_visit_paid" || scenario === "other_visit_paid" || scenario === "price_changed") {
+          rows[0].status = "paid";
+          rows[0].payment_intent_id = "pi_other_caller";
+          if (scenario === "other_visit_paid") rows[0].id = "44444444-4444-4444-8444-444444444444";
+          if (scenario === "price_changed") rows[0].amount_cents = 25000;
+        }
+      };
+      const bt = signBooking("link-secret", { bid: BID, email: EMAIL, name: "Casey Client" }).token;
+      const approve = await call(reportHandler, { method: "POST", headers: {}, body: {
+        bt, action: "approve", seen_publication_id: sentAt,
+      } });
+      expect(evts.some(event => event.event === "payment_unknown")).toBe(true);
+      expect(piCalls).toHaveLength(0);
+      expect(vi.mocked(fetch).mock.calls.filter(([url, init]) =>
+        String(url).includes("/payment_intents") && init?.method === "POST")).toHaveLength(0);
+      if (scenario === "same_visit_paid") {
+        expect(approve.code).toBe(409);
+        expect(approve.body).toMatchObject({ state: "paid", paid: true, error: "already_paid" });
+      } else {
+        expect(approve.code).toBe(502);
+        expect(approve.body.error).toBe("payment_unknown");
+      }
+    },
+  );
 
   it("owner charge racing the 24h cron charges exactly once", async () => {
     // Same due visit, same claim, same idempotency key — the caller

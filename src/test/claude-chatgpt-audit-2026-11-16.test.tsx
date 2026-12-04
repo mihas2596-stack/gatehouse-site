@@ -210,7 +210,8 @@ describe("hero CTAs (ChatGPT #4) and About contact targets (ChatGPT #6)", () => 
     render(<MemoryRouter><Areas /></MemoryRouter>);
     const cta = screen.getByRole("link", { name: "Check my ZIP & price" });
     expect(cta).toHaveAttribute("href", "/quote");
-    expect(screen.getByText("Seven North Atlanta suburbs, cleaned every other week.")).toBeInTheDocument();
+    expect(screen.getByText("One-time and every-other-week house cleaning in seven North Atlanta suburbs.")).toBeInTheDocument();
+    expect(screen.queryByText("Seven North Atlanta suburbs, cleaned every other week.")).not.toBeInTheDocument();
     expect(screen.queryByText("Seven North Atlanta suburbs, one simple routine.")).not.toBeInTheDocument();
   });
 

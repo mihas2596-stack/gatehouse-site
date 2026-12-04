@@ -347,10 +347,14 @@ describe("optional preparation note privacy", () => {
     }
   });
 
-  it("refuses a preparation note before confirmation", async () => {
+  it("refuses a preparation note before confirmation without partially saving photo restrictions", async () => {
     events = [created];
-    const r = await call("POST", { action: "update_access", notes: "Office last" });
+    const previousMeta = { ...storeMeta };
+    const r = await call("POST", { action: "update_access", notes: "Office last", no_photo_zones: "Office" });
     expect(r.code).toBe(409);
+    expect(r.body.error).toBe("entry_not_available");
     expect(accessRows).toHaveLength(0);
+    expect(rows[0].no_photo_zones).toBeNull();
+    expect(storeMeta).toEqual(previousMeta);
   });
 });
