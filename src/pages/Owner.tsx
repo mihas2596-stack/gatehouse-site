@@ -317,7 +317,7 @@ const EVENT_LABELS: Record<string, string> = {
 
 // Detail keys that must never render in Activity (defense in depth —
 // events should not carry them, but the panel never displays them).
-const HIDDEN_DETAIL_KEYS = /token|hash|secret|password|api[_-]?key/i;
+const HIDDEN_DETAIL_KEYS = /token|hash|secret|password|sealed|api[_-]?key/i;
 type OwnerFilter = "attention" | "upcoming" | "past" | "completed" | "cancelled" | "all";
 
 type OwnerDetail = { ok: boolean; error?: string; visit?: Visit; photos?: Photo[]; events?: GhEvent[] };

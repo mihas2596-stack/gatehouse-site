@@ -1698,6 +1698,8 @@ export default async function handler(req: Req, res: Res) {
         res.status(502).json({ requestId, ok: false, error: "db_error" });
         return;
       }
+      row.issue_open = true;
+      row.issue_ever = true;
     }
     const upd = await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
       "metadata[gh_state]": "issue_open",
@@ -1708,6 +1710,13 @@ export default async function handler(req: Req, res: Res) {
       "metadata[gh_issue_room]": room.slice(0, 60),
       "metadata[gh_report_client_action]": "issue",
       "metadata[gh_report_responded_at]": nowIso,
+    }).catch((error: unknown) => {
+      // A network failure of this display-only mirror must not skip
+      // the photo or notifications after the complaint is durable.
+      // Legacy requests without a visit row have no such proof.
+      if (!row) throw error;
+      logErr("issue_metadata", error);
+      return { ok: false, status: 0, data: {} };
     });
     if (!upd.ok) {
       // Durable truth already recorded: the charge IS paused even if

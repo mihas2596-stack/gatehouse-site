@@ -49,6 +49,12 @@ beforeEach(() => {
     const url = new URL(String(input));
     const method = init?.method ?? "GET";
     if (url.host === "test.supabase.co") {
+      if (url.pathname.startsWith("/storage/v1/object/upload/sign/")) {
+        return response(method === "POST" ? { url: url.pathname.slice("/storage/v1".length) } : {});
+      }
+      if (url.pathname.endsWith("gh_photos") && method === "POST") {
+        return response([{ id: "issue-photo", ...JSON.parse(String(init?.body)) }]);
+      }
       if (url.pathname.endsWith("gh_visits")) {
         if (method === "PATCH") Object.assign(row, JSON.parse(String(init?.body)));
         return response([{ ...row }]);
@@ -82,6 +88,7 @@ beforeEach(() => {
       }
       return response(customer);
     }
+    if (url.host === "api.resend.com") return response({ id: "issue-notification" });
     return response({}, 404);
   }));
 });
@@ -143,6 +150,39 @@ describe("report payment readiness", () => {
     expect((await readReport()).body.payment_in_flight).toBe(true);
     row.status = "paid";
     expect((await readReport()).body.payment_in_flight).toBe(false);
+  });
+
+  it("continues the photo and notifications when the Stripe mirror throws after the complaint is saved", async () => {
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("OWNER_NOTIFICATION_EMAIL", "owner@example.com");
+    row.issue_open = false;
+    row.issue_ever = false;
+    events = events.filter(e => e.event === "report_sent");
+    failure = "network";
+    const submit = async () => {
+      const res = reply();
+      await reportHandler({ method: "POST", headers: {}, body: {
+        bt: token, action: "issue", reason: "The oven still needs cleaning", room: "Kitchen",
+        photo: "/9j/", issue_request_id: "request-issue-metadata-network",
+      } }, res);
+      return res;
+    };
+    const first = await submit();
+    expect(first.code).toBe(200);
+    expect(first.body.state).toBe("issue_open");
+    expect(first.body.charge_timer_blocked).toBe(true);
+    expect(row.issue_open).toBe(true);
+    expect(row.issue_ever).toBe(true);
+    expect(events.some(e => e.event === "client_photo_stored")).toBe(true);
+    const emails = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("api.resend.com"));
+    expect(emails).toHaveLength(2);
+    expect(emails.map(([, init]) => JSON.parse(String(init?.body)).to[0]).sort()).toEqual(["client@example.com", "owner@example.com"]);
+    expect((await readReport()).body.charge_timer_blocked).toBe(true);
+    expect((await submit()).body.issue_replayed).toBe(true);
+    expect(events.filter(e => e.event === "issue_opened")).toHaveLength(1);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("api.resend.com"))).toHaveLength(2);
+    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).includes("/storage/v1/") && init?.method === "PUT")).toHaveLength(1);
+    expect(paymentWrites).toBe(0);
   });
 
   it.each(["first", "followup", "postpayment"])("does not turn a lost %s issue response into another note", async scenario => {
