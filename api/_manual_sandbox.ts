@@ -13,10 +13,11 @@ const denied = () => { throw new Error('Manual sandbox operation unavailable'); 
 const must = (v: unknown): void => { if (!v) denied(); };
 type Row = Record<string, any>;
 function testEnv() {
-  must(process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === expectedBranch);
-  must(process.env.SUPABASE_URL === dbOrigin && !!process.env.SUPABASE_SERVICE_ROLE_KEY && !!process.env.ADMIN_TOKEN);
-  must(process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_') && process.env.STRIPE_PUBLISHABLE_KEY?.startsWith('pk_test_'));
-  must(['', 'disabled', 'off'].includes(process.env.SMS_MODE ?? '') && Date.now() < dateLimit);
+  const requireConfig = (ok: unknown, category: string) => { if (!ok) throw new Error('Manual checkout requires ' + category); };
+  requireConfig(process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === expectedBranch, 'the designated Preview branch');
+  requireConfig(process.env.SUPABASE_URL === dbOrigin && !!process.env.SUPABASE_SERVICE_ROLE_KEY && !!process.env.ADMIN_TOKEN, 'the isolated Gatehouse test database configuration');
+  requireConfig(process.env.STRIPE_SECRET_KEY?.startsWith('sk_test_') && process.env.STRIPE_PUBLISHABLE_KEY?.startsWith('pk_test_'), 'Stripe test credentials');
+  requireConfig(['', 'disabled', 'off'].includes(process.env.SMS_MODE ?? '') && Date.now() < dateLimit, 'disabled SMS and an unexpired test window');
 }
 const stripeHeaders = () => ({Authorization: 'Bearer ' + process.env.STRIPE_SECRET_KEY});
 async function getTest(path: string, headers: Record<string,string> = {}): Promise<Row> {
@@ -108,7 +109,8 @@ async function guarded(input: string | URL | Request, init: RequestInit = {}): P
         must(p.get('mode') === 'setup' && p.get('client_reference_id') === sandboxBid && p.get('metadata[gh_booking_id]') === sandboxBid);
         for (const key of ['success_url', 'cancel_url']) {
           const redirect = new URL(p.get(key) || '');
-          must(redirect.origin === 'https://' + process.env.VERCEL_URL && redirect.pathname === '/save-card');
+          const hosts = [process.env.VERCEL_URL,process.env.VERCEL_BRANCH_URL].filter(Boolean);
+          must(hosts.some(host => redirect.origin === 'https://' + host) && redirect.pathname === '/save-card');
         }
         await checkCustomer(p.get('customer') || '');
       } else if (/^\/v1\/customers\/cus_[A-Za-z0-9]+$/.test(path)) {

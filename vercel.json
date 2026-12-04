@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npx esbuild api/_manual_sandbox.ts --bundle --platform=node --format=esm --outfile=.manual-sandbox.mjs && node --input-type=module -e \"import {ready} from './.manual-sandbox.mjs'; await ready(); console.log('Sandbox isolation verified; no payment or booking was created.')\" && npm run build",
+  "buildCommand": "node scripts/manual-sandbox-build.mjs && npm run build",
   "rewrites": [
     {
       "source": "/save-card",
