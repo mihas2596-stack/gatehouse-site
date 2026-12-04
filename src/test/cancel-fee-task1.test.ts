@@ -30,7 +30,7 @@ const PM_B = "pm_booking_b";
 const VISIT = "2027-01-15";
 
 type Row = Record<string, unknown>;
-type Ev = { event: string; detail: Record<string, unknown> | null; created_at: string };
+type Ev = { actor?: string; event: string; detail: Record<string, unknown> | null; created_at: string };
 
 let row: Row;
 let events: Ev[];
@@ -145,8 +145,8 @@ beforeEach(() => {
     }
     if (u.pathname.includes("/rest/v1/gh_events")) {
       if (method === "POST") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { booking_id?: string; event?: string; detail?: Record<string, unknown> | null };
-        events.push({ event: body.event ?? "", detail: body.detail ?? null, created_at: new Date().toISOString() });
+        const body = JSON.parse(String(init?.body ?? "{}")) as { actor?: string; booking_id?: string; event?: string; detail?: Record<string, unknown> | null };
+        events.push({ actor: body.actor, event: body.event ?? "", detail: body.detail ?? null, created_at: new Date().toISOString() });
         return okRes([{ id: events.length }]);
       }
       const out = [...events].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
@@ -179,7 +179,7 @@ describe("Task 1 (a): charge_fee uses this booking's card, never another booking
       created(),
       ev("card_confirmed", { payment_method_id: PM_A, brand: "visa", last4: "4242" }, hoursAgo(2)),
       ev("visit_confirmed", { date: VISIT }, hoursAgo(2)),
-      ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1)),
+      { ...ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1)), actor: "client" },
     ];
   };
 
@@ -242,7 +242,7 @@ describe("Task 1 (a): charge_fee uses this booking's card, never another booking
     row = { ...row, status: "cancelled" };
     // No card_confirmed event at all — only the shared card of another
     // booking sits on the customer.
-    events = [created(), ev("visit_confirmed", { date: VISIT }, hoursAgo(2)), ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1))];
+    events = [created(), ev("visit_confirmed", { date: VISIT }, hoursAgo(2)), { ...ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1)), actor: "client" }];
     storeMeta = { ...storeMeta, gh_state: "cancelled", gh_payment_method: PM_B };
     const r = await call({ action: "charge_fee" });
     expect(r.code).toBe(409);
@@ -281,37 +281,70 @@ describe("Task 1 (b): owner_cancel counts 48h to the window start, like the clie
     }
   };
 
+  it.each(["gatehouse", undefined])("Gatehouse and legacy owner actions create no fee inside 48 hours (%s)", async (source) => {
+    const r = await withNow("2027-01-13T12:30:00Z", () => call({
+      action: "owner_cancel", cancellation_requested_by: source, expected_fee_cents: 2500,
+    }));
+    expect(r.body).toMatchObject({ ok: true, fee_cents: 0 });
+    expect(events.find(e => e.event === "visit_cancelled")).toMatchObject({
+      actor: "owner", detail: { requested_by: source ?? "unspecified", fee_cents: 0, confirmed_at_cancellation: true },
+    });
+    expect(resendBodies.join(" ")).toContain("No fee applies");
+    const collect = await call({ action: "charge_fee" });
+    expect(collect.body).toMatchObject({ ok: false, error: "no_fee_due" });
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("can collect the fee once for an explicit client request recorded by the owner", async () => {
+    events.push(ev("card_confirmed", { payment_method_id: PM_A }, hoursAgo(2)));
+    await withNow("2027-01-13T12:30:00Z", () => call({
+      action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500,
+    }));
+    expect(piCalls).toHaveLength(0);
+    expect((await call({ action: "charge_fee" })).body).toMatchObject({ ok: true, fee_cents: 2500 });
+    expect((await call({ action: "charge_fee" })).body).toMatchObject({ ok: true, already: true });
+    expect(piCalls).toHaveLength(1);
+    expect(piCalls[0]).toMatchObject({ amount: "2500", paymentMethod: PM_A });
+  });
+
+  it("does not collect an old owner fee without a recorded client request", async () => {
+    row.status = "cancelled";
+    events.push({ ...ev("visit_cancelled", { fee_cents: 2500, confirmed_at_cancellation: true }, hoursAgo(1)), actor: "owner" });
+    expect((await call({ action: "charge_fee" })).body).toMatchObject({ ok: false, error: "no_fee_due" });
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("morning, 47.5h before the 7 AM window start: $25 (midday rule said $0)", async () => {
     row = { ...row, visit_date: VISIT, window: "morning" };
-    const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(2500);
   });
 
   it("afternoon, 49h before the 2 PM window start: $0 (midday rule said $25)", async () => {
     row = { ...row, visit_date: VISIT, window: "afternoon" };
-    const r = await withNow("2027-01-13T18:00:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T18:00:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(0);
   });
 
   it("exactly 48h before the window start: $0", async () => {
     row = { ...row, visit_date: VISIT, window: "morning" };
-    const r = await withNow("2027-01-13T12:00:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T12:00:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(0);
   });
 
   it("47h before the window start: $25", async () => {
     row = { ...row, visit_date: VISIT, window: "morning" };
-    const r = await withNow("2027-01-13T13:00:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T13:00:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(2500);
   });
 
   it("49h before the window start: $0", async () => {
     row = { ...row, visit_date: VISIT, window: "morning" };
-    const r = await withNow("2027-01-13T11:00:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T11:00:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(0);
   });
@@ -324,17 +357,17 @@ describe("Task 1 (b): owner_cancel counts 48h to the window start, like the clie
     expect(cancelFeeCents(clientMeta, VISIT, now)).toBe(2500);
     expect(cancelFeeCents(clientMeta, VISIT, now, "morning")).toBe(2500);
     row = { ...row, visit_date: VISIT, window: "morning" };
-    const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.body["fee_cents"]).toBe(2500);
   });
 
   it("a repeated owner_cancel does not create a second fee", async () => {
     row = { ...row, visit_date: VISIT, window: "morning" };
-    const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel" }));
+    const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(2500);
     expect(events.filter((e) => e.event === "visit_cancelled")).toHaveLength(1);
-    const again = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel" }));
+    const again = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));
     expect(again.code).toBe(409);
     expect(again.body["error"]).toBe("already_cancelled");
     expect(events.filter((e) => e.event === "visit_cancelled")).toHaveLength(1);

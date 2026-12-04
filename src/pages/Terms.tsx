@@ -150,7 +150,7 @@ const Terms = () => {
         <h2 id="terms-6" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">6. Cancellation and Rescheduling</h2>
         <ul className="list-disc pl-6 mb-8 space-y-2">
           <li>
-            You can cancel a request for free any time before we confirm your visit.
+            You can cancel a request for free any time before we confirm your visit. If Gatehouse cancels your visit, you pay nothing for it.
           </li>
           <li>
             Once we confirm your visit, cancellation is free until 48 hours before your arrival window starts. If you cancel with less than 48 hours to go, the cancellation fee is $25.

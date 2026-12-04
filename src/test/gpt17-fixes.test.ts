@@ -13,7 +13,7 @@ const BID = "bid-gpt17";
 const VISIT_ID = "55555555-6666-7777-8888-999999999999";
 
 type Row = Record<string, unknown>;
-type Ev = { event: string; detail: Record<string, unknown> | null; created_at: string };
+type Ev = { actor?: string; event: string; detail: Record<string, unknown> | null; created_at: string };
 
 let row: Row;
 let events: Ev[];
@@ -266,7 +266,7 @@ describe("P08: the cancellation fee comes from this booking's journal", () => {
       created(),
       ev("card_confirmed", { payment_method_id: "pm_1", brand: "visa", last4: "4242" }, hoursAgo(2)),
       ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(2)),
-      ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1)),
+      { ...ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(1)), actor: "client" },
     ];
     const r = await call({ action: "charge_fee" });
     expect(r.code).toBe(200);

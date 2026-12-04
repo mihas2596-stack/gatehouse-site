@@ -63,6 +63,12 @@ describe("cancellation on the private visit page", () => {
     expect(amounts).toEqual([0, 2500]);
   });
 
+  it("shows that a visit cancelled by Gatehouse costs nothing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...visit("cancelled", 0), cancelled_by_gatehouse: true })));
+    openVisit();
+    expect(await screen.findByText(/Gatehouse cancelled this visit. You owe nothing for it/)).toBeInTheDocument();
+  });
+
   it("keeps cancellation unavailable in a read-only preview", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...visit("card_needed", 0), preview: true })));
     openVisit();

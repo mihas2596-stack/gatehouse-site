@@ -11,7 +11,7 @@ const VISIT_ID = "mb000001-6666-7777-8888-999999999999";
 const CUS = "cus_mb1";
 
 type Row = Record<string, unknown>;
-type Ev = { event: string; detail: Record<string, unknown> | null; created_at: string };
+type Ev = { actor?: string; event: string; detail: Record<string, unknown> | null; created_at: string };
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600 * 1000).toISOString();
 const ev = (event: string, detail: Record<string, unknown> | null, created_at: string): Ev =>
@@ -498,7 +498,7 @@ describe("MB-02 — charge_fee idempotency key is bound, search walks all fee in
   const feeSetup = () => {
     visitRows[0]["status"] = "cancelled";
     events = [
-      ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(5)),
+      { ...ev("visit_cancelled", { fee_cents: 2500 }, hoursAgo(5)), actor: "client" },
       ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(6)),
       ev("card_confirmed", { payment_method_id: "pm_1", brand: "visa", last4: "4242" }, hoursAgo(6)),
       ...events,

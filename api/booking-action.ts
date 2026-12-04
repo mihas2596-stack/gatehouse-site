@@ -52,8 +52,7 @@ import {
   cleanerLinkExpiry, cleanerLinkSecretCandidates, cleanerLinkPrimarySecret,
   cleanerLinkUrl, mintCleanerLinkV2, newIssuanceId,
 } from "./_cleaner_link.js";
-// C5: the owner-cancel fee is the client's own 48h / $25 rule —
-// imported, never re-derived here (api/visit.ts cancelFeeCents).
+// Reuse the client's cancellation policy when the owner records their request.
 import { cancellationForVisit } from "./visit.js";
 
 type BookingPayload = {
@@ -141,6 +140,7 @@ const ActionSchema = z.object({
   // Roster actions carry no booking; the handler enforces booking_id
   // for every other action after the roster branch.
   booking_id: z.string().min(1).max(100).optional(),
+  cancellation_requested_by: z.enum(["gatehouse", "client"]).optional(),
   expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
   amount_cents: z.number().int().positive().max(200000).optional(), // sanity cap $2000
@@ -935,7 +935,7 @@ type BookingRow = {
   reclean_status?: string | null;
   stripe_customer_id?: string | null;
 };
-type BookingEvent = { event: string; detail: Record<string, unknown> | null; created_at: string };
+type BookingEvent = { actor?: string; event: string; detail: Record<string, unknown> | null; created_at: string };
 // RA04: strict loaders that tell "no row" apart from "the DB could
 // not be read". A state-changing action must fail closed on a read
 // error, never silently fall back to shared customer metadata.
@@ -1524,16 +1524,8 @@ export default async function handler(req: Req, res: Res) {
       return json(200, { ok: true });
     }
 
-    // C5: the owner cancels the visit from the panel. The fee is the
-    // client's own 48h / $25 rule (cancelFeeCents from api/visit.ts,
-    // computed from the visit row — never re-derived here), and the
-    // durable order mirrors the client cancel: conditional row update,
-    // then the journal event, with a rollback if the journal write
-    // fails. Runs BEFORE the Stripe-customer lookup on purpose: a
-    // booking with no Stripe customer at all (Kate 86548240) must
-    // still be cancellable, and its fee is recorded on the row for
-    // charge_fee. A report already sent means the visit is done —
-    // cancel is refused, like the client cancel refuses report_sent.
+    // Older owner screens do not say who requested cancellation. Only an
+    // explicit client request can establish a late fee.
     if (action === "owner_cancel") {
       const result = await latestBookingRowStrict(bookingId);
       if (!result.ok) return json(503, { ok: false, error: "db_unreadable" });
@@ -1548,9 +1540,11 @@ export default async function handler(req: Req, res: Res) {
       }
       const schedule = await loadCancellationJournal(visit.id);
       if (!schedule.ok) return json(503, { ok: false, error: "db_unreadable" });
-      const { confirmed, feeCents: fee } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
+      const requestedBy = parsed.data.cancellation_requested_by ?? "unspecified";
+      const { confirmed, feeCents: clientFee } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
+      const fee = requestedBy === "client" ? clientFee : 0;
       const expected = parsed.data.expected_fee_cents;
-      if (expected !== undefined && fee > expected) {
+      if (fee > (expected ?? 0)) {
         return json(409, { ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fee });
       }
       const changed = await dbUpdateCount(
@@ -1573,15 +1567,12 @@ export default async function handler(req: Req, res: Res) {
         if (!current) return json(404, { ok: false, error: "booking_not_found" });
         const currentStatus = current.status ?? "";
         if (currentStatus === "cancelled") {
-          // The winning cancel recorded the fee in its journal event;
-          // report the same fee the winner did. If the winner has
-          // not journaled yet, fall back to the fee computed from
-          // this request's own pre-cancel snapshot — both requests
-          // read the same row state, so the fee agrees.
+          // The other caller may have cancelled for a different reason.
+          // A fee is known only after that caller writes the journal.
           const journal = await loadCancellationJournal(visit.id);
           const cancelledEv = journal.ok ? latestEvent(journal.rows, "visit_cancelled") : null;
           const recordedFee = cancelledEv?.detail?.["fee_cents"];
-          const settledFee = typeof recordedFee === "number" ? recordedFee : fee;
+          const settledFee = typeof recordedFee === "number" ? recordedFee : null;
           log("owner_cancel", { booking: bookingId, fee_cents: settledFee, already_cancelled: true });
           return json(200, { ok: true, already_cancelled: true, fee_cents: settledFee, email_sent: false });
         }
@@ -1591,14 +1582,14 @@ export default async function handler(req: Req, res: Res) {
           const history = await loadCancellationJournal(current.id);
           if (!history.ok) return json(503, { ok: false, error: "db_unreadable" });
           const fresh = cancellationForVisit(activeVisitConfirmation(history.rows), current, Date.now());
-          if (expected !== undefined && fresh.feeCents > expected) {
+          if (requestedBy === "client" && fresh.feeCents > (expected ?? 0)) {
             return json(409, { ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
           }
           return json(409, { ok: false, error: "visit_state_changed" });
         }
         return json(503, { ok: false, error: "cancellation_not_saved" });
       }
-      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", fee_cents: fee, confirmed_at_cancellation: confirmed });
+      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, fee_cents: fee, confirmed_at_cancellation: confirmed });
       if (!journaled) {
         await dbUpdateCount("gh_visits", `id=eq.${visit.id}&status=eq.cancelled`, { status: rowStatus });
         return json(503, { ok: false, error: "cancellation_not_saved" });
@@ -1627,9 +1618,10 @@ export default async function handler(req: Req, res: Res) {
             subject: "Your visit is cancelled — Gatehouse Home Cleaning",
             heading: "Your visit is cancelled",
             lines: [
-              "Your visit has been cancelled. Any other confirmed visits are unchanged.",
+              requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
+                : requestedBy === "client" ? "We cancelled this visit at your request." : "This visit has been cancelled.",
               fee > 0
-                ? "Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies and will be charged to your saved card."
+                ? "The $25 late-cancellation fee applies because you cancelled less than 48 hours before your confirmed arrival window."
                 : "No fee applies to this cancellation.",
             ],
             buttonLabel: "Your visit",
@@ -4230,6 +4222,11 @@ export default async function handler(req: Req, res: Res) {
       if (feeRow?.fee_status === "fee_paid"
         || journal.rows.some((e) => e.event === "fee_charged" || e.event === "cancellation_fee_paid")) {
         return json(200, { ok: true, already: true, fee_cents: feeCents });
+      }
+      // Old owner cancellations did not distinguish a client's request from
+      // an operational cancellation. They cannot authorize a new charge.
+      if (cancelEv?.actor !== "client" && !(cancelEv?.actor === "owner" && cancelEv.detail?.["requested_by"] === "client")) {
+        return json(409, { ok: false, error: "no_fee_due" });
       }
       // Older cancellations have no eligibility snapshot. Only the schedule
       // that existed at cancellation can authorize collecting their recorded fee.

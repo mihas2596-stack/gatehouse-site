@@ -70,9 +70,9 @@ describe("owner cancel visit dialog", () => {
   it("opens an in-page dialog showing no fee, and confirming cancels the visit", async () => {
     setup([farVisit]);
     await openDetail(/Fay Confirmed/);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel visit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Client asked to cancel" }));
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByRole("heading", { name: "Cancel visit" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "Client-requested cancellation" })).toBeInTheDocument();
     expect(within(dialog).getByText(/There is no cancellation fee/)).toBeInTheDocument();
     expect(confirmSpy).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel visit" }));
@@ -80,14 +80,14 @@ describe("owner cancel visit dialog", () => {
     expect(await screen.findByText("Tell the cleaner")).toBeInTheDocument();
     // The panel also refreshes status on open; the cancel itself must
     // fire exactly once with this booking.
-    expect(actionCalls.filter((c) => c["action"] === "owner_cancel")).toEqual([{ action: "owner_cancel", booking_id: "booking-far", expected_fee_cents: 0 }]);
+    expect(actionCalls.filter((c) => c["action"] === "owner_cancel")).toEqual([{ action: "owner_cancel", booking_id: "booking-far", cancellation_requested_by: "client", expected_fee_cents: 0 }]);
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
   it("shows no fee for tomorrow when the visit is unconfirmed", async () => {
     setup([{ ...nearVisit, status: "pending", visit_confirmed: false, cancel_fee_cents: 0 }]);
     await openDetail(/Fay Confirmed/);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel visit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Client asked to cancel" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText(/There is no cancellation fee/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/\$25/)).not.toBeInTheDocument();
@@ -96,7 +96,7 @@ describe("owner cancel visit dialog", () => {
   it("Back in the dialog runs nothing and never touches window.confirm", async () => {
     setup([farVisit]);
     await openDetail(/Fay Confirmed/);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel visit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Client asked to cancel" }));
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
@@ -105,15 +105,28 @@ describe("owner cancel visit dialog", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 
+  it("offers a free Gatehouse cancellation for the same confirmed next-day visit", async () => {
+    setup([nearVisit]);
+    await openDetail(/Fay Confirmed/);
+    fireEvent.click(screen.getByRole("button", { name: "Gatehouse needs to cancel" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/client will owe nothing/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel visit" }));
+    expect(await screen.findByText(/Visit cancelled\. No fee\./)).toBeInTheDocument();
+    expect(actionCalls.filter(c => c.action === "owner_cancel")).toEqual([{
+      action: "owner_cancel", booking_id: "booking-near", cancellation_requested_by: "gatehouse", expected_fee_cents: 0,
+    }]);
+  });
+
   it("shows the $25 late fee inside 48 hours before confirming", async () => {
     setup([nearVisit]);
     await openDetail(/Fay Confirmed/);
-    fireEvent.click(screen.getByRole("button", { name: "Cancel visit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Client asked to cancel" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText(/\$25 late-cancellation fee/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel visit" }));
     expect(await screen.findByText(/Visit cancelled/)).toBeInTheDocument();
-    expect(actionCalls.filter((c) => c["action"] === "owner_cancel")).toEqual([{ action: "owner_cancel", booking_id: "booking-near", expected_fee_cents: 2500 }]);
+    expect(actionCalls.filter((c) => c["action"] === "owner_cancel")).toEqual([{ action: "owner_cancel", booking_id: "booking-near", cancellation_requested_by: "client", expected_fee_cents: 2500 }]);
     expect(confirmSpy).not.toHaveBeenCalled();
   });
 });

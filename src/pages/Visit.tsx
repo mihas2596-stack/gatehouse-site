@@ -62,6 +62,7 @@ type VisitData = {
   cancel_fee_cents?: number;
   cancel_fee?: string;
   cancelled_scope?: string;
+  cancelled_by_gatehouse?: boolean;
   access_notes?: string;
   entry?: { available: boolean; method: string | null; note: string; has_secret: boolean; expires_at: string | null } | null;
   entry_available?: boolean;
@@ -1285,7 +1286,9 @@ const Visit = () => {
               <p className="text-lg text-foreground mb-6 text-center">
                 {data.cancelled_scope === "stop"
                   ? "This visit is cancelled. Your request to stop repeat visits is recorded. Gatehouse will confirm changes to any other separately confirmed visits."
-                  : "This visit is cancelled. Any other confirmed visits are unchanged."}{" "}
+                  : data.cancelled_by_gatehouse
+                    ? "Gatehouse cancelled this visit. You owe nothing for it."
+                    : "This visit is cancelled. Any other confirmed visits are unchanged."}{" "}
                 {data.has_card && "Your saved card stays on file for future bookings. Email us any time to have it removed."}
               </p>
             )}

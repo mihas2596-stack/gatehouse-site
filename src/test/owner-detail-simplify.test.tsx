@@ -86,7 +86,8 @@ describe("owner detail simplification", () => {
     await openVisit("Riley Refunded");
     expect(document.getElementById("block-payment")).toHaveTextContent("Refunded");
     expect(screen.queryByRole("button", { name: "Confirm visit & notify customer" })).not.toBeInTheDocument();
-    expect(screen.queryByText("Cancel visit")).not.toBeInTheDocument();
+    expect(screen.queryByText("Gatehouse needs to cancel")).not.toBeInTheDocument();
+    expect(screen.queryByText("Client asked to cancel")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Charge $1.50" })).toBeDisabled();
     expect(screen.getByText("This visit is refunded — confirmation no longer applies.")).toBeInTheDocument();
   });
@@ -114,7 +115,8 @@ describe("owner detail simplification", () => {
     expect(approve.closest("details")).toBeNull();
     // The rarely-used controls live in the card-level More actions.
     expectInCardMoreActions(screen.getByText("Copy client link (visit + payment)"));
-    expectInCardMoreActions(screen.getByText("Cancel visit"));
+    expectInCardMoreActions(screen.getByText("Gatehouse needs to cancel"));
+    expectInCardMoreActions(screen.getByText("Client asked to cancel"));
     expectInCardMoreActions(screen.getByText("Delete visit"));
     expectInCardMoreActions(screen.getByLabelText("Issue reported by email"));
     // The client-link caption is gone.
@@ -153,7 +155,8 @@ describe("owner detail simplification", () => {
 
   it("hides Cancel when the server would refuse it (report already sent)", async () => {
     await openVisit("Evan Sent");
-    expect(screen.queryByText("Cancel visit")).not.toBeInTheDocument();
+    expect(screen.queryByText("Gatehouse needs to cancel")).not.toBeInTheDocument();
+    expect(screen.queryByText("Client asked to cancel")).not.toBeInTheDocument();
     // Delete and Copy are still there, inside More actions.
     expectInCardMoreActions(screen.getByText("Delete visit"));
     expectInCardMoreActions(screen.getByText("Copy client link (visit + payment)"));
@@ -164,7 +167,8 @@ describe("owner detail simplification", () => {
 
   it("shows Cancel and the entry warning in the summary for a confirmed visit", async () => {
     await openVisit("Fay Confirmed");
-    expectInCardMoreActions(screen.getByText("Cancel visit"));
+    expectInCardMoreActions(screen.getByText("Gatehouse needs to cancel"));
+    expectInCardMoreActions(screen.getByText("Client asked to cancel"));
     expect(document.getElementById("block-entry")).toBeNull();
     const summary = document.getElementById("block-summary")!;
     expect(within(summary).getByText(/do not send the cleaner to an unsettled entry/)).toBeInTheDocument();

@@ -275,13 +275,13 @@ describe("M11 twin: concurrent client cancels", () => {
     expect(resendBodies).toHaveLength(0);
   });
 
-  it("losing a race to an unjournaled cancel still returns 200 with the computed fee", async () => {
+  it("losing a race returns no fee amount until the winner journals its cancellation", async () => {
     mode = "race-unjournaled";
     const r = res();
     await visitHandler(cancelReq() as never, r as never);
     expect(r.code).toBe(200);
     expect(r.body["already_cancelled"]).toBe(true);
-    expect(r.body["fee_cents"]).toBe(2500);
+    expect(r.body["fee_cents"]).toBeNull();
     expect(events.filter((e) => e.event === "visit_cancelled")).toHaveLength(0);
     expect(stripePosts).toHaveLength(0);
     expect(resendBodies).toHaveLength(0);

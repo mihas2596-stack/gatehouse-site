@@ -1002,6 +1002,7 @@ export default async function handler(req: Req, res: Res) {
         cancel_fee_cents: fee,
         cancel_fee: money(fee) ?? "$0",
         cancelled_scope: meta["gh_cancel_scope"] ?? "",
+        cancelled_by_gatehouse: latestEvent(events, "visit_cancelled")?.detail?.["requested_by"] === "gatehouse",
         // Legacy access_notes are no longer a secret channel: entry
         // arrangements live in gh_visit_access (see entry below).
         access_notes: "",
@@ -1293,10 +1294,11 @@ export default async function handler(req: Req, res: Res) {
             const journal = await bookingEventsStrict(payload.bid, row.id);
             const cancelledEv = journal.ok ? latestEvent(journal.events, "visit_cancelled") : null;
             const recordedFee = cancelledEv?.detail?.["fee_cents"];
-            const settledFee = typeof recordedFee === "number" ? recordedFee : fee;
+            const settledFee = typeof recordedFee === "number" ? recordedFee : null;
             row.status = "cancelled";
             meta["gh_state"] = "cancelled";
-            meta["gh_cancel_fee_cents"] = String(settledFee);
+            if (journal.ok) events = journal.events;
+            meta["gh_cancel_fee_cents"] = settledFee === null ? "" : String(settledFee);
             res.status(200).json({ ...view(), fee_cents: settledFee, already_cancelled: true, notification_email_sent: false });
             return;
           }
