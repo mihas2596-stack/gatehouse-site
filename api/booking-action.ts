@@ -1381,7 +1381,8 @@ export default async function handler(req: Req, res: Res) {
         }
         if (parsed.data.active !== undefined) patch["active"] = parsed.data.active;
         if (Object.keys(patch).length === 0) return json(400, { ok: false, error: "nothing_to_update" });
-        const ok = await dbUpdate("gh_cleaners", `id=eq.${encodeURIComponent(cleanerId)}`, patch);
+        // The roster schema has created_at, but no updated_at column.
+        const ok = await dbUpdate("gh_cleaners", `id=eq.${encodeURIComponent(cleanerId)}`, patch, { touchUpdatedAt: false });
         if (!ok) return json(502, { ok: false, error: "db_error" });
         return json(200, { ok: true, cleaner: { ...existing, ...patch } });
       }
