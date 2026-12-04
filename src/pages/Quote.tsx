@@ -8,7 +8,7 @@ import SEO from "@/components/SEO";
 import { PENDING_VISIT_EMAIL } from "@/lib/pending-visit";
 import { SubmittedQuote, type QuoteReceipt } from "@/components/SubmittedQuote";
 import { campaignAttribution, trackFunnel } from "@/lib/measurement";
-import { Check, Home, Search, Package } from "lucide-react";
+import { Home, Search, Package } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import {
   calcPrice,
@@ -122,7 +122,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const navigate = useNavigate();
 
   const initialService = resolveService(params.get("service"));
-  const initialFrequency = params.get("frequency") === "onetime" ? "onetime" : "every2weeks";
+  // A fresh ordinary quote is one-time. Keep explicit recurring campaigns
+  // and the existing Services link; saved/manual choices still win below.
+  const initialFrequency: FrequencyKey = params.get("frequency") === "every2weeks" ||
+    (params.get("frequency") !== "onetime" && params.get("service")?.toLowerCase() === "recurring")
+    ? "every2weeks" : "onetime";
   const selectedService = params.has("service") || params.has("frequency");
   // The URL initializes a new ad visit; its own draft wins on Back/reload.
   const [draft] = useState<Partial<QuoteDraft>>(() =>
@@ -679,7 +683,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         submission,
       };
       navigate(location.pathname + location.search, { replace: true, state: { quoteReceipt } });
-      navigate("/thank-you", { state: submission });
+      navigate("/thank-you", { state: { ...submission, justSubmitted: true } });
     } catch (err) {
       console.error("Quote booking error");
       trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
@@ -809,6 +813,38 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>
 
             </div>
+            {service === "standard" && (
+              <fieldset className="mt-5 min-w-0">
+                <legend className="mb-2 text-base font-semibold">How often</legend>
+                <div className="grid grid-cols-2 gap-3">
+                  {FREQUENCY_OPTIONS.map(({ key, label }) => (
+                    <label
+                      key={key}
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border-2 px-4 py-3 min-h-[48px] font-semibold focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 ${
+                        frequency === key
+                          ? "border-primary bg-peach/40 text-foreground"
+                          : "border-border bg-background text-muted-foreground hover:border-primary/40"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="cleaning-frequency"
+                        value={key}
+                        checked={frequency === key}
+                        onChange={() => pickFrequency(key)}
+                        className="h-5 w-5 shrink-0 accent-primary"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                {isRecurring && (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.
+                  </p>
+                )}
+              </fieldset>
+            )}
             {/* Result */}
             {!zipOutOfArea && <div className="mt-4 rounded-xl border border-border bg-background p-4 text-center sm:p-6" aria-live="polite">
               {!zipInArea ? (
@@ -876,7 +912,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             </div>}
             <details className="mt-5 rounded-lg border border-border px-4">
               <summary className="cursor-pointer py-3 font-semibold">
-                Change service or frequency <span className="block text-sm font-normal text-muted-foreground">{serviceAndFrequency} · {SERVICE_OPTIONS.find(option => option.key === service)?.tagline}</span>
+                Change cleaning type <span className="block text-sm font-normal text-muted-foreground">{SERVICE_LABEL_CALC[service]} · {SERVICE_OPTIONS.find(option => option.key === service)?.tagline}</span>
               </summary>
               <div className="grid gap-4 pb-3">
               <div className="md:col-span-2">
@@ -907,36 +943,6 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   })}
                 </div>
               </div>
-
-              {service === "standard" && (
-                <div className="md:col-span-2">
-                  <p id="frequency-label" className="block text-sm font-medium mb-2">How often</p>
-                  <div role="radiogroup" aria-labelledby="frequency-label" className="grid grid-cols-2 gap-3">
-                    {FREQUENCY_OPTIONS.map((f) => (
-                      <button
-                        key={f.key}
-                        type="button"
-                        role="radio"
-                        aria-checked={frequency === f.key}
-                        onClick={() => pickFrequency(f.key)}
-                        className={`flex items-center gap-2 px-4 py-3 rounded-lg border-2 min-h-[44px] font-semibold transition-all text-left ${
-                          frequency === f.key
-                            ? "border-primary bg-peach/40 text-foreground"
-                            : "border-border bg-background text-muted-foreground hover:border-primary/40"
-                        }`}
-                      >
-                        {frequency === f.key && <Check className="h-4 w-4 shrink-0" aria-hidden="true" />}
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                  {isRecurring && (
-                    <p className="mt-2 text-sm text-muted-foreground">
-                      Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.
-                    </p>
-                  )}
-                </div>
-              )}
 
               <Link to="/whats-included" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center text-primary underline">See the full room-by-room list</Link>
               </div>

@@ -78,9 +78,9 @@ describe("quote steps", () => {
     expect((screen.getByLabelText(/Inside cabinets/) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText(/Pets/) as HTMLInputElement).checked).toBe(false);
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Inside oven/));
-    expect(screen.getByText("First visit (Standard): $224")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $254")).toBeInTheDocument();
   });
 
   it.each([["Deep", "$345"], ["Move-in", "$385"]])("itemizes paid window extras on %s quotes", (name, total) => {
@@ -104,8 +104,8 @@ describe("quote steps", () => {
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByText("Your price")).toBeInTheDocument();
     expect(screen.queryByText(/professionally cleaned in the last/i)).not.toBeInTheDocument();
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
-    expect(screen.getByText("Future visits (Standard): $189 every other week")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.queryByText(/Future visits/)).not.toBeInTheDocument();
     expect(screen.getByText("Due today: $0")).toBeInTheDocument();
 
     showServiceChoices();
@@ -116,6 +116,7 @@ describe("quote steps", () => {
     const openPricedRequest = (oven: boolean) => {
       openQuote();
       fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+      fireEvent.click(screen.getByRole("radio", { name: "Every other week" }));
       if (oven) {
         // Extras start collapsed.
         fireEvent.click(screen.getByRole("button", { name: /Add extras \(optional\) — None selected/ }));
@@ -129,7 +130,7 @@ describe("quote steps", () => {
 
       expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
     };
-    // Defaults (3-bed M, every other week): first
+    // Explicit recurring choice (3-bed M, every other week): first
     // == recurring, so the first recurring branch renders.
     openPricedRequest(false);
     expect(screen.getByText("$189 per visit, every other week")).toBeInTheDocument();

@@ -40,16 +40,16 @@ describe("half bathrooms", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
     showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "1" } });
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
     // And the step-2 summary names the half baths without repricing.
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     expect(screen.getByText(/2 half bathrooms · ZIP 30024/)).toBeInTheDocument();
-    expect(screen.getByText("$189 per visit, every other week")).toBeInTheDocument();
+    expect(screen.getByText("One-time: $219")).toBeInTheDocument();
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
 
@@ -103,6 +103,7 @@ describe("half bathrooms", () => {
       expect(calls.some((c) => c.url === "/api/send-contact-email")).toBe(true);
     });
     const sent = calls.find((c) => c.url === "/api/send-contact-email")!.body;
+    expect(sent).toMatchObject({ service_key: "standard", frequency: "onetime", price: "219", reviewed_price_cents: 21900 });
     expect(sent).not.toHaveProperty("entry_method");
     expect(sent).not.toHaveProperty("entry_notes");
     expect(sent["half_baths"]).toBe("2");

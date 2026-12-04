@@ -34,7 +34,7 @@ describe("booking price confirmation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to price" }));
     expect(screen.getByLabelText("ZIP code (service area check)")).toHaveValue("30024");
     expect(screen.getByLabelText("Bedrooms")).toHaveValue("4");
-    expect(screen.getByText("First visit (Standard): $239")).toBeInTheDocument();
+    expect(screen.getByText("One-time cleaning: $279")).toBeInTheDocument();
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
 
@@ -66,6 +66,8 @@ describe("booking price confirmation", () => {
   it("uses the selected service instead of cleaning history", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30518" } });
+    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Every other week" }));
     expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
     showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^One-time$/ }));
@@ -83,6 +85,7 @@ describe("booking price confirmation", () => {
     // Clients program is closed — no founding checkbox exists anymore.
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Every other week" }));
     expect(screen.queryByLabelText(/claiming a founding spot/)).not.toBeInTheDocument();
     // Extras start collapsed.
     fireEvent.click(screen.getByRole("button", { name: /Add extras \(optional\) — None selected/ }));
@@ -106,8 +109,8 @@ describe("booking price confirmation", () => {
     await waitFor(() => {
       expect(screen.getByText(/Test booking: prices on this page are reduced for a payment test/)).toBeInTheDocument();
     });
-    // Regular $189 recurring M at 1/100 = $1.89, capped at the $1.50 test ceiling.
-    expect(screen.getByText("First visit (Standard): $1.50")).toBeInTheDocument();
+    // One-time $219 M at 1/100 = $2.19, capped at the $1.50 test ceiling.
+    expect(screen.getByText("One-time cleaning: $1.50")).toBeInTheDocument();
     vi.unstubAllGlobals();
   });
 

@@ -51,13 +51,13 @@ describe("fix7 — UX audit fixes", () => {
   it("step 1: How often is two cards, not a select", () => {
     openQuote();
     expect(screen.queryByRole("combobox", { name: "How often" })).not.toBeInTheDocument();
-    showServiceChoices();
     const recurring = screen.getByRole("radio", { name: "Every other week" });
     const onetime = screen.getByRole("radio", { name: "One-time" });
-    expect(recurring).toHaveAttribute("aria-checked", "true");
-    fireEvent.click(onetime);
-    expect(onetime).toHaveAttribute("aria-checked", "true");
-    expect(recurring).toHaveAttribute("aria-checked", "false");
+    expect(onetime).toBeVisible();
+    expect(onetime).toBeChecked();
+    fireEvent.click(recurring);
+    expect(recurring).toBeChecked();
+    expect(onetime).not.toBeChecked();
   });
 
   it("step 1: Deep explains inclusions and links to the full checklist", () => {

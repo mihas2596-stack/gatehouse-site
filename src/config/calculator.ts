@@ -51,8 +51,8 @@ export const SERVICE_LABEL_CALC: Record<CalcServiceKey, string> = {
 };
 
 export const FREQUENCY_OPTIONS: { key: FrequencyKey; label: string }[] = [
-  { key: "every2weeks", label: "Every other week" },
   { key: "onetime", label: "One-time" },
+  { key: "every2weeks", label: "Every other week" },
 ];
 
 export const FREQUENCY_LABEL: Record<FrequencyKey, string> = {
