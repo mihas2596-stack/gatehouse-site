@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npm run build",
+  "buildCommand": "npx esbuild scripts/readiness-ad-orders-final.ts --bundle --platform=node --format=esm --packages=external --outfile=.readiness-ad-orders-final.mjs && node .readiness-ad-orders-final.mjs && npm run build",
   "crons": [
     {
       "path": "/api/auto-charge",
@@ -41,7 +41,9 @@
     }
   ],
   "functions": {
-    "api/visit.ts": { "maxDuration": 60 },
+    "api/visit.ts": {
+      "maxDuration": 60
+    },
     "api/send-contact-email.ts": {
       "maxDuration": 40
     },
