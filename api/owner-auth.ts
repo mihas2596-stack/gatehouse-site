@@ -50,6 +50,29 @@ const FROM_EMAIL = "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>";
 const THROTTLE_MS = 5 * 60 * 1000;
 
 export default async function handler(req: Req, res: Res) {
+  // Temporary read-only preview diagnostics. Never active in production.
+  if (req.method === "GET" && req.query?.["readiness_probe"] === "1") {
+    res.setHeader("Cache-Control", "no-store");
+    if (process.env.VERCEL_ENV !== "preview") return res.status(404).json({ ok: false });
+    const stripe = process.env.STRIPE_SECRET_KEY ?? "";
+    const db = process.env.SUPABASE_URL ?? "";
+    const dbTest = db.replace(/\/$/, "") === "https://prsrymygmmpqwvzdmeuz.supabase.co";
+    const inspect = async (url: string, key: string, supabase = false) => {
+      if (!key) return { http: 0, configured: false };
+      try {
+        const response = await fetch(url, { headers: { Authorization: "Bearer " + key, ...(supabase ? { apikey: key } : {}) }, signal: AbortSignal.timeout(10000) });
+        const data = await response.json().catch(() => ({}));
+        return { http: response.status, ...(typeof data.livemode === "boolean" ? { livemode: data.livemode } : {}) };
+      } catch { return { http: 0, unavailable: true }; }
+    };
+    const [payment, database, email] = await Promise.all([
+      inspect("https://api.stripe.com/v1/balance", stripe),
+      dbTest ? inspect(db.replace(/\/$/, "") + "/rest/v1/gh_visits?select=id&limit=0", process.env.SUPABASE_SERVICE_ROLE_KEY ?? "", true) : Promise.resolve({ skipped: true }),
+      inspect("https://api.resend.com/domains", process.env.RESEND_API_KEY ?? "")
+    ]);
+    return res.status(200).json({ preview: true, stripe_key_mode: stripe.startsWith("sk_test_") ? "test" : stripe.startsWith("sk_live_") ? "live" : "unknown", payment, database_is_gatehouse_test: dbTest, database, email, sms_mode: process.env.SMS_MODE ?? "disabled", publishable_key_mode: (process.env.STRIPE_PUBLISHABLE_KEY ?? "").startsWith("pk_test_") ? "test" : (process.env.STRIPE_PUBLISHABLE_KEY ?? "").startsWith("pk_live_") ? "live" : "missing_or_unknown" });
+  }
+
   // N2 (09.11.2026): the catch-all rewrite in vercel.json points unknown
   // paths here (?notfound=1). Answer with the branded 404 before any
   // origin/auth check — a 404 must not depend on them.
