@@ -312,6 +312,26 @@ describe("setup_intent.succeeded (G3Z)", () => {
 });
 
 describe("livemode check (G3Z)", () => {
+  it.each([
+    { key: "rk_live_fixture", live: true },
+    { key: "rk_test_fixture", live: false },
+  ])("restricted key $key rejects the opposite mode and processes its own mode", async ({ key, live }) => {
+    vi.stubEnv("STRIPE_SECRET_KEY", key);
+    const rejected = response();
+    await handler(signedReq(setupIntentEvent(`evt_g3z_${key}_mismatch`, !live)) as never, rejected as never);
+    expect(rejected.code).toBe(400);
+    expect(rejected.body["error"]).toBe("livemode_mismatch");
+    expect(fetch).not.toHaveBeenCalled();
+    expect(events).toHaveLength(0);
+    expect(storeMeta["gh_state"]).toBe("awaiting_card");
+
+    const accepted = response();
+    await handler(signedReq(setupIntentEvent(`evt_g3z_${key}_match`, live)) as never, accepted as never);
+    expect(accepted.code).toBe(200);
+    expect(storeMeta["gh_state"]).toBe("card_ready");
+    expect(events.filter((e) => e["event"] === "card_confirmed")).toHaveLength(1);
+  });
+
   it("a test-mode event is rejected under a live key and vice versa", async () => {
     const r1 = response();
     await handler(signedReq(pingEvent("evt_g3z_live_1", true)) as never, r1 as never);

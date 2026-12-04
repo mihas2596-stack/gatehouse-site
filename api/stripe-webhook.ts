@@ -28,7 +28,7 @@
 //
 // G3Z: two webhook hardening rules.
 //   - Livemode: the event's livemode must match the environment
-//     (sk_live_ key ↔ livemode true, sk_test_ key ↔ false). A
+//     (sk_live_/rk_live_ ↔ true, sk_test_/rk_test_ ↔ false). A
 //     mismatch is rejected and never acted on — a test-mode event
 //     must not move production state, or vice versa.
 //   - Fail-closed DB: money events (payment_intent.*, charge.refunded,
@@ -250,9 +250,9 @@ export default async function handler(req: Req, res: Res) {
   // (Stripe always sends one) — it is logged and processed, so
   // existing callers/tests that build events without the field keep
   // working.
-  const expectedLivemode = STRIPE_SECRET_KEY.startsWith("sk_live_")
+  const expectedLivemode = /^(?:sk|rk)_live_/.test(STRIPE_SECRET_KEY)
     ? true
-    : STRIPE_SECRET_KEY.startsWith("sk_test_")
+    : /^(?:sk|rk)_test_/.test(STRIPE_SECRET_KEY)
       ? false
       : null;
   if (
