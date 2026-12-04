@@ -26,7 +26,7 @@ beforeEach(() => {
     writes.push({ table, body });
     if (table === "gh_cleaners") {
       // Model the real SQL column contract, unlike permissive row-map mocks.
-      if (Object.keys(body).some(key => !Object.hasOwn(roster, key))) {
+      if (Object.keys(body).some(key => !Object.prototype.hasOwnProperty.call(roster, key))) {
         return response({ code: "PGRST204", message: "Unknown roster column" }, 400);
       }
       Object.assign(roster, body);
