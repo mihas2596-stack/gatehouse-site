@@ -258,7 +258,7 @@ describe("remaining ideas: /owner", () => {
     fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
     fireEvent.click(screen.getByRole("button", { name: /Fay Confirmed/ }));
     await screen.findByRole("heading", { name: "Fay Confirmed" });
-    fireEvent.click(screen.getByText("Cancel visit"));
+    fireEvent.click(screen.getByText("Gatehouse needs to cancel"));
     // B3: cancel now asks in an in-page dialog, not window.confirm.
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel visit" }));

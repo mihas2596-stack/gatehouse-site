@@ -185,6 +185,8 @@ const humanActionError = (error: unknown): string => {
     case "server_error":
     case "db_not_configured":
       return "The server could not complete this — try again in a moment.";
+    case "already_cancelled":
+      return "This visit was already cancelled. Check Activity for the cancellation details.";
     case "cancellation_fee_changed":
       return "The cancellation fee changed. Review the updated fee before cancelling.";
     case "fee_charge_failed":
@@ -308,6 +310,7 @@ const EVENT_LABELS: Record<string, string> = {
   payment_disputed: "Payment disputed in Stripe",
   payment_succeeded_no_basis: "Payment succeeded but not recorded — needs review",
   client_link_issued: "Client link created",
+  visit_cancelled: "Visit cancelled",
   date_proposed: "Another date proposed",
   client_note: "Customer note",
   scope_review: "Scope review",
@@ -944,6 +947,33 @@ const Owner = () => {
     } finally {
       if (operationSeqRef.current === operation) setActing("");
     }
+  };
+
+  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client") => {
+    const fee = requestedBy === "client" ? visit.cancel_fee_cents : 0;
+    if (fee == null) return;
+    const title = requestedBy === "gatehouse" ? "Gatehouse cancellation" : "Client-requested cancellation";
+    const message = requestedBy === "gatehouse"
+      ? "Cancel this visit because Gatehouse cannot provide it? The client will owe nothing for this visit."
+      : fee > 0
+        ? `Record the client's request to cancel? The ${money(fee)} late-cancellation fee applies. Recording it does not charge the card.`
+        : "Record the client's request to cancel? There is no cancellation fee.";
+    if (!(await askConfirm(title, message, "Cancel visit", true))) return;
+    await runAction("Cancel visit", {
+      action: "owner_cancel", booking_id: visit.booking_id,
+      cancellation_requested_by: requestedBy, expected_fee_cents: fee,
+    }, (result) => {
+      if (result.already_cancelled) {
+        setActionMsg("This visit was already cancelled. Check Activity for the cancellation details.");
+        return;
+      }
+      const recordedFee = result.fee_cents;
+      const feeNote = typeof recordedFee === "number" && recordedFee > 0
+        ? `A ${money(recordedFee)} late-cancellation fee was recorded.` : "No fee.";
+      const emailNote = result.email_sent ? "The client was emailed." : "The email could not be sent. Contact the client.";
+      setActionMsg(`Visit cancelled. ${feeNote} ${emailNote}`);
+      if (visit.cleaner_name) setTellCleaner({ kind: "cancelled", date: visit.visit_date ?? "" });
+    });
   };
 
   // Delete a visit permanently (owner only). Unlike runAction, the
@@ -2191,35 +2221,16 @@ const Owner = () => {
                       : "Use this when the client reported a problem by email before the report is sent. It blocks any future automatic charge for this visit — an email sitting in the inbox alone does not."}</p>
                   </div>
                 )}
-                {/* C5: owner cancel — the server refuses it once the
-                    report is sent, and computes the $25 late fee. */}
                 {canCancel && (
-                  <div className="mt-3">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={acting !== "" || v.cancel_fee_cents == null}
-                      onClick={() => {
-                        void (async () => {
-                          const feeCents = v.cancel_fee_cents;
-                          if (feeCents == null) return;
-                          const message = feeCents > 0
-                            ? `Cancel this confirmed visit? A $${feeCents / 100} late-cancellation fee applies. You can charge the fee separately after cancelling.`
-                            : "Cancel this visit? There is no cancellation fee.";
-                          if (!(await askConfirm("Cancel visit", message, "Cancel visit", true))) return;
-                          void runAction("Cancel visit", { action: "owner_cancel", booking_id: v.booking_id, expected_fee_cents: feeCents }, (j) => {
-                            const fee = typeof j["fee_cents"] === "number" ? (j["fee_cents"] as number) : null;
-                            setActionMsg(fee !== null && fee > 0
-                              ? `Visit cancelled. Late-cancellation fee: $${(fee / 100).toFixed(2)} — recorded on the booking.${j["email_sent"] === true ? " The client was emailed." : " The client email could not be sent — contact the client manually."}`
-                              : `Visit cancelled. No fee.${j["email_sent"] === true ? " The client was emailed." : " The client email could not be sent — contact the client manually."}`);
-                            if (v.cleaner_name) setTellCleaner({ kind: "cancelled", date: v.visit_date ?? "" });
-                          });
-                        })();
-                      }}
-                    >
-                      Cancel visit
-                    </Button>
-                  </div>
+                  <fieldset className="mt-3">
+                    <legend className="text-sm font-medium mb-2">Cancel this visit</legend>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" size="sm" disabled={acting !== ""}
+                        onClick={() => void cancelVisit(v, "gatehouse")}>Gatehouse needs to cancel</Button>
+                      <Button variant="outline" size="sm" disabled={acting !== "" || v.cancel_fee_cents == null}
+                        onClick={() => void cancelVisit(v, "client")}>Client asked to cancel</Button>
+                    </div>
+                  </fieldset>
                 )}
                 {/* Delete — every visit, any status: the server removes
                     the row, journal, photos and entry arrangement, and
@@ -3011,7 +3022,10 @@ const Owner = () => {
                       : {};
                     return (
                       <li key={e.id} className="text-muted-foreground">
-                        <span className="text-foreground">{fmtDateTimeET(e.created_at)}</span> — {EVENT_LABELS[e.event] ?? e.event}
+                        <span className="text-foreground">{fmtDateTimeET(e.created_at)}</span> — {e.event === "visit_cancelled" && e.detail?.requested_by === "gatehouse"
+                          ? "Gatehouse cancelled the visit. No fee."
+                          : e.event === "visit_cancelled" && (e.detail?.requested_by === "client" || e.actor === "client")
+                            ? "Client requested cancellation" : EVENT_LABELS[e.event] ?? e.event}
                         {typeof e.detail?.note === "string" && e.detail.note ? <> — “{e.detail.note}”</> : null}
                         {Object.keys(visibleDetail).length > 0 && (
                           <details className="ml-4">

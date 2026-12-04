@@ -170,13 +170,13 @@ describe("M11: concurrent owner_cancel is an idempotent cancel, not a 503", () =
     expect(row["status"]).toBe("cancelled");
   });
 
-  it("race lost before the winner journaled: 200 with the fee from this request's own snapshot", async () => {
+  it("does not guess the fee while the winner is still writing its cancellation", async () => {
     mode = "race-unjournaled";
     const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel" }));
     expect(r.code).toBe(200);
     expect(r.body["ok"]).toBe(true);
     expect(r.body["already_cancelled"]).toBe(true);
-    expect(r.body["fee_cents"]).toBe(2500);
+    expect(r.body["fee_cents"]).toBeNull();
     expect(events.filter((e) => e.event === "visit_cancelled")).toHaveLength(0);
     expect(stripeCustomerPosts).toHaveLength(0);
     expect(resendBodies).toHaveLength(0);
@@ -193,13 +193,13 @@ describe("M11: concurrent owner_cancel is an idempotent cancel, not a 503", () =
     expect(resendBodies).toHaveLength(0);
   });
 
-  it("a normal (uncontested) owner_cancel still succeeds exactly as before", async () => {
+  it("an uncontested service cancellation is free", async () => {
     mode = "normal";
     const r = await withNow("2027-01-13T12:30:00Z", () => call({ action: "owner_cancel" }));
     expect(r.code).toBe(200);
     expect(r.body["ok"]).toBe(true);
     expect(r.body["already_cancelled"]).toBeUndefined();
-    expect(r.body["fee_cents"]).toBe(2500);
+    expect(r.body["fee_cents"]).toBe(0);
     expect(events.filter((e) => e.event === "visit_cancelled")).toHaveLength(1);
     expect(row["status"]).toBe("cancelled");
   });

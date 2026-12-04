@@ -226,7 +226,7 @@ describe("C5 owner_cancel + B4 row-based resolve (Kate, no Stripe customer)", ()
   it("rechecks a free preview before recording a newly confirmed late cancellation", async () => {
     rows = [kateRow({ status: "confirmed", visit_date: datePlus(1) })];
     events = [{ event: "visit_confirmed", visit_id: VISIT_ID, booking_id: BID, detail: { date: datePlus(1) }, created_at: new Date().toISOString() }];
-    const r = await call({ action: "owner_cancel", booking_id: BID, expected_fee_cents: 0 });
+    const r = await call({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", expected_fee_cents: 0 });
     expect(r.code).toBe(409);
     expect(r.body).toMatchObject({ error: "cancellation_fee_changed", cancel_fee_cents: 2500 });
     expect(rows[0].status).toBe("confirmed");
@@ -237,7 +237,7 @@ describe("C5 owner_cancel + B4 row-based resolve (Kate, no Stripe customer)", ()
   it("owner_cancel records the $25 late fee for a confirmed visit inside 48h", async () => {
     rows = [kateRow({ status: "confirmed", visit_date: datePlus(1) })];
     events = [{ event: "visit_confirmed", visit_id: VISIT_ID, booking_id: BID, detail: { date: datePlus(1) }, created_at: new Date().toISOString() }];
-    const r = await call({ action: "owner_cancel", booking_id: BID });
+    const r = await call({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", expected_fee_cents: 2500 });
     expect(r.code).toBe(200);
     expect(r.body["fee_cents"]).toBe(2500);
     expect(rows[0]["status"]).toBe("cancelled");

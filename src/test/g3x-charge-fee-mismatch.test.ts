@@ -20,7 +20,7 @@ const PM_A = "pm_booking_a";
 const VISIT = "2027-01-15";
 
 type Row = Record<string, unknown>;
-type Ev = { event: string; detail: Record<string, unknown> | null; created_at: string };
+type Ev = { actor?: string; event: string; detail: Record<string, unknown> | null; created_at: string };
 
 let row: Row;
 let events: Ev[];
@@ -52,7 +52,7 @@ const cancelledWithFee = (feeCents = 2500) => {
     created(),
     ev("card_confirmed", { payment_method_id: PM_A, brand: "visa", last4: "4242" }, hoursAgo(2)),
     ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(2)),
-    ev("visit_cancelled", { fee_cents: feeCents }, hoursAgo(1)),
+    { ...ev("visit_cancelled", { fee_cents: feeCents }, hoursAgo(1)), actor: "client" },
   ];
 };
 
