@@ -1,3 +1,5 @@
+import { bookingFrequencyLabel } from "../src/lib/bookingFrequency.js";
+
 // Presentation only. Prices, recipients, deadlines and send/idempotency
 // decisions remain with the booking-scoped callers.
 const esc = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -41,10 +43,12 @@ export function emailDocument(options: {
 
 export function reportEmail(options: {
   firstName: string; link: string; amount: string; deadline: string; autoChargeBlocked: boolean;
+  frequency?: string | null;
 }): { text: string; html: string } {
   const amount = options.amount || "the visit amount shown on your report";
+  const frequency = bookingFrequencyLabel(options.frequency);
   const paragraphs = [
-    `If everything looks good, choose "Approve & pay". This charges your card ${amount} immediately.`,
+    `If everything looks good, choose "Approve & pay". This charges your card ${amount}${frequency ? ` (${frequency})` : ""} immediately.`,
     options.autoChargeBlocked
       ? "Automatic charging is blocked for this visit. It won’t restart on its own."
       : `You have 24 hours to review. If you don’t approve or report an issue, we’ll charge at the next scheduled billing time after that window.${options.deadline ? ` Review by ${options.deadline} (Atlanta time).` : ""}`,

@@ -55,6 +55,44 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
   test.describe(`booking at ${viewport.width}px`, () => {
     test.use({ viewport });
 
+    for (const [frequency, initialLabel, chosenLabel, chosenPrice] of [
+      ["onetime", "One-time", "Every other week", "First visit (Standard): $189"],
+      ["every2weeks", "Every other week", "One-time", "One-time cleaning: $219"],
+    ] as const) {
+      test(`Standard ${frequency} ad preserves a manual choice through refresh and browser Back`, async ({ page, baseURL }) => {
+        await isolateBooking(page, baseURL!);
+        const path = `/quote?service=standard&frequency=${frequency}`;
+        await page.goto(path);
+        await page.getByLabel(/ZIP code/).fill("30518");
+        await expect(page.getByText(`Standard · ${initialLabel} · Per visit`, { exact: true })).toBeVisible();
+        await page.getByText(/Change service or frequency/i).click();
+        await page.getByRole("radio", { name: chosenLabel, exact: true }).click();
+        await page.getByRole("button", { name: "Choose a date" }).click();
+        await page.getByLabel("Your name *", { exact: true }).fill("Example Client");
+        await page.reload();
+        await expect(page.getByLabel("Your name *", { exact: true })).toHaveValue("Example Client");
+        await page.getByRole("button", { name: "Back to price" }).click();
+        await expect(page.getByText(chosenPrice, { exact: true })).toBeVisible();
+
+        // A fresh ad click gets the advertised plan without overwriting
+        // the earlier entry's manual choice or details.
+        await page.goto("/about");
+        await page.goto(path);
+        await expect(page.getByLabel(/ZIP code/)).toHaveValue("");
+        await page.getByLabel(/ZIP code/).fill("30024");
+        await expect(page.getByText(`Standard · ${initialLabel} · Per visit`, { exact: true })).toBeVisible();
+        await page.goBack();
+        await page.goBack();
+        await page.reload();
+        await expect(page.getByLabel(/ZIP code/)).toHaveValue("30518");
+        await expect(page.getByText(`Standard · ${chosenLabel} · Per visit`, { exact: true })).toBeVisible();
+        await expect(page.getByText(chosenPrice, { exact: true })).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width + 1);
+        await page.getByRole("button", { name: "Choose a date" }).click();
+        await expect(page.getByLabel("Your name *", { exact: true })).toHaveValue("Example Client");
+      });
+    }
+
     test("ad quote, editable service, included extras, one request and verified fixture card return", async ({ page, baseURL }) => {
       await isolateBooking(page, baseURL!);
       const requests: Record<string, unknown>[] = [];

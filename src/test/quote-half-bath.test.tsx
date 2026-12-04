@@ -49,7 +49,7 @@ describe("half bathrooms", () => {
     // And the step-2 summary names the half baths without repricing.
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     expect(screen.getByText(/2 half bathrooms · ZIP 30024/)).toBeInTheDocument();
-    expect(screen.getByText("$189 per visit")).toBeInTheDocument();
+    expect(screen.getByText("$189 per visit, every other week")).toBeInTheDocument();
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
 

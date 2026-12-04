@@ -400,6 +400,18 @@ export default async function handler(req: Req, res: Res) {
     const pageRes = await dbSelectStrict<VisitRow>("gh_visits", `order=created_at.desc,id.desc&offset=${offset}&limit=101`);
     if (!pageRes.ok) return json(502, { ok: false, error: "db_error" });
     const page = pageRes.rows;
+    // A new request on an older paid visit must still reach the first queue.
+    // Pagination stays anchored to the original visit page.
+    let olderRequests: VisitRow[] = [];
+    let requestsTruncated = false;
+    if (offset === 0 && page.length > 100 && "same_cleaner_requested_at" in page[0]) {
+      const pending = await dbSelectPaged<VisitRow>("gh_visits",
+        "same_cleaner_requested_at=not.is.null&same_cleaner_reviewed_at=is.null&order=same_cleaner_requested_at.asc,id.asc");
+      if (!pending.ok) return json(502, { ok: false, error: "db_error" });
+      requestsTruncated = pending.truncated;
+      const shown = new Set(page.slice(0, 100).map(v => v.id));
+      olderRequests = pending.rows.filter(v => !shown.has(v.id));
+    }
     const visits = page.slice(0, 100);
     const ids = visits.map((v) => v.id);
     const counts = new Map<string, number>();
@@ -627,9 +639,9 @@ export default async function handler(req: Req, res: Res) {
       // MB-19: true only when the 10000-row safety cap cut an aux
       // signal short — the badges below are then a partial view, and
       // the panel must not read them as complete.
-      signals_truncated: signalsTruncated,
+      signals_truncated: signalsTruncated || requestsTruncated,
       next_offset: page.length > 100 ? offset + 100 : null,
-      visits: visits.map((v) => {
+      visits: [...visits.map((v) => {
         return {
           ...annotateVisit(v, opened.get(v.id) ?? null),
           ...(emailStatuses.statuses.get(v.id) ?? NO_EMAIL_STATUSES),
@@ -648,7 +660,7 @@ export default async function handler(req: Req, res: Res) {
           issue_room: issueOpened.get(v.id)?.room ?? null,
           issue_decision: issueDecisions.get(v.id) ?? null,
         };
-      }),
+      }), ...olderRequests.map(v => annotateVisit(v, null))],
     });
   } catch (err) {
     console.error(JSON.stringify({ requestId, step: "owner", error: err instanceof Error ? err.message : String(err) }));

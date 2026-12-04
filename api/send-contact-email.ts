@@ -708,6 +708,8 @@ export default async function handler(req: Req, res: Res) {
     } = parsed.data;
 
     const isQuote = parsed.data.source === "quote";
+    const requestFrequency = parsed.data.service_key === "deep" || parsed.data.service_key === "moveinout"
+      ? "onetime" : parsed.data.frequency ?? "every2weeks";
     const siteOrigin = gatehouseSiteOrigin();
 
     // Server-issued booking identity (quote bookings only). The HMAC-signed
@@ -1033,6 +1035,7 @@ export default async function handler(req: Req, res: Res) {
               // form's service label alone.
               await logEvent(visitRow.id, bookingId, "system", "visit_created", {
                 service: service ?? null,
+                frequency: requestFrequency,
                 first_service: server ? server.first_service : null,
                 first_total: server ? server.first_total : null,
                 recurring_total: server ? server.recurring_total : null,
@@ -1109,7 +1112,6 @@ export default async function handler(req: Req, res: Res) {
           ${address ? row("Street address", escapeHtml(address)) : ""}
           ${city ? row("City", escapeHtml(city)) : ""}
           ${entry_method ? row("Entry", escapeHtml(entryMethodLabel(entry_method, entry_detail))) : ""}
-          ${entry_notes ? row("Entry notes (parking/building)", escapeHtml(entry_notes)) : ""}
           ${bedrooms ? row("Bedrooms", escapeHtml(bedrooms)) : ""}
           ${bathrooms ? row("Bathrooms", escapeHtml(bathrooms)) : ""}
           ${parsed.data.half_baths ? row("Half bathrooms", escapeHtml(parsed.data.half_baths)) : ""}
@@ -1118,7 +1120,6 @@ export default async function handler(req: Req, res: Res) {
           ${date ? row("Preferred Date", escapeHtml(date)) : ""}
           ${time ? row("Preferred Time", escapeHtml(time)) : ""}
           ${message ? row("Notes from client", escapeHtml(message).replace(/\n/g, "<br>")) : ""}
-          ${notes ? row("Customer notes (client)", escapeHtml(notes).replace(/\n/g, "<br>")) : ""}
 ${isQuote ? row("Test price mode (reduced)", testScale || cutScale ? "YES" : "NO") : ""}
 ${isQuote && extra_zones ? row("Extra areas to clean", escapeHtml(extra_zones)) : ""}
 ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reasons || "check scope")}. Agree the scope (and any price change) with the client BEFORE confirming the visit.`) : ""}
@@ -1297,7 +1298,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           : "";
         const hasPrice = !needsCustomQuote && Boolean(serverFirst || price);
         const requestLines =
-          `Requested date: ${date ? emailDate(date) : "To be confirmed"}${time ? `\nArrival preference: ${emailArrivalWindow(time)}` : ""}\nService: ${serviceLabel} · Frequency: ${parsed.data.frequency === "onetime" ? "One-time" : "Every other week"}\n${hasPrice
+          `Requested date: ${date ? emailDate(date) : "To be confirmed"}${time ? `\nArrival preference: ${emailArrivalWindow(time)}` : ""}\nService: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}\n${hasPrice
             ? `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`
             : "Price: we'll confirm the exact price together with your visit confirmation — nothing is charged until after your cleaning."}`;
         const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: "Your visit" } : undefined;

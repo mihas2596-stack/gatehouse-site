@@ -343,15 +343,32 @@ describe("/api/visit", () => {
     expect(store[0].metadata["gh_confirmed_date"]).toBe(future(5));
   });
 
-  it("stores no-photo zones, but never entry notes in Stripe metadata", async () => {
-    // Spec A §6: legacy update_access notes are re-routed to
-    // gh_visit_access; Stripe metadata must never carry them again.
+  it("stores no-photo zones for a legacy booking without an entry-access row", async () => {
+    // A row-less legacy booking can update photo restrictions. This
+    // operation does not require or imply permission to save entry notes.
+    expect(dbRows).toHaveLength(0);
     const res = response();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await visitHandler(post(btFor("bid-v"), { action: "update_access", notes: "Lockbox 1234", no_photo_zones: "Office" }) as any, res as any);
+    await visitHandler(post(btFor("bid-v"), { action: "update_access", no_photo_zones: "Office" }) as never, res as never);
     expect(res.code).toBe(200);
+    expect(res.body["no_photo_zones"]).toBe("Office");
     expect(store[0].metadata["gh_access_notes"]).toBeUndefined();
     expect(store[0].metadata["gh_no_photo_zones"]).toBe("Office");
+  });
+
+  it("rejects an entry note without a visit row before partially saving photo restrictions", async () => {
+    // Entry notes require a confirmed visit and its private access store.
+    // The old 200 silently dropped this note because no row existed.
+    expect(dbRows).toHaveLength(0);
+    const before = { ...store[0].metadata };
+    const res = response();
+    await visitHandler(post(btFor("bid-v"), { action: "update_access", notes: "Lockbox 1234", no_photo_zones: "Office" }) as never, res as never);
+    expect(res.code).toBe(409);
+    expect(res.body["error"]).toBe("entry_not_available");
+    expect(store[0].metadata).toEqual(before);
+    expect(dbRows).toHaveLength(0);
+    expect(dbEvents).toHaveLength(0);
+    expect(resendCalls).toHaveLength(0);
+    expect(JSON.stringify(vi.mocked(fetch).mock.calls)).not.toContain("Lockbox 1234");
   });
 });
 

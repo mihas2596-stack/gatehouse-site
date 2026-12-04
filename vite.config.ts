@@ -14,7 +14,21 @@ export default defineConfig(({ isSsrBuild }) => ({
       overlay: false,
     },
   },
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "production-measurement",
+      transformIndexHtml: {
+        order: "pre",
+        handler(html) {
+          // Remove the entire block before Vite and the static prerender process it.
+          // A runtime guard cannot stop the noscript iframe or DNS hints.
+          if (process.env.VERCEL_ENV === "production") return html;
+          return html.replace(/<!-- production-measurement:start -->[\s\S]*?<!-- production-measurement:end -->/g, "");
+        },
+      },
+    },
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),

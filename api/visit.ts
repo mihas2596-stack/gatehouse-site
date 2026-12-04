@@ -1,4 +1,5 @@
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
+import { loadBookingFrequency } from "./_booking_frequency.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { emailDocument } from "./_email_copy.js";
 // /api/visit — the client's "Manage your visit" page backend.
@@ -956,6 +957,7 @@ export default async function handler(req: Req, res: Res) {
     if (entryAvailable && row) {
       entryView = clientEntryView(await loadAccess(row.id), true);
     }
+    const frequency = await loadBookingFrequency(payload.bid, { events, payload });
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
@@ -975,6 +977,7 @@ export default async function handler(req: Req, res: Res) {
           // client answered No to recent professional cleaning) — the
           // label every surface must show, not the form's "Standard".
           first_service: (latestEvent(events, "visit_created")?.detail?.["first_service"] as string | undefined) ?? "",
+          frequency,
           requested_date: requestedDate,
           confirmed_date: meta["gh_confirmed_date"] ?? "",
           window: meta["gh_confirmed_window"] || row?.window || "",
@@ -1377,7 +1380,7 @@ export default async function handler(req: Req, res: Res) {
     }
 
     if (action === "update_access") {
-      const notes = typeof body["notes"] === "string" ? body["notes"].slice(0, 300) : null;
+      const notes = typeof body["notes"] === "string" ? body["notes"].slice(0, 500) : null;
       const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"].slice(0, 200) : null;
       const params: Record<string, string> = {};
       if (zones !== null) params["metadata[gh_no_photo_zones]"] = zones;
@@ -1391,7 +1394,7 @@ export default async function handler(req: Req, res: Res) {
       // entry_not_available 409 for the notes, so a rejected request
       // still leaked the zones write; and the visit-row write below
       // was unchecked, so a failed row update still returned 200.
-      if (notes !== null && row && !entryAvailable) {
+      if (notes !== null && (!row || !entryAvailable)) {
         res.status(409).json({ requestId, ok: false, error: "entry_not_available" });
         return;
       }
@@ -1411,7 +1414,12 @@ export default async function handler(req: Req, res: Res) {
       // MB-15/DA-45: saveAccessNote returns a boolean — a failed note
       // save used to return 200 as if the note were saved.
       if (notes !== null && row) {
-        const noteSaved = await saveAccessNote(row.id, payload.bid, notes);
+        const noteSaved = await saveAccessNote(row.id, payload.bid, notes, {
+          cleanerId: reclean.scheduled
+            ? (reclean.cleanerId ?? (row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null)
+            : ((row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null),
+          visitDate: reclean.scheduled ? (reclean.date ?? row.visit_date) : row.visit_date,
+        });
         if (!noteSaved) {
           res.status(502).json({ requestId, ok: false, error: "db_error" });
           return;

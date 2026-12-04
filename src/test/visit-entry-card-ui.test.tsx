@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import Visit from "@/pages/Visit";
 
 vi.mock("@/components/SEO", () => ({ default: () => null }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
 const visit = {
   ok: true, state: "confirmed", entry_available: true,
@@ -55,5 +55,50 @@ describe("client entry card", () => {
     open();
     expect(await screen.findByText(/once your cleaner is assigned/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Add entry instructions" })).not.toBeInTheDocument();
+  });
+});
+
+
+describe("optional visit preparation", () => {
+  it.each([null, "home", "arrange"])("saves a note without changing the %s entry choice or sending any code", async (method) => {
+    let current = { ...visit, entry: { ...visit.entry, method, has_secret: method === "arrange" } };
+    const requests: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        requests.push(body);
+        current = { ...current, entry: { ...current.entry, note: body.notes } };
+      }
+      return { ok: true, json: async () => current };
+    }));
+    open();
+    const note = await screen.findByRole("textbox", { name: "Anything we should know about access, pets, or rooms to clean last?" });
+    fireEvent.change(note, { target: { value: "The dog stays in the yard. Clean the office last." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+    expect(await screen.findByText("Your note is saved for this visit.")).toBeInTheDocument();
+    expect(requests).toEqual([{ bt: "test-booking", action: "update_access", notes: "The dog stays in the yard. Clean the office last." }]);
+    expect(screen.queryByRole("radiogroup")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByDisplayValue("The dog stays in the yard. Clean the office last.")).toBeInTheDocument();
+    if (method === null) expect(screen.queryByText("Entry instructions saved.")).not.toBeInTheDocument();
+  });
+
+  it("keeps an unsaved note on failure and does not claim it was saved", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST"
+      ? { ok: false, json: async () => ({ ok: false, error: "db_error" }) }
+      : { ok: true, json: async () => visit }));
+    open();
+    fireEvent.change(await screen.findByRole("textbox", { name: /Anything we should know/ }), { target: { value: "Office last" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save note" }));
+    expect(await screen.findByText(/Something went wrong/)).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Office last")).toBeInTheDocument();
+    expect(screen.queryByText("Your note is saved for this visit.")).not.toBeInTheDocument();
+  });
+
+  it.each(["card_needed", "awaiting_confirmation"])("shows the exact unconfirmed status and no preparation fields for %s", async (state) => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ ...visit, state, entry_available: false, booking: { requested_date: "2099-12-01" } }) })));
+    open();
+    expect(await screen.findByRole("heading", { name: "Requested — not confirmed yet" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Anything we should know/ })).not.toBeInTheDocument();
   });
 });

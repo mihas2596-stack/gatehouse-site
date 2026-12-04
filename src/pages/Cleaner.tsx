@@ -713,7 +713,9 @@ const Cleaner = () => {
             <p className="font-heading text-lg font-bold mb-2">Getting in</p>
             {(() => {
               const contact = !locked ? <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} compact /> : null;
-              if (v.entry) {
+              // A preparation note alone does not replace an agreed entry
+              // choice or imply that an entry code is required.
+              if (v.entry && (v.entry.method || v.entry.secret || v.entry.secret_undecryptable)) {
                 if (v.entry.method === "home") return (
                   <div className="text-base space-y-1">
                     <p>Client will be home to let you in.</p>
@@ -744,7 +746,7 @@ const Cleaner = () => {
                   </div>
                 );
               }
-              const choice = v.entry_choice;
+              const choice = { ...v.entry_choice, notes: v.entry?.note ?? v.entry_choice?.notes };
               if (choice?.method === "home") return (
                 <div className="text-base space-y-1">
                   <p>Client will be home to let you in.</p>

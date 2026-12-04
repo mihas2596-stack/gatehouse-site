@@ -1,3 +1,4 @@
+import { SameCleanerRequest } from "@/components/SameCleanerRequest";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
@@ -8,6 +9,7 @@ import { IssueForm } from "@/components/IssueForm";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
 import { resolveLinkToken } from "@/lib/tokenStrip";
+import { priceWithFrequency } from "@/lib/bookingFrequency";
 
 type ReportStateName =
   | "invalid_link"
@@ -31,7 +33,7 @@ type ReportData = {
   // P0-4: a preview token (minted by the owner's preview link) is
   // read-only — the page shows a banner and hides every action button.
   preview?: boolean;
-  booking?: { first?: string; service?: string; date?: string };
+  booking?: { first?: string; service?: string; date?: string; frequency?: string | null };
   cleaner_name?: string | null;
   // A5: the cleaner's roster photo ("" when the roster has none —
   // the page then renders the generic fallback icon).
@@ -46,6 +48,7 @@ type ReportData = {
   amount?: string | null;
   amount_cents?: number | null;
   report_sent_at?: string | null;
+  report_visit_id?: string | null;
   publication_id?: string | null;
   deadline?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
@@ -389,8 +392,8 @@ const Report = () => {
       {data.cleaner_name}
     </span>
   )]);
-  if (data?.amount) summaryRows.push(["This visit", data.amount]);
-  else if (booking.first) summaryRows.push(["This visit", booking.first]);
+  if (data?.amount) summaryRows.push(["This visit", priceWithFrequency(data.amount, booking.frequency)]);
+  else if (booking.first) summaryRows.push(["This visit", priceWithFrequency(booking.first, booking.frequency)]);
 
   // A sent report with no photos and no checklist is not ready to approve.
   const reportEmpty =
@@ -463,6 +466,10 @@ const Report = () => {
   // The photo report itself (photos + checklist + photo note), shared by
   // the awaiting view and the open-issue view: a client with an open
   // issue must still be able to see what was cleaned.
+  const sameCleanerRequest = (
+    data?.report_visit_id && data.publication_id && !isPreview && data.charge_timer_block_reason !== "issue_open" &&
+        <SameCleanerRequest token={bt} visitId={data.report_visit_id} publication={data.publication_id} paid={data.state === "paid"} />
+  );
   const reportPhotos = (
     <>
       {data && ((data.photo_items?.length ?? 0) > 0 || ((data.checklist?.rooms.length ?? 0) > 0 && !data.photos?.length)) ? (
@@ -547,6 +554,7 @@ const Report = () => {
           The photos for this visit are attached to the email we sent you.
         </p>
       )}
+      {sameCleanerRequest}
       {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
         <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
       )}
@@ -983,6 +991,7 @@ const Report = () => {
             {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
               <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
             )}
+            {sameCleanerRequest}
             {data.postpay_issue ? (
               <p className="text-base text-foreground mb-6">
                 Your issue has been received. We&apos;ll review it and reply by email

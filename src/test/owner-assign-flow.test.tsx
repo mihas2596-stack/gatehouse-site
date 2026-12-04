@@ -19,7 +19,7 @@
 // detail 300ms, roster configurable — they reproduce the live
 // interleaving where the list lands before the detail fetch.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import Owner from "@/pages/Owner";
 
@@ -107,6 +107,15 @@ async function assignDanielle() {
   fireEvent.click(screen.getByRole("button", { name: "Assign & confirm visit" }));
 }
 
+// Confirmed appears after the list reload, before the slower detail and
+// Stripe-status reads finish. Wait for runAction's finally to release its
+// busy state before cleanup destroys this test's browser environment.
+async function waitForAssignmentToFinish() {
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Delete visit", hidden: true })).toBeEnabled();
+  }, { timeout: 5000 });
+}
+
 beforeEach(() => { /* per-test setup() */ });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -133,7 +142,7 @@ describe("owner assign flow (task 7 findings)", () => {
     expect(screen.queryByText(/No cleaners in the directory yet/)).not.toBeInTheDocument();
     // Once it lands, the cleaner is there — no directory expand needed.
     const select = screen.getByLabelText("Cleaner") as HTMLSelectElement;
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(Array.from(select.options).some((o) => (o.textContent ?? "").includes("Danielle Littles"))).toBe(true);
     }, { timeout: 10000 });
   }, 20000);
@@ -151,6 +160,7 @@ describe("owner assign flow (task 7 findings)", () => {
     // The card must show the confirmed state on its own.
     expect(await screen.findByText("Confirmed", {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getAllByText(/Danielle Littles/).length).toBeGreaterThanOrEqual(1);
+    await waitForAssignmentToFinish();
   });
 
   it("finding 2: the card shows the confirmed state as soon as the list reload lands, even while the detail fetch is still pending", async () => {
@@ -161,9 +171,10 @@ describe("owner assign flow (task 7 findings)", () => {
     // old code still showed the stale list object ("Requested") because
     // it re-opened from the pre-action snapshot; the fix re-opens from
     // the fresh list, so "Confirmed" is already there.
-    await delay(100);
+    await act(async () => { await delay(100); });
     expect(screen.getByText("Confirmed")).toBeInTheDocument();
     expect(screen.queryByText("Requested")).not.toBeInTheDocument();
+    await waitForAssignmentToFinish();
   });
 
   it("finding 3: Accept request for scheduling is hidden once the visit is confirmed", async () => {
@@ -175,6 +186,7 @@ describe("owner assign flow (task 7 findings)", () => {
     await assignDanielle();
     await screen.findByText("Confirmed", {}, { timeout: 5000 });
     expect(screen.queryByRole("button", { name: "Accept request for scheduling" })).not.toBeInTheDocument();
+    await waitForAssignmentToFinish();
   });
 
   it("finding 3: Accept request for scheduling is hidden when the visit is confirmed even if the row status still reads requested", async () => {

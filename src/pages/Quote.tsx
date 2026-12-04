@@ -102,10 +102,21 @@ function readQuoteDraft(key: string | null): Partial<QuoteDraft> {
 const Quote = () => {
   const location = useLocation();
   const receipt = location.state?.quoteReceipt as QuoteReceipt | undefined;
-  return receipt ? <SubmittedQuote receipt={receipt} /> : <QuoteForm key={location.search} />;
+  const draftKey = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.has("tp")) return null;
+    if (!params.has("service") && !params.has("frequency")) return "gh_quote_draft_v1";
+    if (location.state?.quoteDraftKey) return location.state.quoteDraftKey as string;
+    // A new click on the same ad must not overwrite an earlier history
+    // entry's manual choices. The marker survives Back and page reloads.
+    const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return `gh_quote_draft_v1:entry:${id}`;
+  }, [location.key, location.search, location.state]);
+  const formKey = draftKey === "gh_quote_draft_v1" ? location.search : draftKey ?? location.search;
+  return receipt ? <SubmittedQuote receipt={receipt} /> : <QuoteForm key={formKey} draftKey={draftKey} />;
 };
 
-const QuoteForm = () => {
+const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const location = useLocation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -113,13 +124,7 @@ const QuoteForm = () => {
   const initialService = resolveService(params.get("service"));
   const initialFrequency = params.get("frequency") === "onetime" ? "onetime" : "every2weeks";
   const selectedService = params.has("service") || params.has("frequency");
-  // An ad click starts its own draft. Returning to this same history entry
-  // (including a reload) restores any plan or extras the customer changed.
-  const [draftKey] = useState(() => {
-    if (params.has("tp")) return null;
-    if (!selectedService) return "gh_quote_draft_v1";
-    return location.state?.quoteDraftKey ?? `gh_quote_draft_v1:${initialService}:${initialFrequency}`;
-  });
+  // The URL initializes a new ad visit; its own draft wins on Back/reload.
   const [draft] = useState<Partial<QuoteDraft>>(() =>
     selectedService && !location.state?.quoteDraftKey ? {} : readQuoteDraft(draftKey)
   );
@@ -443,7 +448,7 @@ const QuoteForm = () => {
   const reviewPrice = isLargeHome
     ? "Custom quote before confirmation"
     : isRecurring && breakdown && breakdown.first_total === breakdown.recurring_total
-      ? `${fmt$(breakdown.first_total)} per visit`
+      ? `${fmt$(breakdown.first_total)} per visit, every other week`
       : priceSummaryText;
   const canSubmit = canProceed && !isSubmitting && testTokenChecked;
   // Full address for the booking: street, unit, city, state, ZIP.
@@ -658,6 +663,7 @@ const QuoteForm = () => {
         // stale browser tab.
         plan: {
           service: SERVICE_LABEL_CALC[service],
+          frequency: isRecurring ? "every2weeks" : "onetime",
           first: effFirst,
           recurring: effRecurring,
         },
@@ -815,6 +821,7 @@ const QuoteForm = () => {
               ) : (
                 <>
                   <p className="mb-2 text-[1.125rem] font-semibold text-foreground">Your price</p>
+                  <p className="mb-2 text-sm text-foreground">{serviceAndFrequency} · Per visit</p>
                   {service !== "standard" ? (
                     // Deep and move-in/out: one total, oven/fridge/cabinets included.
                     <>

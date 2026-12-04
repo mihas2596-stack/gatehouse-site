@@ -132,13 +132,13 @@ describe("quote steps", () => {
     // Defaults (3-bed M, every other week): first
     // == recurring, so the first recurring branch renders.
     openPricedRequest(false);
-    expect(screen.getByText("$189 per visit")).toBeInTheDocument();
+    expect(screen.getByText("$189 per visit, every other week")).toBeInTheDocument();
     expect(screen.queryByText(/fmt\$/)).not.toBeInTheDocument();
     cleanup();
     sessionStorage.removeItem("gh_quote_draft_v1");
     // Same home + oven: both totals move by the $35 addon, still equal.
     openPricedRequest(true);
-    expect(screen.getByText("$224 per visit")).toBeInTheDocument();
+    expect(screen.getByText("$224 per visit, every other week")).toBeInTheDocument();
     expect(screen.queryByText(/fmt\$/)).not.toBeInTheDocument();
   });
 

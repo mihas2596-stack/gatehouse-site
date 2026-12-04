@@ -1,4 +1,5 @@
 import { requestJson } from "@/lib/requestJson";
+import { bookingFrequency, bookingFrequencyLabel } from "@/lib/bookingFrequency";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import { trackFunnel } from "@/lib/measurement";
 type Plan = {
   service?: string;
   first?: number | null;
+  frequency?: string | null;
   recurring?: number | null;
 };
 
@@ -35,6 +37,7 @@ type CardStatusBooking = {
   recurring?: string;
   service?: string;
   first_service?: string;
+  frequency?: string | null;
   date?: string;
   has_card?: string;
   card_state?: string;
@@ -275,6 +278,7 @@ const ThankYou = () => {
   const first = typeof plan.first === "number" ? plan.first : parseMoney(summaryBooking?.first ?? recapPriceFirst(recap.price));
   const recurring = typeof plan.recurring === "number" ? plan.recurring : parseMoney(summaryBooking?.recurring);
   const serviceLabel = plan.service ?? summaryBooking?.service ?? "Cleaning";
+  const frequency = bookingFrequencyLabel(bookingFrequency(summaryBooking?.frequency) ?? bookingFrequency(plan.frequency));
   const requestedDate = recap.date ?? summaryBooking?.date ?? "";
   const confirmedDate = card.kind === "confirmed" ? card.booking?.confirmed_date ?? "" : "";
   const confirmedWindow = card.kind === "confirmed" ? card.booking?.confirmed_window ?? "" : "";
@@ -299,14 +303,14 @@ const ThankYou = () => {
         {first !== null && (
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
             <dt className="font-semibold">First visit</dt>
-            <dd><strong>{fmtMoney(first)}</strong></dd>
+            <dd><strong>{fmtMoney(first)}</strong>{frequency && ` · ${frequency}`}</dd>
           </div>
         )}
         {recurring !== null && (
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
             <dt className="font-semibold">Then</dt>
             <dd>
-              <strong>{fmtMoney(recurring)}</strong> per visit, every other week
+              <strong>{fmtMoney(recurring)}</strong> per visit{frequency && ` · ${frequency}`}
             </dd>
           </div>
         )}

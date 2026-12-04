@@ -286,3 +286,16 @@ describe("short request confirmation and exact displayed price", () => {
     expect(resendCalls).toHaveLength(0);
   });
 });
+
+
+describe("preparation notes stay out of outgoing mail", () => {
+  it.each(["quote", "contact"])("omits freeform notes from every %s email", async (source) => {
+    const r = await call(base({ source, entry_notes: "PRIVATE_ENTRY_NOTE_123", notes: "PRIVATE_PREPARATION_NOTE_456", entry_instructions: "PRIVATE_CODE_789", message: "Please tell me about your cleaning service." }));
+    expect(r.code).toBe(200);
+    expect(resendCalls.length).toBeGreaterThan(0);
+    for (const mail of resendCalls) {
+      const content = JSON.stringify(mail);
+      expect(content).not.toMatch(/PRIVATE_ENTRY_NOTE_123|PRIVATE_PREPARATION_NOTE_456|PRIVATE_CODE_789/);
+    }
+  });
+});

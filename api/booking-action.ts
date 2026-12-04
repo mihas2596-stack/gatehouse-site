@@ -1,5 +1,7 @@
 import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_delivery.js";
 import { sendPreparedClientEmail } from "./_email_delivery.js";
+import { loadBookingFrequency } from "./_booking_frequency.js";
+import { priceWithFrequency, type BookingFrequency } from "../src/lib/bookingFrequency.js";
 import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
@@ -136,10 +138,11 @@ type Res = {
 };
 
 const ActionSchema = z.object({
-  action: z.enum(["invite_next_visit", "owner_cancel", "set_test_booking", "resend_status_email", "set_client_phone", "approve", "dispute", "resolve", "charge", "status", "confirm", "assign_confirm", "approve_request", "resend_confirmation", "resend_owner_notification", "send_report", "decline_date", "set_cleaner", "set_access_notes", "set_access_secret", "charge_fee", "delete_card", "cleaner_link", "get_cleaner_link", "revoke_cleaner_link", "client_link", "return_report", "resolve_cleaner_concern", "preview_link", "owner_photo_sign", "owner_photo_register", "owner_photo_delete", "roster_add", "roster_update", "roster_import", "issue_request_payment", "issue_arrange_reclean", "issue_waive_charge", "issue_renotify", "delete_visit"]),
+  action: z.enum(["mark_same_cleaner_reviewed", "invite_next_visit", "owner_cancel", "set_test_booking", "resend_status_email", "set_client_phone", "approve", "dispute", "resolve", "charge", "status", "confirm", "assign_confirm", "approve_request", "resend_confirmation", "resend_owner_notification", "send_report", "decline_date", "set_cleaner", "set_access_notes", "set_access_secret", "charge_fee", "delete_card", "cleaner_link", "get_cleaner_link", "revoke_cleaner_link", "client_link", "return_report", "resolve_cleaner_concern", "preview_link", "owner_photo_sign", "owner_photo_register", "owner_photo_delete", "roster_add", "roster_update", "roster_import", "issue_request_payment", "issue_arrange_reclean", "issue_waive_charge", "issue_renotify", "delete_visit"]),
   // Roster actions carry no booking; the handler enforces booking_id
   // for every other action after the roster branch.
   booking_id: z.string().min(1).max(100).optional(),
+  visit_id: z.string().uuid().optional(),
   cancellation_requested_by: z.enum(["gatehouse", "client"]).optional(),
   expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
@@ -474,6 +477,7 @@ async function sendReceiptAfterClaim(
   if (!custEmail) return false;
   const firstName = custName.trim().split(/\s+/)[0] || "there";
   const dollars = (amountCents / 100).toFixed(2).replace(/\.00$/, "");
+  const frequency = await loadBookingFrequency(bookingId);
   const dateLine = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric",
   }).format(new Date());
@@ -497,7 +501,7 @@ async function sendReceiptAfterClaim(
         subject: `Your Gatehouse receipt — $${dollars}`,
         text:
           `Hi ${firstName},\n\nThank you — your cleaning is paid.\n\n` +
-          `Amount paid: $${dollars}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}\n\n` +
+          `Amount paid: ${priceWithFrequency(`$${dollars}`, frequency)}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}\n\n` +
           `Your card on file was charged after your photo report, as agreed. ` +
           `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
           `Gatehouse Home Cleaning\n`,
@@ -1240,6 +1244,7 @@ async function sendConfirmationEmail(args: {
   to: string; firstName: string; date: string; win: string;
   service: string; cleaner: string; cents: number | null; visitLink: string;
   entryMethod?: string | null;
+  frequency?: BookingFrequency | null;
 }): Promise<boolean> {
   const RESEND_API_KEY = process.env["RESEND_API_KEY"];
   if (!RESEND_API_KEY) return false;
@@ -1248,7 +1253,7 @@ async function sendConfirmationEmail(args: {
     `Arrival window: ${emailArrivalWindow(args.win)}`,
     args.cleaner && `Cleaner: ${args.cleaner}`,
     args.service && `Service: ${args.service}`,
-    args.cents !== null && `Agreed price: $${(args.cents / 100).toFixed(2).replace(/\.00$/, "")} for the first visit.`,
+    args.cents !== null && `Price for this visit: ${priceWithFrequency(`$${(args.cents / 100).toFixed(2).replace(/\.00$/, "")}`, args.frequency)}.`,
   ].filter(Boolean).join("\n");
   const entry = args.entryMethod === "home"
     ? "You’ll be home to let your cleaner in."
@@ -1263,8 +1268,8 @@ async function sendConfirmationEmail(args: {
     "Change or cancel on Your visit. Cancel free at least 48 hours ahead; later cancellations cost $25.",
   ];
   const renderedConfirmation = {
-    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
-    html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "Your visit" } }),
+    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
+    html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "View your visit" } }),
   };
   try {
     const resp = await fetch("https://api.resend.com/emails", {
@@ -1400,6 +1405,21 @@ export default async function handler(req: Req, res: Res) {
       return json(200, { ok: true, imported, errors });
     }
     if (!bookingId) return json(400, { ok: false, error: "invalid_request" });
+
+    if (action === "mark_same_cleaner_reviewed") {
+      const visitId = parsed.data.visit_id;
+      if (!visitId) return json(400, { ok: false, error: "visit_id_required" });
+      const match = `id=eq.${visitId}&booking_id=eq.${encodeURIComponent(bookingId)}&same_cleaner_requested_at=not.is.null`;
+      const changed = await dbUpdateCount("gh_visits", match + "&same_cleaner_reviewed_at=is.null",
+        { same_cleaner_reviewed_at: new Date().toISOString() });
+      if (changed < 0) return json(503, { ok: false, error: "request_unavailable" });
+      if (changed === 0) {
+        const prior = await dbSelectStrict<{ same_cleaner_reviewed_at: string | null }>("gh_visits", match + "&select=same_cleaner_reviewed_at&limit=1");
+        if (!prior.ok) return json(503, { ok: false, error: "request_unavailable" });
+        if (!prior.rows[0]?.same_cleaner_reviewed_at) return json(404, { ok: false, error: "request_not_found" });
+      }
+      return json(200, { ok: true, same_cleaner_reviewed: true });
+    }
 
     if (action === "invite_next_visit") {
       const result = await latestBookingRowStrict(bookingId);
@@ -2308,6 +2328,7 @@ export default async function handler(req: Req, res: Res) {
             date,
             win,
             service: row?.service ?? "",
+            frequency: await loadBookingFrequency(bookingId, { events }),
             cleaner: cleanerName,
             cents: Number.isFinite(cents) && cents > 0 ? cents : null,
             visitLink: `${gatehouseSiteOrigin()}/visit?bt=${visitToken}`,
@@ -2542,6 +2563,7 @@ export default async function handler(req: Req, res: Res) {
             date,
             win,
             service: row.service ?? "",
+            frequency: await loadBookingFrequency(bookingId, { events }),
             cleaner: name,
             cents: Number.isFinite(cents) && cents > 0 ? cents : null,
             visitLink: `${gatehouseSiteOrigin()}/visit?bt=${visitToken}`,
@@ -2598,6 +2620,7 @@ export default async function handler(req: Req, res: Res) {
             date: row?.visit_date ?? meta["gh_confirmed_date"] ?? "",
             win: row?.window ?? meta["gh_confirmed_window"] ?? "",
             service: row?.service ?? "",
+            frequency: await loadBookingFrequency(bookingId, { events }),
             cleaner: (row?.cleaner_name ?? meta["gh_cleaner_name"] ?? "").trim(),
             cents: Number.isFinite(cents) && cents > 0 ? cents : null,
             visitLink: `${gatehouseSiteOrigin()}/visit?bt=${visitToken}`,
@@ -3591,6 +3614,7 @@ export default async function handler(req: Req, res: Res) {
           const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
           const renderedReportEmail = reportEmail({
             firstName, link,
+            frequency: await loadBookingFrequency(bookingId, { events }),
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
             deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
             autoChargeBlocked: row ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",

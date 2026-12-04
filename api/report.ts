@@ -21,8 +21,9 @@ import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report
 // re-checks happen server-side at charge time anyway.
 
 import { createHmac, timingSafeEqual, createDecipheriv, createHash } from "crypto";
-import { dbConfigured, dbSelectStrict, dbInsert, dbUpdate, dbUpdateCount, logEvent, logEventStrict, storageSignDownload, storagePut } from "./_db.js";
+import { dbConfigured, dbRpc, dbSelectStrict, dbInsert, dbUpdate, dbUpdateCount, logEvent, logEventStrict, storageSignDownload, storagePut } from "./_db.js";
 import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce } from "./booking-action.js";
+import { loadBookingFrequency } from "./_booking_frequency.js";
 import { clientApprovedEvent, issueStateFrom, latestIssueDecision, everWaivedDecision } from "./_payment_basis.js";
 import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
 
@@ -639,6 +640,7 @@ export default async function handler(req: Req, res: Res) {
     let room = "";
     let photoB64 = "";
     let seenPublicationId = "";
+    let visitIdForRequest = "";
     let resolveIssue = false;
     let issueRequestId = "";
     if (req.method === "GET") {
@@ -650,6 +652,7 @@ export default async function handler(req: Req, res: Res) {
       reason = typeof body["reason"] === "string" ? body["reason"].slice(0, 500) : "";
       room = typeof body["room"] === "string" ? body["room"].slice(0, 60) : "";
       seenPublicationId = typeof body["seen_publication_id"] === "string" ? body["seen_publication_id"] : "";
+      visitIdForRequest = typeof body["visit_id"] === "string" ? body["visit_id"] : "";
       resolveIssue = body["resolve_issue"] === true;
       if (body["issue_request_id"] !== undefined) {
         if (typeof body["issue_request_id"] !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(body["issue_request_id"])) {
@@ -688,6 +691,30 @@ export default async function handler(req: Req, res: Res) {
     // page reads this same payload.
     if (req.method === "POST" && payload.preview === true) {
       res.status(403).json({ requestId, ok: false, error: "preview_read_only" });
+      return;
+    }
+    // These two actions use only the visit database. Customer lookup, card
+    // reconciliation, report delivery and billing have no role in a request.
+    if (action === "view_report" || action === "request_same_cleaner") {
+      if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(visitIdForRequest)
+          || !/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(seenPublicationId)
+          || !Number.isFinite(Date.parse(seenPublicationId))) {
+        res.status(400).json({ ok: false, error: "invalid_report_reference" });
+        return;
+      }
+      const state = await dbRpc<string>("gh_same_cleaner_request", {
+        p_action: action, p_visit_id: visitIdForRequest, p_booking_id: payload.bid,
+        p_email: payload.email, p_publication: seenPublicationId,
+      });
+      if (state === "requested" || state === "available" || (state === "unavailable" && action === "view_report")) {
+        res.status(200).json({ ok: true, same_cleaner: state });
+      } else if (state === "visit_not_found") {
+        res.status(404).json({ ok: false, error: "visit_not_found" });
+      } else if (state === "report_changed" || state === "report_not_viewed" || state === "unavailable") {
+        res.status(409).json({ ok: false, error: state });
+      } else {
+        res.status(503).json({ ok: false, error: "request_unavailable" });
+      }
       return;
     }
     const boundCustomer = await findCustomerByBooking(STRIPE_SECRET_KEY, payload.bid);
@@ -738,6 +765,8 @@ export default async function handler(req: Req, res: Res) {
     const bound = Boolean(boundCustomer);
 
     const payloadBooking: Record<string, string> = {};
+    const frequency = await loadBookingFrequency(payload.bid, { events, payload });
+    if (frequency) payloadBooking.frequency = frequency;
     if (payload.service) payloadBooking.service = payload.service;
     if (payload.date) payloadBooking.date = payload.date;
     if (payload.first) payloadBooking.first = payload.first;
@@ -972,6 +1001,7 @@ export default async function handler(req: Req, res: Res) {
         // RA08: the publication the client is looking at. Approve must
         // send this id back; a stale tab (older publication) never pays
         // for a newer report.
+        report_visit_id: row?.report_status === "sent" && "viewed_report_publication" in row && payload.preview !== true ? row.id : null,
         publication_id: row?.report_sent_at ?? meta["gh_report_sent_at"] ?? null,
         report_version: (() => {
           const sentEv = events.find((e) => e.event === "report_sent");
@@ -1459,6 +1489,8 @@ export default async function handler(req: Req, res: Res) {
             return;
           }
         }
+        const chargedVisitId = row.id;
+        const chargedAmountCents = row.amount_cents;
         const outcome = await chargeVisit({
           secretKey: STRIPE_SECRET_KEY,
           bookingId: payload.bid,
@@ -1550,7 +1582,15 @@ export default async function handler(req: Req, res: Res) {
           });
         }
         meta["gh_state"] = "payment_unknown";
-        res.status(502).json({ ...(await refreshAfterCharge()), error: outcome.error });
+        const refreshed = await refreshAfterCharge();
+        // The timer may settle this same obligation while Approve observes
+        // an in-flight claim. A fresh, durable paid row resolves that race;
+        // shared metadata, another visit or a changed amount cannot do so.
+        if (row.id === chargedVisitId && row.amount_cents === chargedAmountCents && row.status === "paid") {
+          res.status(409).json({ ...refreshed, error: "already_paid" });
+          return;
+        }
+        res.status(502).json({ ...refreshed, error: outcome.error });
         return;
       }
       // No visit row: no durable obligation exists, so no charge.

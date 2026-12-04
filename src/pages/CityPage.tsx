@@ -57,13 +57,26 @@ const CityPage = () => {
         <div className="container max-w-3xl">
           <div className="rounded-2xl bg-card p-6 shadow-warm mb-10">
             <h2 className="mb-4 font-heading text-xl font-bold text-sage-foreground">Visit at a glance</h2>
-            <ul className="space-y-2 text-base leading-relaxed text-foreground">
-              <li><strong>What&apos;s covered:</strong> the published room-by-room checklist — <Link to="/whats-included" className="text-primary underline">see what&apos;s included</Link>.</li>
-              <li><strong>Price:</strong> from {fmtPrice(disp(PRICES.recurring.S))} per visit for a small home — <Link to="/quote" className="text-primary underline">see your price</Link>.</li>
-              <li><strong>First visit:</strong> choose Standard for regular upkeep or Deep for a more detailed clean.</li>
-              <li><strong>Payment:</strong> nothing at booking; charged when you approve the photo report, or at the next scheduled billing time after your 24-hour review window if you haven&apos;t reported an issue.</li>
-              <li><strong>Schedule:</strong> We confirm each visit with you. {CANCELLATION_POLICY_SUMMARY} Rescheduling is always free.</li>
-            </ul>
+            <dl className="space-y-4 text-base leading-relaxed text-foreground">
+              <div>
+                <dt className="font-semibold">Do you clean my ZIP code?</dt>
+                <dd><Link to={`/quote?city=${encodeURIComponent(city.name)}`} className="text-primary underline">Check your ZIP</Link> before sharing contact details. Enter the five digits for the home you’d like cleaned.</dd>
+              </div>
+              <div>
+                <dt className="font-semibold">Can I book just once?</dt>
+                <dd>Yes. Choose <Link to={`/quote?service=standard&frequency=onetime&city=${encodeURIComponent(city.name)}`} className="text-primary underline">One-time</Link> for a single visit. Every-other-week cleaning is a separate option, from {fmtPrice(disp(PRICES.recurring.S))} per visit for a small home.</dd>
+              </div>
+              <div>
+                <dt className="font-semibold">Do I need to be home?</dt>
+                <dd>No. After we confirm your visit, use your private visit page to arrange entry. You can also meet the cleaner at home.</dd>
+              </div>
+              <div>
+                <dt className="font-semibold">When will my card be charged?</dt>
+                <dd>You pay $0 at booking. After the cleaning, review your photo report and approve the charge. If you don’t respond within 24 hours, we charge your card at the next scheduled billing time. Reporting a problem pauses automatic payment.</dd>
+              </div>
+            </dl>
+            <p className="mt-5 text-base"><Link to="/whats-included" className="text-primary underline">See what’s included in Standard and Deep cleaning</Link>.</p>
+            <p className="mt-3 text-base">We confirm each visit by email. {CANCELLATION_POLICY_SUMMARY} Rescheduling is always free.</p>
           </div>
 
           <div className="space-y-10">

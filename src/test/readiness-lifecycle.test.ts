@@ -238,8 +238,8 @@ afterEach(() => {
   expect(unexpected).toEqual([]);
 });
 
-async function requestedAndSaved() {
-  const payload = booking();
+async function requestedAndSaved(overrides: Row = {}) {
+  const payload = { ...booking(), ...overrides };
   const created = await call(book, payload);
   expect(created.body, "booking creation").toMatchObject({ ok: true, created: true });
   expect(tables.gh_visits).toHaveLength(1);
@@ -266,8 +266,8 @@ async function requestedAndSaved() {
   return { bt, bid: tables.gh_visits[0].booking_id as string };
 }
 
-async function publishFixtureReport() {
-  const { bt, bid } = await requestedAndSaved();
+async function publishFixtureReport(overrides: Row = {}) {
+  const { bt, bid } = await requestedAndSaved(overrides);
   const assigned = await call(ownerAction, { action: "assign_confirm", booking_id: bid, cleaner_id: tables.gh_cleaners[0].id, confirmed_date: VISIT_DATE, confirmed_window: "morning" }, { owner: true });
   expect(assigned.body, "assignment").toMatchObject({ ok: true, booking_confirmed: true });
   const ct = new URL(assigned.body.url).searchParams.get("ct")!;
@@ -301,6 +301,50 @@ async function publishFixtureReport() {
 }
 
 describe("isolated real-handler lifecycle", () => {
+  it.each([
+    ["onetime", "One-time", 219],
+    ["every2weeks", "Every other week", 189],
+  ])("preserves %s and its price through minimal replacement links and payment messages", async (frequency, label, amount) => {
+    const { bid, publication } = await publishFixtureReport({
+      bedrooms: "3", bathrooms: "2", full_baths: "2", frequency,
+      price: String(amount), reviewed_price_cents: Number(amount) * 100,
+    });
+    expect(tables.gh_events.find(event => event.event === "visit_created")?.detail.frequency).toBe(frequency);
+    for (const subject of [/Card saved/, /Your cleaning is confirmed/, /Your cleaning report is ready/]) {
+      const sent = emails.find(email => subject.test(email.subject));
+      expect(sent?.text, String(subject)).toContain(`$${amount}`);
+      expect(sent?.text, String(subject)).toContain(label);
+    }
+    // Report and confirmation emails mint links without price or plan fields.
+    const bt = signBooking("fixture-booking-link", { bid, email: "client@example.test", name: "Fixture Client" }).token;
+    for (const handler of [cardStatus, visit, report]) {
+      const fresh = await call(handler, undefined, { query: { bt } });
+      expect(fresh.body.booking.frequency).toBe(frequency);
+      expect(Number(String(fresh.body.booking.first).replace(/[^0-9.]/g, ""))).toBe(amount);
+    }
+    expect((await call(report, { bt, action: "approve", seen_publication_id: publication })).body).toMatchObject({ ok: true, state: "paid" });
+    expect(intents).toHaveLength(1);
+    expect(intents[0].amount).toBe(Number(amount) * 100);
+    expect(emails.find(email => /^Your Gatehouse receipt/.test(email.subject))?.text).toContain(`Amount paid: $${amount} · ${label}`);
+
+    // The creation event remains authoritative after it leaves the recent feed.
+    for (let i = 0; i < 65; i++) tables.gh_events.push({ id: 1000 + i, booking_id: bid, visit_id: tables.gh_visits[0].id, event: "fixture_activity", detail: {}, created_at: "2026-12-06T18:00:00.000Z" });
+    for (const handler of [cardStatus, visit, report]) {
+      expect((await call(handler, undefined, { query: { bt } })).body.booking.frequency).toBe(frequency);
+    }
+  });
+
+  it("does not guess an old Standard plan from recurring_total or the price after its token is replaced", async () => {
+    const { bid } = await requestedAndSaved({ bedrooms: "3", bathrooms: "2", price: "219", reviewed_price_cents: 21900 });
+    const created = tables.gh_events.find(event => event.event === "visit_created");
+    delete created!.detail.frequency;
+    expect(created!.detail.recurring_total).toBe(189);
+    const bt = signBooking("fixture-booking-link", { bid, email: "client@example.test", name: "Fixture Client" }).token;
+    for (const handler of [cardStatus, visit, report]) {
+      expect((await call(handler, undefined, { query: { bt } })).body.booking.frequency).toBeFalsy();
+    }
+  });
+
   it("creates one request, saves without charge, confirms, publishes after photos, and pays once on repeated approval", async () => {
     const { bt, publication } = await publishFixtureReport();
     expect(intents).toHaveLength(0);
