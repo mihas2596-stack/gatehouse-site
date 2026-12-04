@@ -19,6 +19,7 @@ let rows: Row[];
 let events: Ev[];
 let storeMeta: Record<string, string>;
 let resendCalls: number;
+let failProposalJournal: boolean;
 
 function res() {
   return {
@@ -71,6 +72,7 @@ beforeEach(() => {
   events = [created];
   storeMeta = { gh_booking_id: BID, gh_state: "card_ready", gh_first_price_cents: "14900" };
   resendCalls = 0;
+  failProposalJournal = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
     const u = new URL(String(url));
     const method = init?.method ?? "GET";
@@ -119,6 +121,7 @@ beforeEach(() => {
     if (u.pathname.includes("/rest/v1/gh_events")) {
       if (method === "POST") {
         const body = JSON.parse(String(init?.body ?? "{}")) as { booking_id?: string; event?: string; detail?: Record<string, unknown> | null };
+        if (failProposalJournal && body.event === "date_proposed") return { ok: false, status: 503, json: async () => ({}) };
         events.push({ event: body.event ?? "", detail: body.detail ?? null, created_at: new Date().toISOString() });
         return okRes([{ id: events.length }]);
       }
@@ -304,4 +307,48 @@ describe("H1 (visit): an unknown charge outcome is never shown as approved", () 
     const paid = await call("GET");
     expect(paid.body["state"]).toBe("paid");
   });
+});
+
+
+describe("client readiness: terminal state and date request recovery", () => {
+  it("a fully refunded row stays refunded despite an old approval", async () => {
+    rows = [makeRow({ status: "refunded", report_sent_at: "2026-10-24T12:00:00.000Z" })];
+    events = [created, ev("report_approved", { via: "client" }, "2026-10-24T12:30:00.000Z")];
+    const result = await call("GET");
+    expect(result.body.state).toBe("refunded");
+  });
+
+  it("does not confirm a date request when the durable journal write failed", async () => {
+    storeMeta.gh_payment_method = "pm_saved";
+    failProposalJournal = true;
+    const result = await call("POST", { action: "propose_date", date: "2099-02-01" });
+    expect(result.code).toBe(503);
+    expect(result.body.error).toBe("proposal_not_saved");
+    expect(resendCalls).toBe(0);
+    const refreshed = await call("GET");
+    expect(refreshed.body.proposed_pending).toBe(false);
+    expect(refreshed.body.proposed_date).toBe("");
+  });
+
+  it("retries the same pending date without a second journal entry or notification", async () => {
+    storeMeta.gh_payment_method = "pm_saved";
+    const first = await call("POST", { action: "propose_date", date: "2099-02-01" });
+    expect(first.code).toBe(200);
+    const retry = await call("POST", { action: "propose_date", date: "2099-02-01" });
+    expect(retry.code).toBe(200);
+    expect(retry.body.already).toBe(true);
+    expect(events.filter((event) => event.event === "date_proposed")).toHaveLength(1);
+    expect(resendCalls).toBe(1);
+  });
+});
+
+
+it("a card needing authentication stays actionable after reloading the visit", async () => {
+  rows = [makeRow({ status: "payment_failed", report_sent_at: "2026-10-24T12:00:00.000Z" })];
+  events = [created,
+    ev("report_approved", { via: "client" }, "2026-10-24T12:30:00.000Z"),
+    ev("payment_requires_action", {}, "2026-10-24T12:31:00.000Z"),
+  ];
+  const result = await call("GET");
+  expect(result.body.state).toBe("payment_issue");
 });

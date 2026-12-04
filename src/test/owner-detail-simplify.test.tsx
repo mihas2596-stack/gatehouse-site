@@ -40,7 +40,11 @@ const confirmed = {
   cleaner_link_issued: true, cleaner_link_active: true, cleaner_link_reusable: true,
   cleaner_link_expires: "2099-01-01T00:00:00Z",
 };
-const visits = [requested, sent, confirmed];
+const refunded = { ...sent, id: "visit-refunded", booking_id: "booking-refunded", client_name: "Riley Refunded", status: "refunded", paid_at: "2026-11-10T12:00:00Z", can_charge: false };
+const resolved = { ...sent, id: "visit-resolved", booking_id: "booking-resolved", client_name: "Robin Resolved", issue_ever: true, auto_charge_deadline: "2099-01-15T12:00:00Z", can_charge: false };
+const dateRequest = { ...confirmed, id: "visit-date", booking_id: "booking-date", client_name: "Devon Date", proposed_pending: true, proposed_date: "2027-01-25", entry_agreed: true };
+const verification = { ...sent, id: "visit-bank", booking_id: "booking-bank", client_name: "Blair Bank", payment_failed: true, payment_requires_action: true, can_charge: false };
+const visits = [requested, sent, confirmed, refunded, resolved, dateRequest, verification];
 
 beforeEach(() => {
   sessionStorage.clear(); localStorage.clear();
@@ -78,6 +82,31 @@ const expectInCardMoreActions = (el: HTMLElement) => {
 };
 
 describe("owner detail simplification", () => {
+  it("keeps refunded visits closed and never suggests another confirmation or charge", async () => {
+    await openVisit("Riley Refunded");
+    expect(document.getElementById("block-payment")).toHaveTextContent("Refunded");
+    expect(screen.queryByRole("button", { name: "Confirm visit & notify customer" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Cancel visit")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Charge $1.50" })).toBeDisabled();
+    expect(screen.getByText("This visit is refunded — confirmation no longer applies.")).toBeInTheDocument();
+  });
+
+  it("does not advertise automatic payment after a resolved issue", async () => {
+    await openVisit("Robin Resolved");
+    expect(screen.getByText(/Automatic charging is blocked for this visit/)).toBeInTheDocument();
+    expect(screen.queryByText(/Review window ends/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/next scheduled billing time/)).not.toBeInTheDocument();
+  });
+
+  it("shows customer date requests and bank confirmation in the action queue", async () => {
+    sessionStorage.setItem("gh_owner_session", "test-owner-session");
+    render(<HelmetProvider><Owner /></HelmetProvider>);
+    expect(await screen.findByRole("button", { name: "Review date request: Devon Date" })).toBeInTheDocument();
+    expect(screen.getByText(/The customer needs to confirm their card on the report page\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review payment: Blair Bank" }));
+    await screen.findByRole("heading", { name: "Blair Bank" });
+    expect(screen.getByText(/you cannot complete this for them/)).toBeInTheDocument();
+  });
   it("leads with Accept request for scheduling and tucks Copy / Cancel / Delete / issue into More actions (requested)", async () => {
     await openVisit("Dana Requested");
     // Approve is the primary action and is not inside a disclosure.

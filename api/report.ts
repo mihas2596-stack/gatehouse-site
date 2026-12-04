@@ -26,7 +26,7 @@ import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce } from "./booking-acti
 import { clientApprovedEvent, issueStateFrom, latestIssueDecision, everWaivedDecision } from "./_payment_basis.js";
 import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
 
-import { chargeVisit, reopenIssueAfterUnsettledCharge } from "./_payment_obligation.js";
+import { chargeVisit } from "./_payment_obligation.js";
 import { listCustomerCards } from "./card-status.js";
 import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustomerByRowId } from "./_stripe_customer.js";
 import { autoChargeDeadlineMs, effectiveVisitDate, isFutureVisitDate } from "./_visit_date.js";
@@ -211,11 +211,11 @@ function buildEffectiveMeta(row: BookingRow, events: BookingEvent[]): Record<str
   // report was published after it) is not consent for the new report.
   const approvedEv = clientApprovedEvent(events);
   const cancelledEv = latestEvent(events, "visit_cancelled");
-  const issueOpen = issueOpenFrom(events);
+  const issueOpen = issueStateFrom(events, row.issue_open, row.issue_ever).open;
   // M5: a failed approve-charge must survive a page reload. Without this,
   // the journal's payment_failed was invisible here and the customer saw
   // "approved — payment is being completed" with no retry path.
-  const failedEv = latestEvent(events, "payment_failed");
+  const failedEv = events.find(e => e.event === "payment_failed" || e.event === "payment_requires_action") ?? null;
   const succeededEv = latestEvent(events, "payment_succeeded");
   const paymentFailed = Boolean(
     failedEv && (!succeededEv || succeededEv.created_at < failedEv.created_at),
@@ -235,7 +235,8 @@ function buildEffectiveMeta(row: BookingRow, events: BookingEvent[]): Record<str
   );
   return {
     gh_state: row.status === "paid" ? "paid"
-      : cancelledEv ? "cancelled"
+      : row.status === "refunded" ? "refunded"
+      : row.status === "cancelled" || cancelledEv ? "cancelled"
       : issueOpen ? "issue_open"
       : paymentFailed ? "payment_failed"
       : paymentUnknown ? "payment_unknown"
@@ -529,7 +530,7 @@ async function reconcilePaymentMethod(
   return { pm, ambiguous: false };
 }
 
-type ReportState = "not_ready" | "awaiting" | "approved" | "issue_open" | "paid" | "payment_issue" | "payment_unknown" | "waived" | "refunded";
+type ReportState = "not_ready" | "awaiting" | "approved" | "issue_open" | "paid" | "payment_issue" | "payment_unknown" | "waived" | "refunded" | "cancelled";
 
 function deriveState(meta: Record<string, string>): ReportState {
   const state = meta["gh_state"] ?? "";
@@ -538,6 +539,7 @@ function deriveState(meta: Record<string, string>): ReportState {
   // fall through to "awaiting" (which would offer an Approve button
   // for a visit whose payment was returned).
   if (state === "refunded") return "refunded";
+  if (state === "cancelled") return "cancelled";
   if (state === "payment_failed") return "payment_issue";
   if (meta["gh_issue_open"] === "1" || state === "issue_open") return "issue_open";
   // H1: an unknown charge outcome is its own state — it must never
@@ -638,6 +640,7 @@ export default async function handler(req: Req, res: Res) {
     let photoB64 = "";
     let seenPublicationId = "";
     let resolveIssue = false;
+    let issueRequestId = "";
     if (req.method === "GET") {
       bt = q((req.query ?? {})["bt"]);
     } else {
@@ -648,6 +651,13 @@ export default async function handler(req: Req, res: Res) {
       room = typeof body["room"] === "string" ? body["room"].slice(0, 60) : "";
       seenPublicationId = typeof body["seen_publication_id"] === "string" ? body["seen_publication_id"] : "";
       resolveIssue = body["resolve_issue"] === true;
+      if (body["issue_request_id"] !== undefined) {
+        if (typeof body["issue_request_id"] !== "string" || !/^[a-zA-Z0-9_-]{8,80}$/.test(body["issue_request_id"])) {
+          res.status(400).json({ requestId, ok: false, error: "invalid_issue_request" });
+          return;
+        }
+        issueRequestId = body["issue_request_id"];
+      }
       // Optional photo from the client (data URL or raw base64, ~1MB cap).
       // A failed or oversized photo NEVER blocks the issue itself.
       if (typeof body["photo"] === "string" && body["photo"].length <= 1_400_000) {
@@ -910,7 +920,7 @@ export default async function handler(req: Req, res: Res) {
         // (fix round 2), not latest-decision: a waive followed by a
         // new complaint and a request for payment must still show
         // "waived", never an Approve button.
-        state: everWaivedDecision(events) ? "waived" as ReportState : deriveState(meta),
+        state: row?.charge_waived === true || everWaivedDecision(events) ? "waived" as ReportState : deriveState(meta),
         booking,
         approval_date_block: approvalDateBlock(row, events, meta),
         // The cleaner who did the visit — /visit names them, /report
@@ -972,6 +982,7 @@ export default async function handler(req: Req, res: Res) {
         // A paid visit with an open issue shows both facts: the money
         // moved AND the complaint is still open (RA07 honest state).
         paid: row?.status === "paid" || meta["gh_state"] === "paid",
+        payment_in_flight: row ? row.status === "payment_pending" : meta["gh_state"] === "payment_pending",
         issue_reason: meta["gh_issue_open"] === "1" ? meta["gh_issue_reason"] ?? "" : "",
         // C10: "client" = the client's own words ("You told us");
         // "operator" or "" = an operator note — never render it as
@@ -1054,12 +1065,51 @@ export default async function handler(req: Req, res: Res) {
       res.status(409).json({ requestId, ok: false, error: "already_paid" });
       return;
     }
+    // A lost response must not turn the same complaint into a follow-up.
+    // Query the request itself, outside the bounded activity feed, and
+    // repair an interrupted row-flag write before acknowledging it.
+    const issueRequestKey = issueRequestId
+      ? createHash("sha256").update(`${payload.bid}:${issueRequestId}`).digest("hex") : "";
+    const issueRequestDetail = issueRequestId ? { issue_request_id: issueRequestId } : {};
+    const issueEmailHeaders = (recipient: string) => issueRequestKey
+      ? { "Idempotency-Key": `gh-issue-${issueRequestKey}-${recipient}` } : {};
+    if (action === "issue" && issueRequestId && row) {
+      const priorResult = await dbSelectStrict<BookingEvent>("gh_events",
+        `booking_id=eq.${encodeURIComponent(payload.bid)}&event=in.(issue_opened,issue_followup,postpay_issue)&detail->>issue_request_id=eq.${encodeURIComponent(issueRequestId)}&order=created_at.desc&limit=1`);
+      if (!priorResult.ok) {
+        res.status(502).json({ requestId, ok: false, error: "db_error" });
+        return;
+      }
+      const prior = priorResult.rows.find(e => e.detail?.["issue_request_id"] === issueRequestId);
+      if (prior) {
+        const resolutionResult = await dbSelectStrict<BookingEvent>("gh_events",
+          `booking_id=eq.${encodeURIComponent(payload.bid)}&event=eq.issue_resolved&order=created_at.desc&limit=1`);
+        if (!resolutionResult.ok) {
+          res.status(502).json({ requestId, ok: false, error: "db_error" });
+          return;
+        }
+        const resolved = resolutionResult.rows.find(e => e.event === "issue_resolved");
+        if ((!resolved || resolved.created_at < prior.created_at) && (row.issue_open !== true || row.issue_ever !== true)) {
+          const repaired = await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { issue_open: true, issue_ever: true });
+          if (repaired !== 1) {
+            res.status(502).json({ requestId, ok: false, error: "db_error" });
+            return;
+          }
+          row.issue_open = true;
+          row.issue_ever = true;
+          Object.assign(meta, buildEffectiveMeta(row, events));
+        }
+        res.status(200).json({ ...view(), already: true, issue_replayed: true,
+          ...(prior.event === "issue_followup" ? { followup_recorded: true } : {}) });
+        return;
+      }
+    }
     const storeIssuePhoto = async (visitId: string): Promise<void> => {
       if (!photoB64) return;
       try {
         const bytes = Buffer.from(photoB64, "base64");
         if (bytes.length > 0 && bytes.length <= 15 * 1024 * 1024) {
-          const path = `visits/${visitId}/client-issue/${Date.now()}.jpg`;
+          const path = `visits/${visitId}/client-issue/${issueRequestKey || Date.now()}.jpg`;
           if (await storagePut(path, bytes, "image/jpeg")) {
             const inserted = await dbInsert("gh_photos", {
               visit_id: visitId,
@@ -1120,6 +1170,7 @@ export default async function handler(req: Req, res: Res) {
             }
             followupRecorded = await logEventStrict(row.id, payload.bid, "client", "issue_followup", {
               reason: reason.slice(0, 200), room: room.slice(0, 60),
+              ...issueRequestDetail,
             });
             if (followupRecorded) await storeIssuePhoto(row.id);
           }
@@ -1128,7 +1179,7 @@ export default async function handler(req: Req, res: Res) {
             try {
               await fetch("https://api.resend.com/emails", {
                 method: "POST",
-                headers: { Authorization: `Bearer ${RESEND_PP}`, "Content-Type": "application/json" },
+                headers: { Authorization: `Bearer ${RESEND_PP}`, "Content-Type": "application/json", ...issueEmailHeaders("owner") },
                 body: JSON.stringify({
                   from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
                   to: [ownerNotificationEmail()],
@@ -1150,7 +1201,7 @@ export default async function handler(req: Req, res: Res) {
               try {
                 await fetch("https://api.resend.com/emails", {
                   method: "POST",
-                  headers: { Authorization: `Bearer ${RESEND_PP}`, "Content-Type": "application/json" },
+                  headers: { Authorization: `Bearer ${RESEND_PP}`, "Content-Type": "application/json", ...issueEmailHeaders("client") },
                   body: JSON.stringify({
                     from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
                     to: [customer.email],
@@ -1207,6 +1258,7 @@ export default async function handler(req: Req, res: Res) {
       if (row) {
         const recorded = await logEventStrict(row.id, payload.bid, "client", "postpay_issue", {
           room: room.slice(0, 60), reason: reason.slice(0, 200),
+          ...issueRequestDetail,
         });
         if (!recorded) {
           res.status(502).json({ requestId, ok: false, error: "db_error" });
@@ -1226,7 +1278,7 @@ export default async function handler(req: Req, res: Res) {
         try {
           await fetch("https://api.resend.com/emails", {
             method: "POST",
-            headers: { Authorization: `Bearer ${RESEND_PP}`, "Content-Type": "application/json" },
+            headers: { Authorization: `Bearer ${RESEND_PP}`, "Content-Type": "application/json", ...issueEmailHeaders("owner") },
             body: JSON.stringify({
               from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
               to: [ownerNotificationEmail()],
@@ -1284,7 +1336,7 @@ export default async function handler(req: Req, res: Res) {
       const sentIdx = events.findIndex((e) => e.event === "report_sent");
       const returnedIdx = events.findIndex((e) => e.event === "report_returned");
       const returnedAfterSent = sentIdx >= 0 && returnedIdx >= 0 && returnedIdx < sentIdx;
-      if (row && row.status === "cancelled") {
+      if (row && (row.status === "cancelled" || row.status === "refunded")) {
         res.status(409).json({ requestId, ok: false, error: "visit_not_chargeable" });
         return;
       }
@@ -1330,19 +1382,6 @@ export default async function handler(req: Req, res: Res) {
         res.status(409).json({ ...view(), ok: false, error: "issue_open" });
         return;
       }
-      if (issueOpenNow && row) {
-        const resolved = await logEventStrict(row.id, payload.bid, "client", "issue_resolved", {
-          via: "client_resolve_and_pay",
-        });
-        const cleared = resolved
-          ? await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { issue_open: false })
-          : -1;
-        if (!resolved || cleared !== 1) {
-          logErr("approve", "issue resolve failed — charge refused");
-          res.status(502).json({ requestId, ok: false, error: "db_error" });
-          return;
-        }
-      }
       const approvalLogged = Boolean(clientApprovedEvent(events));
       if (!approvalLogged) {
         // H1: record the client's action, but do NOT write
@@ -1383,12 +1422,8 @@ export default async function handler(req: Req, res: Res) {
         // Several cards on file, none confirmed for this booking: ask
         // the client to pick one — never charge a guessed card. No
         // failure is recorded: a card exists, the choice is missing.
-        // MB-07: the issue was already closed above for this
-        // resolve-and-pay and no charge was attempted — reopen it so
-        // the dispute stays visible while the client picks a card.
-        if (issueOpenNow && row) {
-          await reopenIssueAfterUnsettledCharge(payload.bid, "client_approve", { outcome: "blocked", error: "card_confirmation_required" });
-        }
+        // A resolve-and-pay concern remains open while the customer
+        // chooses a card; no charge or resolution happened yet.
         res.status(409).json({ ...(await refreshAfterCharge()), error: "card_confirmation_required" });
         return;
       }
@@ -1400,11 +1435,7 @@ export default async function handler(req: Req, res: Res) {
         meta["gh_state"] = "payment_failed";
         if (row) await logEvent(row.id, payload.bid, "system", "payment_failed", { reason: "no_payment_method" });
         await sendPaymentFailedEmailOnce(STRIPE_SECRET_KEY, customer.id, payload.bid, row?.id ?? null);
-        // MB-07: no charge was attempted, so the dispute closed above
-        // for this resolve-and-pay must not stay closed.
-        if (issueOpenNow && row) {
-          await reopenIssueAfterUnsettledCharge(payload.bid, "client_approve", { outcome: "blocked", error: "no_payment_method" });
-        }
+        // No charge was attempted and an existing concern stays open.
         res.status(402).json({ ...(await refreshAfterCharge()), error: "no_payment_method" });
         return;
       }
@@ -1412,6 +1443,22 @@ export default async function handler(req: Req, res: Res) {
       // (RA01-RA13): pinned amount, journal version, atomic claim,
       // reconcile-before-create, verified paid write.
       if (row) {
+        // Keep the complaint open until consent and a usable card are
+        // durable. An earlier Stripe/DB/network failure must not make
+        // an unpaid complaint disappear from the owner's queue.
+        if (issueOpenNow) {
+          const resolved = await logEventStrict(row.id, payload.bid, "client", "issue_resolved", {
+            via: "client_resolve_and_pay",
+          });
+          const cleared = resolved
+            ? await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { issue_open: false })
+            : -1;
+          if (!resolved || cleared !== 1) {
+            logErr("approve", "issue resolve failed — charge refused");
+            res.status(502).json({ requestId, ok: false, error: "db_error" });
+            return;
+          }
+        }
         const outcome = await chargeVisit({
           secretKey: STRIPE_SECRET_KEY,
           bookingId: payload.bid,
@@ -1529,6 +1576,7 @@ export default async function handler(req: Req, res: Res) {
           headers: {
             Authorization: `Bearer ${RESEND_API_KEY}`,
             "Content-Type": "application/json",
+            ...issueEmailHeaders(createHash("sha256").update(JSON.stringify(payload["to"])).digest("hex").slice(0, 16)),
           },
           body: JSON.stringify(payload),
           signal: AbortSignal.timeout(15000),
@@ -1557,6 +1605,7 @@ export default async function handler(req: Req, res: Res) {
         followupRecorded = row
           ? await logEventStrict(row.id, payload.bid, "client", "issue_followup", {
               reason: reason.slice(0, 200), room: room.slice(0, 60),
+              ...issueRequestDetail,
             })
           : true;
         if (followupRecorded) {
@@ -1639,6 +1688,7 @@ export default async function handler(req: Req, res: Res) {
       const journaled = await logEventStrict(row.id, payload.bid, "client", "issue_opened", {
         reason: reason.slice(0, 200), room: room.slice(0, 60),
         window: viaDamageWindow ? "damage" : "report",
+        ...issueRequestDetail,
       });
       const flagged = journaled
         ? await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { issue_open: true, issue_ever: true })

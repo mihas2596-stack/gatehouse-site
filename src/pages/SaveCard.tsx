@@ -1,5 +1,6 @@
+import { requestJson } from "@/lib/requestJson";
 import { pendingVisitUpdate } from "@/lib/pending-visit";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, CreditCard, AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -43,13 +44,15 @@ export default function SaveCard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [selectedCard, setSelectedCard] = useState("");
+  const statusRequest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++statusRequest.current;
     if (!bt && !returning) { setStatus("ready"); return; }
     if (returning && !sessionId) { setStatus("unknown"); return; }
     setStatus("loading");
     try {
-      const response = await fetch(`/api/card-status?${new URLSearchParams({ ...(bt ? { bt } : {}), ...(sessionId ? { session_id: sessionId } : {}) })}`);
-      const data = await response.json();
+      const { response, data } = await requestJson<{ ok?: boolean; error?: string; booking?: BookingSummary; verified?: boolean; status?: string }>(`/api/card-status?${new URLSearchParams({ ...(bt ? { bt } : {}), ...(sessionId ? { session_id: sessionId } : {}) })}`);
+      if (request !== statusRequest.current) return;
       if (response.status === 409 && data?.error === "visit_cancelled") {
         setStatus("cancelled");
         return;
@@ -60,16 +63,18 @@ export default function SaveCard() {
         if (data.verified && data.status === "saved") { setStatus("saved"); setEntry(false); trackFunnel("gh_card_saved", { form_type: "quote" }, bt || sessionId); }
         else setStatus(data.status === "pending" ? "pending" : data.status === "failed" ? "failed" : "unknown");
       } else setStatus("ready");
-    } catch { setStatus("unknown"); }
+    } catch { if (request === statusRequest.current) setStatus("unknown"); }
   }, [bt, sessionId, returning]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    return () => { statusRequest.current += 1; };
+  }, [load]);
 
   const confirm = async () => {
     if (busy || !bt) return;
     setBusy(true); setError("");
     try {
-      const r = await fetch("/api/card-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bt, action: "confirm_card", ...(selectedCard ? { payment_method_id: selectedCard } : {}) }) });
-      const data = await r.json();
+      const { response: r, data } = await requestJson<{ ok?: boolean; error?: string; card_brand?: string; card_last4?: string }>("/api/card-status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bt, action: "confirm_card", ...(selectedCard ? { payment_method_id: selectedCard } : {}) }) });
       if (r.status === 409 && data?.error === "visit_cancelled") {
         setStatus("cancelled");
         return;
@@ -100,8 +105,7 @@ export default function SaveCard() {
     setErrors(fields); if (Object.keys(fields).length) return;
     setBusy(true); setError("");
     try {
-      const r = await fetch("/api/create-checkout-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bt ? { bt, request_id: setupAttempt } : { name: name.trim(), email: email.trim() }) });
-      const data = await r.json();
+      const { response: r, data } = await requestJson<{ ok?: boolean; error?: string; url?: string }>("/api/create-checkout-session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(bt ? { bt, request_id: setupAttempt } : { name: name.trim(), email: email.trim() }) });
       if (r.status === 409 && data?.error === "visit_cancelled") {
         setStatus("cancelled");
         setBusy(false);
@@ -153,10 +157,11 @@ export default function SaveCard() {
             }}>Try card entry again</Button>
           </> : <>
             <h1 className="font-heading text-3xl font-bold">{status === "pending" ? "Checking your card" : "Couldn't verify card"}</h1>
-            <p className="my-6">{status === "pending" ? "Stripe is still processing your card setup. Check again in a moment." : "Check your card status again before re-entering your details."}</p>
+            <p className="my-6">{status === "pending" ? "Stripe is still processing your card setup. Check again in a moment." : "Check again before re-entering your card. If this link no longer works, open the latest email from Gatehouse or contact us for a new link."}</p>
             <Button variant="hero" size="lg" onClick={() => void load()}>Check again</Button>
           </>}
           {done && !bt && <Button asChild variant="hero" size="lg"><Link to="/quote">See price & request a cleaning</Link></Button>}
+          <p className="mt-6"><a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a></p>
           {bt && <p className="mt-6"><Link className="underline" to={visitLink}>Your visit</Link></p>}
         </> : done && bt && booking?.visit_state === "date_declined" ? (
           <ChooseNewVisitDate bookingToken={bt} />

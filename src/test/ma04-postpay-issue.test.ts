@@ -336,7 +336,7 @@ describe("MA-04: owner list shows the post-payment complaint", () => {
     }));
   });
 
-  it("postpay_issue supplies the queue's reason/room/opened_at; issue_opened still wins", async () => {
+  it("the latest complaint supplies the queue's reason/room/opened_at", async () => {
     const r = await ownerList();
     expect(r.code).toBe(200);
     const visits = r.body["visits"] as Row[];
@@ -348,7 +348,8 @@ describe("MA-04: owner list shows the post-payment complaint", () => {
     expect(v1?.["issue_room"]).toBe("Kitchen");
     expect(v1?.["issue_opened_at"]).toBe(sentAt);
     const v2 = byId.get(V2);
-    expect(v2?.["issue_reason"]).toBe("missed oven");
-    expect(v2?.["issue_room"]).toBe("Oven");
+    expect(v2?.["issue_reason"]).toBe("later words");
+    expect(v2?.["issue_room"]).toBe("Kitchen");
+    expect(v2?.["issue_opened_at"]).toBe(ownerEvents.find((event) => event.visit_id === V2 && event.event === "postpay_issue")?.created_at);
   });
 });

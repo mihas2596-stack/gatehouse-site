@@ -92,6 +92,7 @@ const STATE_HEADLINE: Record<string, string> = {
   issue_open: "We're sorting out your issue",
   approved: "Visit approved",
   paid: "Paid — all done",
+  refunded: "Refunded",
   payment_issue: "Your payment needs attention",
   // H1: an unknown charge outcome is never "Visit approved" — the
   // payment may or may not have gone through.
@@ -123,6 +124,10 @@ type ReportData = {
   charge_timer_blocked?: boolean;
   charge_timer_block_reason?: string | null;
   receipt_sent?: boolean;
+  payment_in_flight?: boolean;
+  already?: boolean;
+  followup_recorded?: boolean;
+  issue_replayed?: boolean;
   issue_reason?: string;
   // C10: "client" = the client's own words; "operator" (or missing) =
   // an operator note — operator notes are NEVER shown to the client:
@@ -172,7 +177,7 @@ const fmtDeadline = (iso: string): string => {
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
 // page, anchored at #report (the report email links straight here).
-function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, onChanged }: { bt: string; visitState: string; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
+function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; refreshVersion: number; visitState: string; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
   const [rep, setRep] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -189,6 +194,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   const [issueText, setIssueText] = useState("");
   const [issueRoom, setIssueRoom] = useState("");
   const [showIssue, setShowIssue] = useState(false);
+  const issueRequest = useRef<{ fingerprint: string; id: string } | null>(null);
   const [issuePhoto, setIssuePhoto] = useState("");
   const [issuePhotoNote, setIssuePhotoNote] = useState("");
 
@@ -250,7 +256,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
 
   useEffect(() => {
     reload();
-  }, [reload]);
+  }, [reload, refreshVersion]);
 
   // 3DS (DA-03, mirrored from /report): complete the cardholder
   // authentication for a PaymentIntent the server already confirmed
@@ -289,6 +295,12 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   };
 
   const act = async (payload: Record<string, unknown>) => {
+    if (payload.action === "issue") {
+      const fingerprint = JSON.stringify([payload.reason ?? "", payload.room ?? "", issuePhoto]);
+      if (issueRequest.current?.fingerprint !== fingerprint) {
+        issueRequest.current = { fingerprint, id: crypto.randomUUID?.() ?? `issue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
+      }
+    }
     setBusy(true);
     setErr("");
     setNeedsCardChoice(false);
@@ -304,6 +316,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             // showed; a stale tab gets report_changed, not a charge.
             ...(payload.action === "approve" ? { seen_publication_id: rep?.publication_id ?? undefined } : {}),
             // The issue photo travels with the complaint (Terms §7).
+            ...(payload.action === "issue" ? { issue_request_id: issueRequest.current?.id } : {}),
             ...(payload.action === "issue" && issuePhoto ? { photo: issuePhoto } : {}),
           }),
         });
@@ -342,11 +355,16 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         onChanged();
         // A sent issue clears the form (including the photo).
         if (payload.action === "issue") {
-          setShowIssue(false);
-          setIssueText("");
-          setIssueRoom("");
-          setIssuePhoto("");
-          setIssuePhotoNote("");
+          if (j.ok !== false && !j.error && (!j.already || j.followup_recorded || j.issue_replayed)) {
+            issueRequest.current = null;
+            setShowIssue(false);
+            setIssueText("");
+            setIssueRoom("");
+            setIssuePhoto("");
+            setIssuePhotoNote("");
+          } else {
+            setErr("We couldn't save your note. Your existing issue stays open. Please try again or email hello@gatehousehomecleaning.com.");
+          }
         }
         // S13: several cards on file, none confirmed for this booking —
         // the server refuses to guess. Lead to the existing confirm_card
@@ -460,7 +478,10 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           before any "Card we'll charge" line. */}
       {rep.state === "issue_open" && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4" role="status">
-          <p className="font-semibold mb-1">Issue received. Automatic payment is paused for this visit.</p>
+          <p className="font-semibold mb-1">{rep.payment_in_flight
+            ? "Issue received. A payment was already in progress and may still complete."
+            : "Issue received. Automatic payment is paused for this visit."}</p>
+          {rep.payment_in_flight && <p className="text-sm">We’ll review your concern either way. Refresh to check the payment result; no further automatic charge will be started.</p>}
           {rep.issue_room && <p className="text-sm">Room: {rep.issue_room}</p>}
           {rep.issue_reason && rep.issue_source === "client" && (
             <p className="text-sm">You told us: “{rep.issue_reason}”.</p>
@@ -515,7 +536,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
               </dd>
             </div>
           )}
-          {cardLabel && !isWaived && (
+          {cardLabel && !isWaived && rep.state !== "refunded" && rep.state !== "cancelled" && (
             <div className="flex justify-between gap-4 text-sm">
               {/* Cabinets audit (fix 1): while a dispute is open the
                   card is on file, not "to be charged" — the top block
@@ -590,7 +611,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       )}
       {rep.state === "issue_open" && !rep.issue_decision && (
         <div className="mb-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm">
-          <p>Your card is charged only if you approve the report.</p>
+          {!rep.payment_in_flight && <p>Your card is charged only if you approve the report.</p>}
           {!isPreview && (
             <Link to={`/report?bt=${encodeURIComponent(bt)}`} className="inline-flex min-h-[44px] items-center font-semibold underline">
               View report and issue
@@ -598,7 +619,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           )}
         </div>
       )}
-      {rep.state === "issue_open" && rep.issue_decision && (
+      {rep.state === "issue_open" && rep.issue_decision && !rep.payment_in_flight && (
         <div className="mb-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-sm">
           {rep.issue_decision.decision === "payment_requested" ? (
             <p className="font-semibold mb-1">We&apos;ve reviewed your concern. Please review our response and approve the report when you&apos;re ready to pay.</p>
@@ -634,6 +655,11 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       {rep.state === "paid" && (
         <p className="mb-3 rounded-lg bg-sage/20 border border-sage/40 p-3 text-sm font-semibold">
           Paid — thank you. {rep.receipt_sent ? "A receipt was emailed to you." : "Your receipt is on its way to your email."}
+        </p>
+      )}
+      {rep.state === "cancelled" && (
+        <p className="mb-3 rounded-lg bg-muted border border-border p-3 text-sm font-semibold">
+          This visit is cancelled. No cleaning payment will be taken from this report. Check your visit page for any cancellation fee.
         </p>
       )}
       {rep.state === "refunded" && (
@@ -763,6 +789,7 @@ const Visit = () => {
   const [bt] = useState<string>(() => resolveLinkToken("bt", "gh_visit_bt", searchParams.toString()));
 
   const [data, setData] = useState<VisitData | null>(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   const focusReport = useCallback((element: HTMLElement | null) => {
     if (element && window.location.hash === "#report") {
@@ -795,7 +822,7 @@ const Visit = () => {
   const [entryEditorOpen, setEntryEditorOpen] = useState(false);
   const entryToggleRef = useRef<HTMLButtonElement>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refreshReport = true) => {
     if (!bt) {
       setData({ ok: false, state: "invalid_link" });
       setLoading(false);
@@ -823,6 +850,7 @@ const Visit = () => {
         }
       } else {
         setData(j);
+        if (refreshReport) setRefreshVersion((version) => version + 1);
         setZones(j.no_photo_zones ?? "");
         // Pre-fill from the booking choice when no visit-form choice
         // was saved yet (the quote-time method survives to /visit).
@@ -883,7 +911,19 @@ const Visit = () => {
         setReviewedCancelFee(null);
         return true;
       }
-      setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      if (j.error === "already_cancelled") {
+        await load();
+        return payload.action === "cancel";
+      }
+      if (j.error === "date_in_past" || j.error === "bad_date" || j.error === "date_not_offered") {
+        setError(j.error === "date_not_offered"
+          ? "That date is no longer available. Refresh your visit or request a different date."
+          : "Please choose a valid future date. That date is no longer available.");
+      } else if (j.error === "proposal_not_saved") {
+        setError("We couldn't save your date request. Your current date has not changed. Please try again.");
+      } else {
+        setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      }
       return false;
     } catch {
       setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
@@ -947,9 +987,10 @@ const Visit = () => {
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   // MB-29: a past date can never be confirmed (the server refuses it
   // later) — say so now instead of a generic error after the round trip.
+  const tomorrowET = new Date(Date.parse(`${todayET}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
   const requestProposedDate = () => {
-    if (proposed && proposed < todayET) {
-      setError("Please choose a future date — that date has already passed.");
+    if (proposed && proposed <= todayET) {
+      setError("Please choose tomorrow or a later date.");
       return;
     }
     void post({ action: "propose_date", date: proposed });
@@ -964,6 +1005,7 @@ const Visit = () => {
     ? `${cardBrandLabel} ••••${data.card_last4}`
     : null;
 
+  const availableAltDates = (data?.alt_dates ?? []).filter((date) => date >= todayET);
   const rows: Array<[string, string]> = [];
   if (b.service) rows.push(["Service", b.service + (b.first_service === "deep" ? " · First visit: Deep clean" : "")]);
   // The rooms this visit covers — the same list the cleaner checklist
@@ -1069,9 +1111,10 @@ const Visit = () => {
                 {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
               </div>
             )}
-            {!isPreview && data.state === "confirmed" && data.entry_available && (
+            {!isPreview && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
               <section className="rounded-xl border border-border bg-card p-4 mb-6 text-left" aria-labelledby="visit-entry-heading">
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
+                {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
                   {entryReady ? "Entry instructions saved."
                     : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
@@ -1188,7 +1231,7 @@ const Visit = () => {
                 current={
                   // A paid visit is finished — every step is done, none is
                   // current. (current past the last index marks all done.)
-                  data.state === "paid" ? STEPS_DONE
+                  ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
                   : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed"].includes(data.state) ? 0
                   : data.state === "confirmed" && isCleaningDay ? 2
                   : ["confirmed", "date_declined"].includes(data.state) ? 1
@@ -1279,7 +1322,7 @@ const Visit = () => {
 
             {(data.state === "report_sent" || data.state === "issue_open" || data.state === "approved" || data.state === "paid" || data.state === "payment_issue" || data.state === "payment_unknown" || data.state === "waived" || data.state === "refunded") && (
               <section ref={focusReport} id="report" className="scroll-mt-28">
-                <ReportSection bt={bt} visitState={data.state} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load()} />
+                <ReportSection bt={bt} refreshVersion={refreshVersion} visitState={data.state} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
               </section>
             )}
 
@@ -1398,11 +1441,11 @@ const Visit = () => {
 
             {canReschedule && (
               <section id="choose-date" aria-label="Choose a new date" tabIndex={-1} ref={focusDateOptions} className="scroll-mt-28">
-                {data.state === "date_declined" && data.alt_dates && data.alt_dates.length > 0 && (
+                {data.state === "date_declined" && availableAltDates.length > 0 && (
                   <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
                     <h2 className="font-heading text-lg font-bold mb-3">Pick one of these dates instead</h2>
                     <div className="flex flex-wrap gap-2">
-                      {data.alt_dates.map((d) => (
+                      {availableAltDates.map((d) => (
                         <Button key={d} variant="hero" disabled={busy} onClick={() => void post({ action: "accept_alt_date", date: d })}>
                           {fmtDateUS(d)}
                         </Button>
@@ -1416,7 +1459,7 @@ const Visit = () => {
                     <input
                       type="date"
                       value={proposed}
-                      min={todayET}
+                      min={tomorrowET}
                       onChange={(e) => setProposed(e.target.value)}
                       className="rounded-xl border border-border bg-background p-3 text-sm"
                       aria-label="Propose a new date"
@@ -1456,7 +1499,7 @@ const Visit = () => {
                       </label>
                       <label className="flex gap-2 items-start">
                         <input type="radio" name="scope" checked={cancelScope === "stop"} onChange={() => setCancelScope("stop")} className="mt-1" />
-                        <span><strong>Cancel this visit and stop all future visits.</strong></span>
+                        <span><strong>Cancel this visit and request no more repeat visits.</strong></span>
                       </label>
                     </div>
                     <p className="text-sm mb-3">

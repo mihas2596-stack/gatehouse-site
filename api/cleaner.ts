@@ -40,7 +40,7 @@ import {
 // calendar-validated copy (an impossible date like "2026-13-40" is
 // never future). The regex-only local copy used to read it as future.
 // Re-exported so existing imports keep working.
-import { confirmedDateOf, effectiveVisitDate, isFutureVisitDate } from "./_visit_date.js";
+import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate } from "./_visit_date.js";
 export { isFutureVisitDate };
 // M5: orphan accounting — objects signed for upload but never
 // registered are listed from Storage and counted against the cap.
@@ -458,12 +458,23 @@ async function sniffPhotoMagicBytes(storagePath: string, contentType: string): P
  * visit_confirmed journal event is the proof. Row status alone cannot
  * prove it — submit overwrites status to report_submitted, so a
  * submitted row may or may not have been confirmed first. */
-async function visitConfirmed(visitId: string): Promise<boolean> {
-  const rows = await dbSelect<{ id: number }>(
+async function visitConfirmed(visitId: string): Promise<boolean | null> {
+  type ConfirmationEvent = { id?: number; detail: Record<string, unknown> | null; created_at: string };
+  const confirmations = await dbSelectStrict<ConfirmationEvent>(
     "gh_events",
-    `visit_id=eq.${visitId}&event=eq.visit_confirmed&limit=1`,
+    `visit_id=eq.${visitId}&event=eq.visit_confirmed&order=created_at.desc,id.desc&limit=1`,
   );
-  return rows.length > 0;
+  if (!confirmations.ok) return null;
+  if (!confirmations.rows.length) return false;
+  const proposals = await dbSelectStrict<ConfirmationEvent>(
+    "gh_events",
+    `visit_id=eq.${visitId}&event=eq.date_proposed&detail->>alt_dates=not.is.null&order=created_at.desc,id.desc&limit=1`,
+  );
+  if (!proposals.ok) return null;
+  return activeVisitConfirmation([
+    ...confirmations.rows.map((row) => ({ ...row, event: "visit_confirmed" })),
+    ...proposals.rows.map((row) => ({ ...row, event: "date_proposed" })),
+  ]) !== null;
 }
 
 // Payment-date gate (B): a visit may be reported on or after its date,
@@ -484,6 +495,9 @@ export function effectiveGateDate(
 
 async function view(visit: VisitRow, restricted = false) {
   const firstName = (visit.client_name ?? "").trim().split(/\s+/)[0] ?? "";
+  const confirmation = await visitConfirmed(visit.id);
+  if (confirmation === null) return { ok: false, error: "db_unavailable" };
+  const confirmed = confirmation === true;
   if (restricted) {
     // C12: paid/cancelled visit — summary only. No address, no entry,
     // no phone, no client notes, no photos, no checklist: a forwarded
@@ -493,7 +507,7 @@ async function view(visit: VisitRow, restricted = false) {
     return {
       ok: true,
       restricted: true,
-      confirmed: await visitConfirmed(visit.id),
+      confirmed,
       visit: {
         service: visit.service,
         date: visit.visit_date,
@@ -657,7 +671,7 @@ async function view(visit: VisitRow, restricted = false) {
   );
   return {
     ok: true,
-    confirmed: await visitConfirmed(visit.id),
+    confirmed,
     visit: {
       service: visit.service,
       date: visit.visit_date,
@@ -673,7 +687,7 @@ async function view(visit: VisitRow, restricted = false) {
         status: visit.status, report_status: visit.report_status,
         cleaner_id: (visit as unknown as { cleaner_id?: string | null }).cleaner_id ?? null,
         reclean: recleanForEntry,
-      }, await visitConfirmed(visit.id), revokeEvents),
+      }, confirmed, revokeEvents),
       client_notes: noteEvents[0]?.detail?.text ?? null,
       no_photo_zones: visit.no_photo_zones,
       // A4: the full client name — the header must show the whole name,
@@ -683,7 +697,7 @@ async function view(visit: VisitRow, restricted = false) {
       // The existing signed cleaner-link gate scopes this contact to one job.
       client_phone: visit.status !== "cancelled" && visit.status !== "paid"
         && visit.report_status !== "sent" && visit.report_status !== "submitted"
-        && await visitConfirmed(visit.id) ? await loadClientPhone(visit.id) : null,
+        && confirmed ? await loadClientPhone(visit.id) : null,
     },
     // MA-03: a legacy row with no stored checklist gets the standard
     // scope seeded (derived, not written) — see effectiveChecklist.
@@ -1023,7 +1037,8 @@ export default async function handler(req: Req, res: Res) {
           }
         } catch { /* tracking is best-effort */ }
       }
-      return json(200, await view(resolved.visit, resolved.restricted ?? false));
+      const result = await view(resolved.visit, resolved.restricted ?? false);
+      return json(result.ok ? 200 : 502, result);
     }
     if (req.method !== "POST") return json(405, { ok: false, error: "method_not_allowed" });
 
@@ -1055,7 +1070,9 @@ export default async function handler(req: Req, res: Res) {
     // page ends up showing "awaiting confirmation" and "cleaning
     // complete" at the same time. Cancelled bookings never reach here
     // with a live link, but the status check keeps the gate explicit.
-    if (visit.status === "cancelled" || !(await visitConfirmed(visit.id))) {
+    const confirmed = await visitConfirmed(visit.id);
+    if (confirmed === null) return json(502, { ok: false, error: "db_unavailable" });
+    if (visit.status === "cancelled" || !confirmed) {
       return json(409, { ok: false, error: "visit_not_confirmed" });
     }
 

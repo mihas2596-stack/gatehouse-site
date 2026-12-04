@@ -173,9 +173,8 @@ async function findCustomerByEmail(
  * selectDue (report_sent only) never retried it. A failure newer
  * than the approval keeps gh_state=payment_failed — visible as a
  * failure, recoverable by an explicit re-approve or owner charge.
- * A failure with NO approval does not change anything here (the old
- * report_sent mapping stands — the timer retrying a failed timer
- * charge is pre-existing behaviour, out of scope for this fix). */
+ * A failed automatic attempt also waits for an explicit retry. Rebuilding
+ * metadata must never silently put a declined card back in the timer queue. */
 export function hydratedGhState(input: {
   rowStatus: string | null;
   cancelled: boolean;
@@ -187,12 +186,13 @@ export function hydratedGhState(input: {
 }): string {
   if (input.rowStatus === "paid") return "paid";
   if (input.rowStatus === "refunded") return "refunded";
-  if (input.cancelled) return "cancelled";
+  if (input.rowStatus === "cancelled" || input.cancelled) return "cancelled";
   if (input.issueOpen) return "issue_open";
   if (input.approvedAt) {
     if (input.failedAt && input.failedAt > input.approvedAt) return "payment_failed";
     return "approved";
   }
+  if (input.failedAt && (!input.reportSentAt || input.failedAt >= input.reportSentAt)) return "payment_failed";
   if (input.reportSentAt) return "report_sent";
   return input.fallbackState;
 }
@@ -218,7 +218,10 @@ async function hydrateCustomerMeta(
   // approval time by hydratedGhState below.
   const failedEv = latestEvent(events, "payment_failed");
   const unknownEv = latestEvent(events, "payment_unknown");
-  const failedTimes = [failedEv?.created_at, unknownEv?.created_at]
+  const actionEv = latestEvent(events, "payment_requires_action");
+  // Unknown timer outcomes still need pending-intent reconciliation.
+  // Only a definite decline/challenge waits for the customer to retry.
+  const failedTimes = [failedEv?.created_at, approvedEv ? unknownEv?.created_at : undefined, actionEv?.created_at]
     .filter((t): t is string => typeof t === "string" && t !== "")
     .sort();
   const failedAt = failedTimes.length > 0 ? failedTimes[failedTimes.length - 1] : null;
@@ -442,6 +445,37 @@ function authed(req: Req): boolean {
   const a = Buffer.from(auth, "utf8");
   const b = Buffer.from(`Bearer ${secret}`, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Retry only the action email for a known failed/3DS attempt. The payment
+// itself waits for the customer. Unknown and settled payments never get a
+// misleading "Nothing was charged" notice.
+export async function retryPaymentActionEmails(secretKey: string, candidates: Cust[]): Promise<number> {
+  if (!dbConfigured() || !process.env.RESEND_API_KEY) return 0;
+  let attempted = 0;
+  let sent = 0;
+  for (const customer of candidates) {
+    if (attempted >= MAX_PER_RUN) break;
+    if (customer.metadata.gh_state !== "payment_failed") continue;
+    const bookingId = customer.metadata.gh_booking_id;
+    if (!bookingId) continue;
+    try {
+      const visit = await dbSelectStrict<BookingRow>("gh_visits",
+        `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1`);
+      const row = visit.rows[0];
+      if (!visit.ok || row?.status !== "report_sent" || row.report_status !== "sent") continue;
+      const history = await dbSelectStrict<BookingEvent>("gh_events",
+        `booking_id=eq.${encodeURIComponent(bookingId)}&event=in.(payment_failed,payment_requires_action,payment_unknown,payment_succeeded)&order=created_at.desc,id.desc&limit=1`);
+      if (!history.ok) continue;
+      const latest = history.rows.filter(e => ["payment_failed", "payment_requires_action", "payment_unknown", "payment_succeeded"].includes(e.event))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+      if (!latest || !["payment_failed", "payment_requires_action"].includes(latest.event)) continue;
+      if (row.report_sent_at && latest.created_at < row.report_sent_at) continue;
+      attempted++;
+      if (await sendPaymentFailedEmailOnce(secretKey, customer.id, bookingId, row.id)) sent++;
+    } catch { /* keep the unpaid visit visible; the next run retries the email */ }
+  }
+  return sent;
 }
 
 // Reconcile the saved-card state with Stripe itself: the webhook normally
@@ -917,6 +951,8 @@ export default async function handler(req: Req, res: Res) {
       }
     }
 
+    const paymentNotices = await retryPaymentActionEmails(STRIPE_SECRET_KEY, candidates);
+
     // --- Sync-recovery pass (RA11): a Stripe success whose row write
     // was lost (meta paid, row not paid) is repaired WITHOUT a new
     // charge — the verified mirror, counted as synced, never charged.
@@ -1326,6 +1362,7 @@ export default async function handler(req: Req, res: Res) {
     res.status(200).json({
       requestId, ok: true,
       checked: candidates.length, due: due.length, charged, skipped, failed, reminded, early_reminded: earlyReminded, cleaned, receipts, synced, sync_needed: syncNeeded,
+      payment_notices: paymentNotices,
       entry_reminded: entryReminded, entry_cleaned: entryCleaned, photo_retention_deleted: retentionDeleted, photo_retention_failed: retentionFailed,
       orphan_photos_deleted: orphanPhotosDeleted, orphan_photos_failed: orphanPhotosFailed, orphan_photos_truncated: orphanPhotosTruncated,
     });

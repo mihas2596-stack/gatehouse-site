@@ -126,7 +126,7 @@ describe("cleaner room outcomes and uploads", () => {
       const { container } = open();
       const checkbox = await screen.findByRole("radio", { name: "Complete" });
       fireEvent.click(checkbox);
-      // Upload via the "Take BEFORE photo" (camera) input.
+      // Upload via the after-photo camera input.
       const input = container.querySelector('input[capture="environment"]') as HTMLInputElement;
       expect(input).not.toBeNull();
       const file = new File(["fixture"], "photo.jpg", { type: "image/jpeg" });
@@ -135,9 +135,9 @@ describe("cleaner room outcomes and uploads", () => {
       // is set by the register mock) — the photo must still show, from
       // the optimistic entry, and the checklist must unlock.
       await waitFor(() => expect(screen.getByAltText("Kitchen after")).toBeInTheDocument());
+      expect(screen.getByText(/We couldn't refresh all visit details/)).toBeVisible();
       expect(checkbox).toBeEnabled();
-      // The room badge moved on from "Take before photo" to the after
-      // step — the before step reads as done from the optimistic photo.
+      // A confirmed upload counts even when a later refresh fails.
       expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
       expect(screen.queryByText("Take before photo")).not.toBeInTheDocument();
       expect(posts.filter((p) => p.action === "photo_register")).toHaveLength(1);

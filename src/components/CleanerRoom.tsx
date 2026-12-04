@@ -60,10 +60,10 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
   const isUploading = roomUploads.some(([, u]) => u.status === "working");
   const status = hasFailedUpload ? "Photo needs retry" : isUploading ? "Uploading photo" :
     awaitingOwner ? "Approval needed" : need ? (room.result ? "Needs attention" : "Not started") : "Ready";
-  const controls = (kind: "before" | "after") => {
-    const after = kind === "after";
+  const controls = () => {
+    const kind = "after";
     return <div className="mt-2">
-      <p className="text-sm text-muted-foreground">{after ? "Take one clear photo of the cleaned room. Wait for it to upload." : "Only photograph damage you found before cleaning."}</p>
+      <p className="text-sm text-muted-foreground">Take one clear photo of the cleaned room. Wait for it to upload.</p>
       <div className="my-2 grid grid-cols-3 gap-2">{photos.filter((p) => p.kind === kind).map((p) => <div key={p.id} className="relative">
         {p.url ? <img src={p.thumb_url ?? p.url} alt={room.name + " " + p.kind} loading="lazy" className="h-24 w-full rounded-lg object-cover"
           onError={(e) => { if (p.thumb_url && p.url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }} /> : <span>Preview unavailable</span>}
@@ -71,7 +71,7 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
       </div>)}</div>
       <div className="flex flex-wrap gap-2">{[true, false].map((camera) => <label key={String(camera)}
         className={`relative flex min-h-11 items-center gap-2 rounded-lg border px-3 focus-within:ring-2 ${camera ? "bg-primary text-primary-foreground" : ""}`}>
-        {camera ? <Camera size={16} /> : <ImagePlus size={16} />}{camera ? after ? "Take after photo" : "Take damage photo" : after ? "Gallery (after)" : "Gallery (damage)"}
+        {camera ? <Camera size={16} /> : <ImagePlus size={16} />}{camera ? "Take after photo" : "Gallery (after)"}
         <input type="file" className="absolute inset-0 w-full cursor-pointer opacity-0" accept="image/*" capture={camera ? "environment" : undefined}
           multiple={!camera} disabled={busy} onChange={(e) => { for (const f of Array.from(e.target.files ?? [])) upload(kind, f); e.target.value = ""; }} />
       </label>)}</div>
@@ -97,8 +97,7 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
       checked={!!room.client_requested_skip} onChange={(e) => update({ client_requested_skip: e.target.checked })} />The client asked me to skip this room</label>}
     {bookedNoPhotos ? <p className="my-3 font-semibold">No photos in this room.</p> : <label className="my-2 flex min-h-11 items-center gap-2">
       <input type="checkbox" checked={!!room.no_photos} disabled={busy} onChange={(e) => update({ no_photos: e.target.checked })} />The client requested no photos here</label>}
-    {!blocked && <>{room.result !== "skipped" && <div className="mt-3"><h3 className="font-semibold">After photo</h3>{controls("after")}</div>}
-      <details className="mt-3"><summary className="min-h-11 cursor-pointer py-2">Existing damage before cleaning</summary>{controls("before")}</details></>}
+    {!blocked && room.result !== "skipped" && <div className="mt-3"><h3 className="font-semibold">After photo</h3>{controls()}</div>}
     {roomUploads.map(([id, u]) => u.status === "working" ?
       <p key={id} role="status" className="mt-2">Uploading photo…</p> :
       <div key={id} role="alert" className="mt-2 rounded-lg border p-3">

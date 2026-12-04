@@ -1001,6 +1001,8 @@ describe("mobile visit through the real handlers", () => {
       await guide.getByText(/Gatehouse will send your payment for the original visit within 1–3 business days/).waitFor();
       expect(await guide.innerText()).toContain("one return visit");
       expect(await guide.innerText()).toContain("send you the details in writing");
+      expect(await guide.innerText()).not.toContain("Take a before photo");
+      expect(await guide.innerText()).toContain("Reply “I’ll take it” to accept");
       await page.getByRole("button", { name: "Close guide" }).click();
       await page.getByRole("heading", { name: "Your pay and return visit" }).waitFor();
       expect(await office.getAttribute("open")).not.toBeNull();
@@ -1015,6 +1017,7 @@ describe("mobile visit through the real handlers", () => {
       });
       const file = { name: "room.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") };
       const kitchen = await openRoom("Kitchen");
+      expect(await kitchen.getByLabel("Gallery (damage)").count()).toBe(0);
       await kitchen.getByLabel("Complete", { exact: true }).check();
       await kitchen.getByLabel("Gallery (after)").setInputFiles(file);
       await kitchen.getByRole("button", { name: "Retry", exact: true }).click();
@@ -1114,6 +1117,7 @@ describe("mobile visit through the real handlers", () => {
       await kitchen.getByRole("button", { name: "Send to owner" }).click();
       await kitchen.getByText("Waiting for Gatehouse", { exact: true }).waitFor();
       const bath = await openRoom("Bathrooms");
+      expect(await bath.getByLabel("Gallery (damage)").count()).toBe(0);
       await bath.getByRole("button", { name: "Contact Gatehouse" }).click();
       await bath.getByLabel("Message to Gatehouse").fill("I chipped the soap dish.");
       await bath.getByRole("button", { name: "Send to owner" }).click();
@@ -1153,6 +1157,8 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/report?bt=" + bt());
       await page.getByRole("heading", { name: "What was done" }).waitFor();
       await page.getByText(/Wipe original counters/).waitFor();
+      await page.getByText("Before", { exact: true }).first().waitFor();
+      await page.getByText("After", { exact: true }).first().waitFor();
       const data = await RPGET();
       expect((data.body.photo_items as Row[]).map((p) => p.kind)).toEqual(["before", "after", "before", "after"]);
       expect(JSON.stringify(data.body.checklist)).not.toContain('"result"');

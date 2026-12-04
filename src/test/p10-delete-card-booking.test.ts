@@ -38,6 +38,7 @@ describe("P10: delete_card detaches this booking's card, never another booking's
   let rows: Row[];
   let events: Ev[];
   let stripeCalls: Array<{ url: string; method: string; body: string }>;
+  let failCardEvent: boolean;
 
   const ev = (event: string, detail: Record<string, unknown> | null, created_at: string): Ev =>
     ({ event, detail, created_at });
@@ -69,6 +70,8 @@ describe("P10: delete_card detaches this booking's card, never another booking's
       ev("card_confirmed", { payment_method_id: PM_THIS }, "2026-11-17T11:00:00.000Z"),
     ];
     stripeCalls = [];
+    failCardEvent = false;
+    CUSTOMER.metadata.gh_payment_method = PM_OTHER;
     const supRes = (data: unknown, ok = true, status = 200) => ({
       ok, status,
       json: async () => data,
@@ -87,8 +90,22 @@ describe("P10: delete_card detaches this booking's card, never another booking's
       if (u.includes("api.resend.com")) return supRes({ id: "email-1" });
       if (u.includes("/rest/v1/gh_visits")) return supRes(rows.slice(0, 1));
       if (u.includes("/rest/v1/gh_events")) {
-        if (method === "POST") return supRes([{ id: events.length }]);
-        return supRes([...events].sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, 60));
+        if (method === "POST") {
+          const data = JSON.parse(String(init?.body ?? "{}"));
+          if (failCardEvent && data.event === "card_removed") return supRes({}, false, 500);
+          events.push({ ...data, created_at: new Date(Date.now()).toISOString() });
+          return supRes([{ id: events.length }]);
+        }
+        const query = new URL(u).searchParams;
+        const filter = query.get("event");
+        let out = [...events];
+        if (filter?.startsWith("in.(")) out = out.filter((event) => filter.slice(4, -1).split(",").includes(event.event));
+        if (filter?.startsWith("eq.")) out = out.filter((event) => event.event === filter.slice(3));
+        const methodFilter = query.get("detail->>payment_method_id");
+        if (methodFilter?.startsWith("eq.")) out = out.filter((event) => event.detail?.payment_method_id === methodFilter.slice(3));
+        const timeFilter = query.get("created_at");
+        if (timeFilter?.startsWith("gte.")) out = out.filter((event) => event.created_at >= timeFilter.slice(4));
+        return supRes(out.sort((a, b) => (a.created_at < b.created_at ? 1 : -1)).slice(0, Number(query.get("limit") ?? 60)));
       }
       return supRes({}, false, 404);
     }));
@@ -137,5 +154,20 @@ describe("P10: delete_card detaches this booking's card, never another booking's
     expect(r.code).toBe(409);
     expect(r.body["error"]).toBe("no_card_for_booking");
     expect(detachCalls()).toHaveLength(0);
+  });
+
+  it("records removal once and a repeated request does not detach again", async () => {
+    expect((await call({ action: "delete_card", booking_id: BID })).body.ok).toBe(true);
+    expect((await call({ action: "delete_card", booking_id: BID })).body).toMatchObject({ ok: true, already: true, card_deleted: true });
+    expect(detachCalls()).toHaveLength(1);
+    expect(events.filter((event) => event.event === "card_removed")).toHaveLength(1);
+  });
+
+  it("reports a missing removal record and safely completes it on retry", async () => {
+    failCardEvent = true;
+    expect((await call({ action: "delete_card", booking_id: BID })).body).toMatchObject({ ok: false, card_deleted: true, error: "card_removal_not_recorded" });
+    failCardEvent = false;
+    expect((await call({ action: "delete_card", booking_id: BID })).body.ok).toBe(true);
+    expect(events.filter((event) => event.event === "card_removed")).toHaveLength(1);
   });
 });

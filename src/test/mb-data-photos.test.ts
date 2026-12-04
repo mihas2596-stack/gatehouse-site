@@ -66,8 +66,8 @@ describe("MB-03 hydratedGhState", () => {
   it("an approval with no failure maps to approved", () => {
     expect(hydratedGhState(base)).toBe("approved");
   });
-  it("no approval + a failure keeps the old report_sent mapping", () => {
-    expect(hydratedGhState({ ...base, approvedAt: null, failedAt: "2026-11-13T11:00:00.000Z" })).toBe("report_sent");
+  it("a failed timer attempt waits for an explicit payment retry", () => {
+    expect(hydratedGhState({ ...base, approvedAt: null, failedAt: "2026-11-13T11:00:00.000Z" })).toBe("payment_failed");
   });
   it("terminal states still win over approval + failure", () => {
     expect(hydratedGhState({ ...base, rowStatus: "paid", failedAt: "2026-11-13T11:00:00.000Z" })).toBe("paid");

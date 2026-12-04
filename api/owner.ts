@@ -8,7 +8,7 @@ import type { Checklist } from "./_room_report.js";
 // stay in booking-action (confirm, set_cleaner, cleaner_link,
 // return_report, send_report, charge) — this endpoint never mutates.
 
-import { dbConfigured, dbConfig, dbSelectStrict, loadCancellationJournal, storageSignDownload } from "./_db.js";
+import { dbConfigured, dbConfig, dbSelectStrict, storageSignDownload } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { isAllowedOrigin } from "./_origin.js";
 import { cancellationForVisit } from "./visit.js";
@@ -20,16 +20,36 @@ import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 // O3: a payment failure is current only if no later success supersedes
 // it and the visit is not paid. Any historical payment_failed event used
 // to light up "Payment failed" forever, even after a successful retry.
-type JournalEvent = { event: string; detail: Record<string, unknown> | null; created_at: string };
+type JournalEvent = { id?: number; event: string; detail: Record<string, unknown> | null; created_at: string };
+function pendingDateProposal(events: JournalEvent[]): { proposed_pending: boolean; proposed_date: string } {
+  const proposal = events.find((event) => event.event === "date_proposed");
+  const confirmation = events.find((event) => event.event === "visit_confirmed");
+  const pending = Boolean(proposal
+    && typeof proposal.detail?.["alt_dates"] !== "string"
+    && (!confirmation || confirmation.created_at < proposal.created_at));
+  return {
+    proposed_pending: pending,
+    proposed_date: pending && typeof proposal?.detail?.["date"] === "string" ? proposal.detail["date"] : "",
+  };
+}
 function currentPaymentFailed(events: JournalEvent[], rowStatus: unknown): boolean {
-  if (rowStatus === "paid") return false;
+  if (rowStatus === "paid" || rowStatus === "refunded" || rowStatus === "cancelled") return false;
   let failedAt = "";
   let succeededAt = "";
   for (const e of events) {
-    if (e.event === "payment_failed" && e.created_at > failedAt) failedAt = e.created_at;
+    if ((e.event === "payment_failed" || e.event === "payment_requires_action") && e.created_at > failedAt) failedAt = e.created_at;
     if (e.event === "payment_succeeded" && e.created_at > succeededAt) succeededAt = e.created_at;
   }
   return Boolean(failedAt && (!succeededAt || succeededAt < failedAt));
+}
+
+function cardSavedFromJournal(events: JournalEvent[]): boolean {
+  const saved = events.find((event) => event.event === "card_confirmed");
+  if (!saved) return false;
+  const pm = saved.detail?.["payment_method_id"];
+  return !events.some((event) => event.event === "card_removed"
+    && event.created_at >= saved.created_at
+    && (!pm || event.detail?.["payment_method_id"] === pm));
 }
 
 // O5: the opened signal belongs to the CURRENT link issuance, not to the
@@ -91,6 +111,10 @@ function annotateVisit(
   };
   const expires = typeof v["cleaner_token_expires"] === "string" ? (v["cleaner_token_expires"] as string) : null;
   const active = Boolean(cleaner_token_hash) && (!expires || Date.parse(expires) > Date.now());
+  const deadlineMs = autoChargeDeadlineMs(
+    typeof v["report_sent_at"] === "string" ? v["report_sent_at"] : null,
+    typeof v["visit_date"] === "string" ? v["visit_date"] : null,
+  );
   return {
     ...rest,
     ...(v.checklist ? { checklist: { ...(v.checklist as Checklist), delivery: undefined, previous_report: undefined } } : {}),
@@ -103,6 +127,8 @@ function annotateVisit(
     // same URL after a refresh. Legacy random links are not reusable —
     // the panel offers an explicit upgrade instead of silently replacing.
     cleaner_link_reusable: Boolean(cleaner_token_hash) && cleaner_link_version === "v2" && typeof cleaner_link_issuance === "string" && cleaner_link_issuance.length > 0,
+    // Both list and detail need the same deadline after a refresh.
+    auto_charge_deadline: deadlineMs === null ? null : new Date(deadlineMs).toISOString(),
   };
 }
 
@@ -254,33 +280,31 @@ export default async function handler(req: Req, res: Res) {
           };
         }),
       );
-      const eventsRes = await dbSelectStrict(
+      const eventsRes = await dbSelectPaged<JournalEvent>(
         "gh_events",
-        `visit_id=eq.${visitId}&order=created_at.desc&limit=100`,
+        `visit_id=eq.${visitId}&order=created_at.desc,id.desc`,
       );
       // MB-06 (DA-15): a failed journal read is a 502, never an empty
       // history — the old non-strict read hid open issues and the
       // payment-failed badge from the detail view.
-      if (!eventsRes.ok) return json(502, { ok: false, error: "db_error" });
-      const events = eventsRes.rows;
-      const journalEvents = events as JournalEvent[];
-      let schedule = journalEvents;
-      if (journalEvents.length >= 100) {
-        const cancellationJournal = await loadCancellationJournal(visitId);
-        if (!cancellationJournal.ok) return json(502, { ok: false, error: "db_error" });
-        schedule = cancellationJournal.rows;
-      }
-      const { feeCents } = cancellationForVisit(activeVisitConfirmation(schedule), {
+      if (!eventsRes.ok || eventsRes.truncated) return json(502, { ok: false, error: "db_error" });
+      // Activity is a short display window; state must use the complete
+      // journal so photo activity cannot erase a confirmation or approval.
+      const journalEvents = eventsRes.rows;
+      const events = journalEvents.slice(0, 100);
+      const { feeCents } = cancellationForVisit(activeVisitConfirmation(journalEvents), {
         status: visit["status"], visit_date: visit["visit_date"], window: visit["window"],
       }, Date.now());
       // O5: opened binds to the row's current issuance, not to history.
       const openedAt = openedAtForIssuance(journalEvents, visit["cleaner_link_issuance"]);
       // O3: current failure only (a later success or a paid row clears it).
       const paymentFailed = currentPaymentFailed(journalEvents, visit["status"]);
+      const paymentRequiresAction = paymentFailed
+        && journalEvents.find((event) => event.event === "payment_failed" || event.event === "payment_requires_action")?.event === "payment_requires_action";
       // O4: the Charge button's availability comes from the server's own
       // payment-basis rule — the same rule the charge action enforces —
       // so the panel never offers a retry the server would refuse.
-      const canCharge = paymentBasis(
+      const canCharge = !["paid", "cancelled", "refunded"].includes(String(visit["status"])) && paymentBasis(
         {
           reportSentAt: typeof visit["report_sent_at"] === "string" ? (visit["report_sent_at"] as string) : null,
           events: journalEvents,
@@ -303,28 +327,17 @@ export default async function handler(req: Req, res: Res) {
         },
         Date.now(),
       ) !== null;
-      const visitConfirmed = (events as { event: string }[])
-        .some((e) => e.event === "visit_confirmed");
+      const visitConfirmed = Boolean(activeVisitConfirmation(journalEvents));
       // V2: a pending client proposal (date_proposed without alt_dates,
       // newer than the latest confirmation) is visible in the Schedule
       // block after reload; the confirmed date stays the agreement.
-      const byTimeDesc = [...journalEvents].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-      const latestProposed = byTimeDesc.find((e) => e.event === "date_proposed");
-      const latestConfirm = byTimeDesc.find((e) => e.event === "visit_confirmed");
-      const proposedPending = Boolean(latestProposed
-        && typeof (latestProposed.detail as Record<string, unknown> | null)?.["alt_dates"] !== "string"
-        && (!latestConfirm || latestConfirm.created_at < latestProposed.created_at));
-      const proposedDate = proposedPending
-        ? (typeof (latestProposed?.detail as Record<string, unknown> | null)?.["date"] === "string"
-            ? (latestProposed?.detail as Record<string, unknown>)["date"] as string
-            : "")
-        : "";
-      const requestApproved = (events as { event: string }[])
+      const proposal = pendingDateProposal(journalEvents);
+      const requestApproved = journalEvents
         .some((e) => e.event === "request_approved");
       // Report-email status after the latest publish (manual or
       // automatic): the owner panel shows it next to the Report block,
       // with a re-send action when delivery failed.
-      const reportEmailEvents = (events as { event: string; detail: { email_sent?: boolean } | null; created_at: string }[])
+      const reportEmailEvents = journalEvents
         .filter((e) => e.event === "report_sent")
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
       const emailStatuses = await loadVisitEmailStatuses([visitId]);
@@ -357,15 +370,15 @@ export default async function handler(req: Req, res: Res) {
             reminder_sent: entryReminderSent,
           } : null,
           payment_failed: paymentFailed,
+          payment_requires_action: paymentRequiresAction,
           can_charge: canCharge,
           visit_confirmed: visitConfirmed,
           cancel_fee_cents: feeCents,
           // A2: the journal card signal (same as the list view) — the
           // detail "Card:" line must read the card state, not the
           // payment lifecycle state.
-          card_confirmed: journalEvents.some((e) => e.event === "card_confirmed"),
-          proposed_date: proposedDate,
-          proposed_pending: proposedPending,
+          card_confirmed: cardSavedFromJournal(journalEvents),
+          ...proposal,
           request_approved: requestApproved,
           report_email: reportEmailEvents.length === 0
             ? null
@@ -431,10 +444,11 @@ export default async function handler(req: Req, res: Res) {
     }
     // O3 (list): a failure counts only until a later success or payment.
     const failed = new Set<string>();
+    const requiresAction = new Set<string>();
     if (ids.length > 0) {
-      const failsRes = await dbSelectPaged<{ visit_id: string; created_at: string }>(
+      const failsRes = await dbSelectPaged<{ visit_id: string; event: string; created_at: string }>(
         "gh_events",
-        `visit_id=in.(${ids.join(",")})&event=eq.payment_failed&order=created_at.desc`,
+        `visit_id=in.(${ids.join(",")})&event=in.(payment_failed,payment_requires_action)&order=created_at.desc,id.desc`,
       );
       if (!failsRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= failsRes.truncated;
@@ -454,24 +468,30 @@ export default async function handler(req: Req, res: Res) {
       for (const f of fails) {
         if (failed.has(f.visit_id)) continue;
         const sAt = succeededAt.get(f.visit_id);
-        if (statusByVisit.get(f.visit_id) === "paid") continue;
+        if (["paid", "cancelled", "refunded"].includes(String(statusByVisit.get(f.visit_id)))) continue;
         if (sAt && sAt >= f.created_at) continue;
         failed.add(f.visit_id);
+        if (f.event === "payment_requires_action") requiresAction.add(f.visit_id);
       }
     }
     // Confirmed visits (batched, like opened/failed): the "Needs review"
     // signal is a submitted report WITHOUT a confirmation event — row
     // status alone cannot tell, because submit overwrites it.
     const confirmed = new Set<string>();
+    const proposals = new Map<string, ReturnType<typeof pendingDateProposal>>();
     if (ids.length > 0) {
-      const confsRes = await dbSelectPaged<{ visit_id: string }>(
+      const confsRes = await dbSelectPaged<JournalEvent & { visit_id: string }>(
         "gh_events",
-        `visit_id=in.(${ids.join(",")})&event=eq.visit_confirmed`,
+        `visit_id=in.(${ids.join(",")})&event=in.(visit_confirmed,date_proposed)&order=created_at.desc,id.desc`,
       );
       if (!confsRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= confsRes.truncated;
       const confs = confsRes.rows;
-      for (const c of confs) confirmed.add(c.visit_id);
+      for (const id of ids) {
+        const schedule = confs.filter((event) => event.visit_id === id);
+        if (activeVisitConfirmation(schedule)) confirmed.add(id);
+        proposals.set(id, pendingDateProposal(schedule));
+      }
     }
     const entryAgreed = new Set<string>();
     if (ids.length > 0) {
@@ -502,27 +522,21 @@ export default async function handler(req: Req, res: Res) {
       const apprs = apprsRes.rows;
       for (const a of apprs) approved.add(a.visit_id);
     }
-    // C3 (list): card signal from the journal, batched like the other
-    // row signals — one query, no per-row Stripe call. The charge path
-    // itself prefers the latest `card_confirmed` event's payment method,
-    // so this is the same fact the server would charge with.
-    // LIMIT: `delete_card` detaches at Stripe and clears Stripe metadata
-    // without writing a journal event, so a detached card still reads
-    // "Card ready" here. Live card state exists only in Stripe customer
-    // metadata (`gh_payment_method`), which the list cannot read without
-    // one Stripe call per row (N+1). The detail view's live `status`
-    // check stays the authority on the card; this badge is the
-    // journal's view, not Stripe's.
+    // Booking-scoped saved/removed events keep the list consistent after
+    // a detach without an external Stripe request for every list row.
+    // The open detail still checks live Stripe state.
     const cardConfirmed = new Set<string>();
     if (ids.length > 0) {
-      const cardsRes = await dbSelectPaged<{ visit_id: string }>(
+      const cardsRes = await dbSelectPaged<JournalEvent & { visit_id: string }>(
         "gh_events",
-        `visit_id=in.(${ids.join(",")})&event=eq.card_confirmed`,
+        `visit_id=in.(${ids.join(",")})&event=in.(card_confirmed,card_removed)&order=created_at.desc,id.desc`,
       );
       if (!cardsRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= cardsRes.truncated;
       const cards = cardsRes.rows;
-      for (const c of cards) cardConfirmed.add(c.visit_id);
+      for (const id of ids) {
+        if (cardSavedFromJournal(cards.filter((event) => event.visit_id === id))) cardConfirmed.add(id);
+      }
     }
     // TASK 1 (fix6): open-issue detail for the "Open issues" block —
     // latest issue_opened (opened_at + the client's words) and latest
@@ -564,12 +578,8 @@ export default async function handler(req: Req, res: Res) {
           decided_at: d.created_at,
         });
       }
-      // MA-04: a post-payment complaint has no issue_opened event — its
-      // opening event is postpay_issue. Fall back to it so the queue
-      // shows the client's words and the opening time instead of "no
-      // details given" / "—". Only fills visits with no issue_opened
-      // entry, so a pre-payment issue is never overwritten by a later
-      // post-payment one.
+      // A later post-payment complaint supersedes a resolved pre-payment
+      // issue. The queue must show the CURRENT problem, as detail does.
       const postpayEvRes = await dbSelectPaged<{ visit_id: string; detail: Record<string, unknown> | null; created_at: string }>(
         "gh_events",
         `visit_id=in.(${ids.join(",")})&event=eq.postpay_issue&order=created_at.desc`,
@@ -578,7 +588,8 @@ export default async function handler(req: Req, res: Res) {
       signalsTruncated ||= postpayEvRes.truncated;
       const postpayEv = postpayEvRes.rows;
       for (const o of postpayEv) {
-        if (issueOpened.has(o.visit_id)) continue;
+        const prior = issueOpened.get(o.visit_id);
+        if (prior && prior.opened_at >= o.created_at) continue;
         issueOpened.set(o.visit_id, {
           opened_at: o.created_at,
           reason: typeof o.detail?.["reason"] === "string" ? (o.detail["reason"] as string) : "",
@@ -619,23 +630,15 @@ export default async function handler(req: Req, res: Res) {
       signals_truncated: signalsTruncated,
       next_offset: page.length > 100 ? offset + 100 : null,
       visits: visits.map((v) => {
-        // Extension bug #1: the auto-charge deadline is max(visit-date
-        // start NY, report_sent_at + 24h) — the same server-side
-        // computation as /api/report, so the owner and the client see
-        // one deadline. The row's visit_date is the effective date
-        // (confirm writes it there); a missing date falls back to
-        // sent + 24h inside autoChargeDeadlineMs.
-        const deadlineMs = autoChargeDeadlineMs(
-          typeof v["report_sent_at"] === "string" ? (v["report_sent_at"] as string) : null,
-          typeof v["visit_date"] === "string" ? (v["visit_date"] as string) : null,
-        );
         return {
           ...annotateVisit(v, opened.get(v.id) ?? null),
           ...(emailStatuses.statuses.get(v.id) ?? NO_EMAIL_STATUSES),
           photo_count: counts.get(v.id) ?? 0,
           issue_photo_count: issuePhotoCounts.get(v.id) ?? 0,
           payment_failed: failed.has(v.id),
+          payment_requires_action: requiresAction.has(v.id),
           visit_confirmed: confirmed.has(v.id),
+          ...proposals.get(v.id),
           request_approved: approved.has(v.id),
           entry_agreed: entryAgreed.has(v.id),
           card_confirmed: cardConfirmed.has(v.id),
@@ -644,7 +647,6 @@ export default async function handler(req: Req, res: Res) {
           issue_reason: issueOpened.get(v.id)?.reason ?? null,
           issue_room: issueOpened.get(v.id)?.room ?? null,
           issue_decision: issueDecisions.get(v.id) ?? null,
-          auto_charge_deadline: deadlineMs !== null ? new Date(deadlineMs).toISOString() : null,
         };
       }),
     });

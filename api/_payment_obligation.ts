@@ -131,6 +131,16 @@ function latestReturnedAfterSent(events: ObligationEvent[]): boolean {
   return events.some((e) => e.event === "report_returned" && e.created_at > sent.created_at);
 }
 
+// A declined card or a bank authentication request needs the customer.
+// Do not repeat that off-session attempt on every scheduled billing run,
+// even if shared Stripe metadata still says report_sent.
+function timerNeedsPaymentRetry(events: ObligationEvent[], publishedAt: string | null): boolean {
+  return events.some(e =>
+    (e.event === "payment_failed" || e.event === "payment_requires_action") &&
+    (!publishedAt || e.created_at >= publishedAt),
+  );
+}
+
 function knownIntentIds(row: ObligationRow | null, events: ObligationEvent[]): string[] {
   const ids = new Set<string>();
   if (row?.payment_intent_id?.startsWith("pi_")) ids.add(row.payment_intent_id);
@@ -266,7 +276,10 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   const events = evRes.events;
   // Card choice is per booking, just like its price and consent. Updating
   // the shared customer's default card for visit B must not change A.
-  const selectedCard = events.filter((e) => e.event === "card_confirmed")
+  const cardHistory = await dbSelectStrict<ObligationEvent>("gh_events",
+    `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.card_confirmed&order=created_at.desc,id.desc&limit=1`);
+  if (!cardHistory.ok) return { outcome: "unknown", error: "db_unreadable" };
+  const selectedCard = cardHistory.rows.filter((e) => e.event === "card_confirmed")
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.detail?.["payment_method_id"];
   const paymentMethod = typeof selectedCard === "string" && selectedCard.startsWith("pm_")
     ? selectedCard : input.paymentMethod;
@@ -403,6 +416,9 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
     return { outcome: "blocked", error: "report_not_current" };
   }
   if (issue.open) return { outcome: "blocked", error: "issue_open" };
+  if (source === "timer_24h" && timerNeedsPaymentRetry(events, row.report_sent_at)) {
+    return { outcome: "blocked", error: "payment_retry_required" };
+  }
   const basis = paymentBasis(
     {
       reportSentAt: effectiveSentMs ? new Date(effectiveSentMs).toISOString() : null,
@@ -667,6 +683,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       if (!fev.ok) return "db_unreadable";
       const fevents = fev.events;
       if (latestReturnedAfterSent(fevents)) return "report_not_current";
+      if (source === "timer_24h" && timerNeedsPaymentRetry(fevents, frow.report_sent_at)) return "payment_retry_required";
       // Payment-date gate (B): confirming a live intent is a NEW money
       // operation — it must not pay for a visit that has not happened
       // yet, even if the claim was made when the date was current.
@@ -794,6 +811,13 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
         payment_intent: piId,
         ...(clientSecret ? {} : { missing_client_secret: true }),
       });
+      // There is no customer browser in an owner/automatic attempt to
+      // display the bank challenge. Send the existing visit-page action
+      // email so the customer can finish it on the same intent.
+      if (source !== "client_approve") {
+        await deps.setCustomerMeta({ gh_state: "payment_failed" }).catch(() => {});
+        await deps.sendPaymentFailedEmail(row.id).catch(() => {});
+      }
       return { outcome: "failed", error: "payment_requires_action", detail: "requires_action", status, payment_intent: piId, client_secret: clientSecret, ...(needsOnSessionConfirmation ? { confirmation_method_id: paymentMethod } : {}) };
     }
     const errMsg =

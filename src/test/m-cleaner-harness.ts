@@ -244,6 +244,7 @@ export function createEnv(opts: {
           const names = ev.slice(4, -1).split(",").map((s) => s.trim());
           out = out.filter((e) => names.includes(e.event));
         }
+        if (qs.get("detail->>alt_dates") === "not.is.null") out = out.filter((e) => e.detail?.alt_dates != null);
         out.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
         const limit = Number(qs.get("limit") ?? "0");
         return supRes(limit > 0 ? out.slice(0, limit) : out);

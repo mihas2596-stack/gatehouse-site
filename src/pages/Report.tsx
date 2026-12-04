@@ -20,7 +20,8 @@ type ReportStateName =
   | "payment_issue"
   | "payment_unknown"
   | "waived"
-  | "refunded";
+  | "refunded"
+  | "cancelled";
 
 type PhotoItem = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
 
@@ -63,6 +64,7 @@ type ReportData = {
   issue_photo_count?: number | null;
   no_photo_zones?: string[];
   receipt_sent?: boolean;
+  payment_in_flight?: boolean;
   checklist?: ReportChecklistData | null;
   postpay_issue?: boolean;
   resolution?: { resolved_at: string; reclean_date: string } | null;
@@ -88,6 +90,7 @@ type ReportData = {
   // returns already=true; followup_recorded confirms it was saved.
   already?: boolean;
   followup_recorded?: boolean;
+  issue_replayed?: boolean;
 };
 
 const fmtDeadline = (iso: string): string => {
@@ -119,6 +122,7 @@ const Report = () => {
   // leads to the existing confirm_card flow (/save-card).
   const [needsCardChoice, setNeedsCardChoice] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
+  const issueRequest = useRef<{ fingerprint: string; id: string } | null>(null);
   const [paidIssueOpen, setPaidIssueOpen] = useState(false);
   // Follow-up on an already-open issue (issue_open state): same form,
   // separate toggle — the original issue stays open either way.
@@ -245,6 +249,12 @@ const Report = () => {
   };
 
   const act = async (action: "approve" | "issue", resolveIssue = false) => {
+    if (action === "issue") {
+      const fingerprint = JSON.stringify([issueText, issueRoom, issuePhoto]);
+      if (issueRequest.current?.fingerprint !== fingerprint) {
+        issueRequest.current = { fingerprint, id: crypto.randomUUID?.() ?? `issue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
+      }
+    }
     setBusy(true);
     setActionError("");
     setNeedsCardChoice(false);
@@ -260,6 +270,7 @@ const Report = () => {
             // showed. The server rejects a stale tab with report_changed
             // instead of charging for a newer report.
             seen_publication_id: action === "approve" ? (data?.publication_id ?? undefined) : undefined,
+            issue_request_id: action === "issue" ? issueRequest.current?.id : undefined,
             reason: action === "issue" ? issueText : undefined,
             room: action === "issue" ? issueRoom : undefined,
             photo: action === "issue" && issuePhoto ? issuePhoto : undefined,
@@ -309,6 +320,7 @@ const Report = () => {
       } else if (j && j.error === "claim_window_expired") {
         setActionError("The window for reporting an issue after this visit has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
       } else if (j && j.state && j.state !== "invalid_link") {
+        if (action === "issue" && j.ok !== false && !j.error && (!j.already || j.followup_recorded || j.issue_replayed)) issueRequest.current = null;
         setData(j);
         if (j.already === true && j.followup_recorded === true) {
           // A follow-up on an already-open issue was recorded by the
@@ -320,7 +332,7 @@ const Report = () => {
           setIssueRoom("");
           setIssuePhoto("");
           setIssuePhotoNote("");
-        } else if (j.already === true) {
+        } else if (j.already === true && !j.issue_replayed) {
           // Already open but the follow-up was NOT recorded — keep the
           // form open and say so honestly instead of pretending it went
           // through.
@@ -745,7 +757,9 @@ const Report = () => {
                     : "We're reviewing your concern"}
               </h1>
               <p className="text-lg text-foreground mb-6">
-                {data.issue_decision?.decision === "payment_requested" ? (
+                {data.payment_in_flight ? (
+                  <>Your issue is recorded. A payment was already in progress and may still complete. We’ll review your concern either way and reply within one business day. Refresh to check the payment result; no further automatic charge will be started.</>
+                ) : data.issue_decision?.decision === "payment_requested" ? (
                   <>We&apos;ve reviewed your concern. Please review our response and approve the report when you&apos;re ready to pay.</>
                 ) : data.issue_decision?.decision === "reclean" ? (
                   <>We&apos;ve reviewed your concern. We&apos;ll send you an updated report after the re-clean. Nothing will be charged unless you approve the report.</>
@@ -786,7 +800,7 @@ const Report = () => {
                 Automatic payment stays off for this visit.
               </p>
               {isFutureVisit && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
-              {!isPreview && !isFutureVisit && (
+              {!isPreview && !isFutureVisit && !data.payment_in_flight && (
                 <>
                   <p id="issue-payment-effect" className="mb-3 text-sm text-muted-foreground">Approving closes your concern and charges your saved card.</p>
                   <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", true)}>
@@ -1018,6 +1032,13 @@ const Report = () => {
               </div>
             )}
             {/* C: no "Back to Home" — a client page does not need it. */}
+          </div>
+        )}
+        {!loading && data?.state === "cancelled" && (
+          <div className="text-center">
+            <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">Visit cancelled</h1>
+            <p className="text-lg text-foreground mb-6">No cleaning payment will be taken from this report. Check your visit page for any cancellation fee.</p>
+            <Button variant="outline" asChild><Link to={`/visit?bt=${encodeURIComponent(bt)}`}>View my visit</Link></Button>
           </div>
         )}
         {!loading && data?.state === "refunded" && (

@@ -77,6 +77,30 @@ describe("cleaner editor with delayed network responses", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: /^Retry$/ })).not.toBeInTheDocument());
   });
 
+  it("does not send a report while an extra photo failed, even if a room already has an after photo", async () => {
+    failUpload = true;
+    const { container } = open();
+    fireEvent.click((await screen.findAllByRole("radio", { name: "Complete" }))[0]);
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["photo"], "extra.jpg", { type: "image/jpeg" })] } });
+    const finish = await screen.findByRole("button", { name: "Review failed photos" });
+    expect(finish).toBeDisabled();
+    fireEvent.click(finish);
+    expect(posts.filter((p) => p.action === "submit")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
+  });
+
+  it("offers only after photo capture for current work", async () => {
+    const { container } = open();
+    await screen.findByRole("progressbar", { name: "Rooms ready" });
+    expect(screen.queryByText("Existing damage before cleaning")).not.toBeInTheDocument();
+    expect(screen.queryByText("Take damage photo")).not.toBeInTheDocument();
+    expect(container.querySelectorAll('input[type="file"]')).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Visit guide" }));
+    expect(screen.queryByText(/Take a before photo/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Reply “I’ll take it” to accept/)).toBeVisible();
+  });
+
   it("offers no photo controls in a restricted room and explains the alternative", async () => {
     const { container } = open();
     (await screen.findAllByRole("radio", { name: "Complete" }))[0];

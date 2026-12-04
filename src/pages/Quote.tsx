@@ -1,3 +1,4 @@
+import { requestJson } from "@/lib/requestJson";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { SMS_CLIENT, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -143,8 +144,8 @@ const QuoteForm = () => {
   useEffect(() => {
     if (!testToken) return;
     let cancelled = false;
-    fetch(`/api/owner-auth?token=${encodeURIComponent(testToken)}`)
-      .then((r) => r.json())
+    requestJson(`/api/owner-auth?token=${encodeURIComponent(testToken)}`)
+      .then(({ data }) => data)
       .then((d) => { if (!cancelled) { setTestTokenOk(d?.ok === true); setTestTokenChecked(true); } })
       .catch(() => { if (!cancelled) setTestTokenChecked(true); });
     return () => { cancelled = true; };
@@ -581,17 +582,11 @@ const QuoteForm = () => {
         sms_version: SMS_VERSION,
       };
       setSubmitError("");
-      const res = await fetch("/api/send-contact-email", {
+      const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      let data: { ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string } | null = null;
-      try {
-        data = await res.json();
-      } catch {
-        /* ignore */
-      }
       if (!res.ok) {
         if (data?.errors) {
           const fieldErrs: Record<string, string> = {};
@@ -682,7 +677,7 @@ const QuoteForm = () => {
     } catch (err) {
       console.error("Quote booking error");
       trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
-      setSubmitError("Something went wrong. Please try again or email us at hello@gatehousehomecleaning.com.");
+      setSubmitError("We couldn’t confirm whether your request was received. Try again with the same details — this won’t create a second request. For help, email hello@gatehousehomecleaning.com.");
     } finally {
       submitLock.current = false;
       setIsSubmitting(false);
