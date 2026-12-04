@@ -201,3 +201,17 @@ describe("RA16 accept_alt_date writes the row first", () => {
     expect(resendCount).toBe(1);
   });
 });
+
+
+describe("stale offered date", () => {
+  it("cannot confirm a past date from an old offer", async () => {
+    declinedWorld();
+    evts[0].detail = { alt_dates: "2000-01-10,2027-02-10" };
+    const result = await accept("2000-01-10");
+    expect(result.code).toBe(409);
+    expect(result.body.error).toBe("date_in_past");
+    expect(rows[0].visit_date).toBe("2027-02-05");
+    expect(callOrder).toEqual([]);
+    expect(resendCount).toBe(0);
+  });
+});

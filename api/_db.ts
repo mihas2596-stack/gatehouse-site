@@ -129,12 +129,13 @@ export async function dbUpdate(
   table: string,
   match: string,
   patch: Record<string, unknown>,
+  options: { touchUpdatedAt?: boolean } = {},
 ): Promise<boolean> {
   const cfg = dbConfig();
   if (!cfg) return false;
   const r = await rest(cfg, `${table}?${match}`, {
     method: "PATCH",
-    body: JSON.stringify({ ...patch, updated_at: new Date().toISOString() }),
+    body: JSON.stringify({ ...patch, ...(options.touchUpdatedAt === false ? {} : { updated_at: new Date().toISOString() }) }),
     prefer: "return=minimal",
   });
   return r.ok;

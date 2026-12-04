@@ -44,6 +44,9 @@ for (const width of [320, 390, 412, 768, 1440]) {
     await page.goto("/cleaner?ct=fixture-token");
     await expect(page.getByRole("heading", { name: "Your cleaning job" })).toBeVisible();
     await expect(page.getByText(/123 Sample Street, Sugar Hill/)).toBeVisible();
+    await expect(page.getByLabel("Gallery (after)")).toHaveCount(1);
+    await expect(page.getByLabel("Gallery (damage)")).toHaveCount(0);
+    await expect(page.getByText("Existing damage before cleaning", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: /Complete 1 more room/i }).last()).toBeDisabled();
     await fits(page);
     await page.goto("/visit?bt=fixture-token#report");
@@ -114,6 +117,8 @@ test("an interrupted photo upload retries the selected file; Finish publishes on
     return canvas.toDataURL("image/png").split(",")[1];
   });
   await page.getByLabel("Gallery (after)").setInputFiles({ name: "room.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") });
+  await expect(page.getByRole("button", { name: "Review failed photos" })).toBeDisabled();
+  expect(submitAttempts).toBe(0);
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   const finish = page.getByRole("button", { name: "Finish & send report" });
   await expect(finish).toBeEnabled();

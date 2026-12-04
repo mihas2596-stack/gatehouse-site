@@ -17,17 +17,22 @@ export type AttentionVisit = {
   cleaner_name?: string | null;
   report_status?: string;
   payment_failed?: boolean;
+  payment_requires_action?: boolean;
   issue_open?: boolean;
   cleaner_concern_open?: boolean;
   entry_agreed?: boolean;
   visit_date?: string | null;
   report_bounced?: boolean;
+  proposed_pending?: boolean;
 };
 
 export type AttentionItem = { label: string; focus: FocusBlock };
 
+export const isClosedVisit = (v: Pick<AttentionVisit, "status">): boolean =>
+  ["cancelled", "paid", "refunded"].includes(v.status);
+
 const needsEntry = (v: AttentionVisit): boolean => {
-  if (!v.visit_confirmed || v.status === "cancelled" || v.status === "paid" || v.entry_agreed || !v.visit_date) return false;
+  if (!v.visit_confirmed || isClosedVisit(v) || v.entry_agreed || !v.visit_date) return false;
   if (v.report_status === "submitted" || v.report_status === "sent") return false;
   const days = (Date.parse(`${v.visit_date}T12:00:00Z`) - Date.now()) / (24 * 3600 * 1000);
   return days >= -1 && days <= 2;
@@ -36,7 +41,7 @@ const needsEntry = (v: AttentionVisit): boolean => {
 // Compare calendar dates in the service area's timezone. A past request
 // needs a review, not a misleading instruction to dispatch immediately.
 export const isPastUnfinishedVisit = (v: AttentionVisit, now = new Date(Date.now())): boolean => {
-  if (!v.visit_date || v.status === "paid" || v.status === "cancelled") return false;
+  if (!v.visit_date || isClosedVisit(v)) return false;
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
   return v.visit_date.slice(0, 10) < today;
 };
@@ -66,7 +71,7 @@ export const visitLabel = (s: string): string => {
 // report is already with the client. Terminal rows keep their own
 // label: a paid visit is Paid, not "Report sent".
 export const visitBadgeLabel = (status: string, reportStatus?: string): string => {
-  if (reportStatus === "sent" && status !== "paid" && status !== "cancelled") return "Report sent";
+  if (reportStatus === "sent" && !isClosedVisit({ status })) return "Report sent";
   return visitLabel(status);
 };
 
@@ -105,13 +110,14 @@ export const stripeLabel = (s: string): string => {
 // after a report is published the row moves to report_sent, and deriving
 // "Confirm the date" from the status would contradict the client page.
 export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string => {
-  if (v.status === "cancelled" || v.status === "paid") {
+  if (isClosedVisit(v)) {
     // Terminal visits have no pipeline actions left — except an open
     // issue, which the card still offers to resolve.
     return v.issue_open ? "Resolve the customer issue" : "No action needed";
   }
   if (v.cleaner_concern_open) return "Respond to the cleaner";
   if (v.issue_open) return "Resolve the customer issue";
+  if (v.proposed_pending) return "Review the customer’s date request";
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) return "Review the past visit date";
   if (!v.visit_confirmed) {
     if (v.report_status === "sent" || v.report_status === "submitted") return "Review the visit record";
@@ -120,7 +126,7 @@ export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string
     return "Confirm the date";
   }
   if (v.report_status === "submitted") return "Review the report";
-  if (paymentFailed) return "Retry the payment";
+  if (paymentFailed) return v.payment_requires_action ? "Ask the customer to confirm their card" : "Retry the payment";
   if (v.issue_open) return "Resolve the customer issue";
   // A bounced report never reached the client: "waiting for review"
   // would be a lie — the next step is a re-send, not patience.
@@ -139,12 +145,13 @@ export const attentionItems = (v: AttentionVisit): AttentionItem[] => {
   // approve/assign/confirm for them with 409, and the card says
   // "No action needed". The only legitimate leftover is an open issue,
   // which the card still offers to resolve.
-  if (v.status === "cancelled") {
+  if (isClosedVisit(v)) {
     return v.issue_open ? [{ label: "Open to resolve the issue", focus: "report" }] : [];
   }
   const items: AttentionItem[] = [];
   if (v.cleaner_concern_open) items.push({ label: "Open the cleaner’s concern", focus: "report" });
   if (v.issue_open) items.push({ label: "Open to resolve the issue", focus: "report" });
+  if (v.proposed_pending) items.push({ label: "Open the customer’s date request", focus: "schedule" });
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) {
     items.push({ label: "Open to review the past visit date", focus: "schedule" });
     return items;

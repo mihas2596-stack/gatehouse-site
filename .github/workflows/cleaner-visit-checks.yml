@@ -30,6 +30,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build && npm run check:html
+      - run: npx tsc --noEmit -p tsconfig.app.json && npx tsc --noEmit -p tsconfig.node.json
       - run: npm test -- --maxWorkers=3 --reporter=dot
       - if: ${{ !cancelled() }}
         run: npx playwright install --with-deps chromium
@@ -41,6 +42,7 @@ jobs:
           npm run preview -- --host 127.0.0.1 --port 4173 > "$RUNNER_TEMP/gatehouse-preview.log" 2>&1 &
           curl --retry 15 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:4173/cleaner -o /dev/null
           GATEHOUSE_MOBILE_URL=http://127.0.0.1:4173 npx vitest run src/test/cabinet-scenarios.test.ts -t 'mobile visit through the real handlers'
+          PLAYWRIGHT_BASE_URL=http://127.0.0.1:4173 npx playwright test --config=playwright.config.ts --workers=2
 
   production:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

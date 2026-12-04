@@ -7,7 +7,7 @@
 // with 409. Queue, row, and card must agree, so these tests pin the
 // shared rule in src/lib/ownerActions.ts.
 import { describe, it, expect, vi } from "vitest";
-import { attentionItems, nextActionFor, stripeLabel, visitBadgeLabel } from "@/lib/ownerActions";
+import { attentionItems, isPastUnfinishedVisit, nextActionFor, stripeLabel, visitBadgeLabel } from "@/lib/ownerActions";
 
 const base = {
   status: "requested",
@@ -53,6 +53,14 @@ describe("cancelled visits never get pipeline actions", () => {
 });
 
 describe("live visits keep their pipeline actions", () => {
+  it("refunded visits retain their final state and only surface an open issue", () => {
+    const v = { ...base, status: "refunded", visit_date: "2020-01-01", report_status: "sent", payment_failed: true };
+    expect(visitBadgeLabel(v.status, v.report_status)).toBe("Refunded");
+    expect(isPastUnfinishedVisit(v)).toBe(false);
+    expect(nextActionFor(v, true)).toBe("No action needed");
+    expect(attentionItems(v)).toEqual([]);
+    expect(nextActionFor({ ...v, issue_open: true }, true)).toBe("Resolve the customer issue");
+  });
   it("requested + unapproved → approve item and row action", () => {
     const v = { ...base, status: "requested" };
     expect(attentionItems(v).map((i) => i.label)).toContain("Open to accept request for scheduling");

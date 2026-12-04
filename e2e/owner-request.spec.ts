@@ -65,6 +65,17 @@ async function login(body: Record<string, unknown>, mailStatus: number) {
 
 async function attachFixtures(context: BrowserContext, list = records, mailStatus = 200) {
   const seen = { loginUrl: "", detailReads: 0 };
+  const appOrigin = new URL(process.env.PLAYWRIGHT_BASE_URL ?? "http://localhost:8080").origin;
+  // Match the isolated booking tests: third-party consent/analytics must
+  // not cover controls or contact providers during a fixture-only run.
+  await context.route(/^https?:\/\//, route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== appOrigin || url.pathname.startsWith("/api/")) return route.abort();
+    return route.fallback();
+  });
+  await context.addInitScript(() => {
+    Object.assign(window, { Termly: { getConsentState: () => ({ analytics: false }) } });
+  });
   await context.route("**/api/**", async route => {
     const request = route.request();
     const url = new URL(request.url());

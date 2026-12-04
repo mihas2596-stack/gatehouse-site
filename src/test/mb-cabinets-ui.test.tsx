@@ -402,6 +402,9 @@ describe("MB-29 + K1-UI + MB-31: /visit dates, deadline wording, Refresh", () =>
   let visitState = "date_declined";
 
   beforeEach(() => {
+    // Keep offered dates future and deadline formatting deterministic.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-14T12:00:00Z"));
     visitPosts = [];
     visitGets = 0;
     visitState = "date_declined";
@@ -444,14 +447,14 @@ describe("MB-29 + K1-UI + MB-31: /visit dates, deadline wording, Refresh", () =>
     expect(screen.queryByText("2026-11-22")).not.toBeInTheDocument();
   });
 
-  it("the propose-date field has min=today and a past date errors without a POST", async () => {
+  it("the propose-date field starts tomorrow and a past date errors without a POST", async () => {
     openVisit();
     const input = await screen.findByLabelText("Propose a new date") as HTMLInputElement;
     const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-    expect(input.getAttribute("min")).toBe(todayET);
+    expect(input.getAttribute("min")).toBe(new Date(Date.parse(`${todayET}T12:00:00Z`) + 86400000).toISOString().slice(0, 10));
     fireEvent.change(input, { target: { value: "2020-01-01" } });
     fireEvent.click(screen.getByRole("button", { name: "Request this date" }));
-    expect(await screen.findByText("Please choose a future date — that date has already passed.")).toBeInTheDocument();
+    expect(await screen.findByText("Please choose tomorrow or a later date.")).toBeInTheDocument();
     expect(visitPosts).toHaveLength(0);
   });
 

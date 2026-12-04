@@ -311,10 +311,26 @@ describe("owner notification for a new quote", () => {
     const second = await submitQuote(body);
     expect(second.code).toBe(200);
     expect(second.body.ok).toBe(true);
-    // The customer autoresponse goes out again, the owner notice does not.
+    expect(second.body.ownerEmailSent).toBe(true);
+    expect(second.body.customerEmailSent).toBe(true);
+    expect(resendCalls).toHaveLength(2);
+    expect(events.filter((e) => e.event === "customer_confirmation")).toHaveLength(1);
     const ownerCalls = resendCalls.filter((c) => c.to.includes(OWNER_EMAIL));
     expect(ownerCalls).toHaveLength(1);
     expect(events.filter((e) => e.event === "owner_notification")).toHaveLength(1);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("retries a failed customer email without repeating the delivered owner email", async () => {
+    resendQueue = [true, false];
+    const body = quoteBody();
+    const first = await submitQuote(body);
+    expect(first.body.customerEmailSent).toBe(false);
+    const second = await submitQuote(body);
+    expect(second.body.ownerEmailSent).toBe(true);
+    expect(second.body.customerEmailSent).toBe(true);
+    expect(resendCalls.filter((c) => c.to.includes(OWNER_EMAIL))).toHaveLength(1);
+    expect(resendCalls).toHaveLength(3);
     expect(rows).toHaveLength(1);
   });
 

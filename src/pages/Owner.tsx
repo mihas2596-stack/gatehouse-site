@@ -22,6 +22,7 @@ import { ZoomablePhoto } from "@/components/ReportContent";
 import {
   attentionItems,
   nextActionFor,
+  isClosedVisit,
   isPastUnfinishedVisit,
   reportLabel,
   stripeLabel,
@@ -59,6 +60,7 @@ type Visit = {
   cleaner_link_reusable?: boolean;
   issue_open: boolean;
   issue_ever: boolean;
+  charge_waived?: boolean;
   // TASK 1 (fix6): open-issue detail for the "Open issues" block,
   // batched by the list endpoint — see api/owner.ts.
   issue_opened_at?: string | null;
@@ -73,9 +75,8 @@ type Visit = {
   // owner and the client see one deadline.
   auto_charge_deadline?: string | null;
   payment_failed?: boolean;
-  // C3: journal view of the card (latest `card_confirmed` event), batched
-  // by the list endpoint — see api/owner.ts. Not live Stripe state: a
-  // detached card still reads true here; the detail view is authoritative.
+  payment_requires_action?: boolean;
+  // Booking card history (saved minus removals); detail checks live Stripe.
   card_confirmed?: boolean;
   can_charge?: boolean;
   visit_confirmed?: boolean;
@@ -106,12 +107,14 @@ type Visit = {
 type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
 const topQueueAction = (v: Visit): QueueAction | null => {
   if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
+  if (isClosedVisit(v)) return null;
   if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
   if (v.status === "requested" && v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
   if (v.visit_confirmed && !["cancelled", "paid", "refunded"].includes(v.status) && v.confirmation_email === "failed") return { order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.", focus: "schedule" };
   if (["cancelled", "paid", "refunded"].includes(v.status)) return null;
   if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
-  if (v.payment_failed) return { order: 2, label: "Review payment", reason: "A payment attempt failed.", focus: "payment" };
+  if (v.payment_failed) return { order: 2, label: "Review payment", reason: v.payment_requires_action ? "The customer needs to confirm their card on the report page." : "A payment attempt failed.", focus: "payment" };
+  if (v.proposed_pending) return { order: 2, label: "Review date request", reason: v.visit_confirmed ? "The customer asked to change the date. The current date is still confirmed." : "The customer proposed a date. Review it before confirming.", focus: "schedule" };
   if (isPastUnfinishedVisit(v) && ["none", "draft", "returned", ""].includes(v.report_status || "")) return { order: 3, label: "Review visit date", reason: "The visit date has passed.", focus: "schedule" };
   if (!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) return { order: 3, label: "Review visit record", reason: "This report has no recorded visit confirmation.", focus: "schedule" };
   if (v.report_status === "submitted") return { order: 3, label: "Review cleaning report", reason: "The cleaner submitted a report.", focus: "report" };
@@ -189,6 +192,8 @@ const humanActionError = (error: unknown): string => {
     case "card_not_found":
     case "no_card":
       return "There is no saved card for this booking — the client needs to save one first.";
+    case "card_removal_not_recorded":
+      return "The card was removed, but its booking record could not be updated. Retry Detach card to finish recording the removal.";
     default:
       return "Something went wrong — try again.";
   }
@@ -240,7 +245,7 @@ function entryStatusText(v: Visit): string {
 export function entryNeedsAttention(v: Visit): boolean {
   if (v.entry_agreed) return false;
   if (!v.visit_confirmed) return false;
-  if (v.status === "cancelled" || v.status === "paid") return false;
+  if (isClosedVisit(v)) return false;
   if (v.is_test) return false;
   if (v.report_status === "sent" || v.report_status === "submitted") return false;
   if (!v.visit_date) return false;
@@ -294,6 +299,8 @@ const EVENT_LABELS: Record<string, string> = {
   issue_opened: "Customer issue opened",
   issue_resolved: "Issue resolved",
   payment_failed: "Payment failed",
+  payment_requires_action: "Customer card confirmation required",
+  card_removed: "Saved card removed",
   payment_succeeded: "Payment succeeded",
   // Fix round 2: refund / dispute / basis-blocked payment events from
   // the Stripe webhook — the owner must see them in Activity.
@@ -310,7 +317,7 @@ const EVENT_LABELS: Record<string, string> = {
 
 // Detail keys that must never render in Activity (defense in depth —
 // events should not carry them, but the panel never displays them).
-const HIDDEN_DETAIL_KEYS = /token|hash|secret|password|api[_-]?key/i;
+const HIDDEN_DETAIL_KEYS = /token|hash|secret|password|sealed|api[_-]?key/i;
 type OwnerFilter = "attention" | "upcoming" | "past" | "completed" | "cancelled" | "all";
 
 type OwnerDetail = { ok: boolean; error?: string; visit?: Visit; photos?: Photo[]; events?: GhEvent[] };
@@ -1455,9 +1462,9 @@ const Owner = () => {
   const showQueue = filter === "attention" && !searchQuery.trim();
   const filterCounts: Record<OwnerFilter, number> = {
     attention: listedVisits.filter(isAttention).length,
-    upcoming: listedVisits.filter((v) => v.status !== "cancelled" && v.status !== "paid" && !isPastUnfinishedVisit(v)).length,
+    upcoming: listedVisits.filter((v) => !isClosedVisit(v) && !isPastUnfinishedVisit(v)).length,
     past: listedVisits.filter((v) => isPastUnfinishedVisit(v)).length,
-    completed: listedVisits.filter((v) => v.status === "paid").length,
+    completed: listedVisits.filter((v) => v.status === "paid" || v.status === "refunded").length,
     cancelled: listedVisits.filter((v) => v.status === "cancelled").length,
     all: listedVisits.length,
   };
@@ -1482,9 +1489,9 @@ const Owner = () => {
     }
     if (filter === "all") return true;
     if (filter === "cancelled") return v.status === "cancelled";
-    if (filter === "completed") return v.status === "paid";
+    if (filter === "completed") return v.status === "paid" || v.status === "refunded";
     if (filter === "past") return isPastUnfinishedVisit(v);
-    if (filter === "upcoming") return v.status !== "cancelled" && v.status !== "paid" && !isPastUnfinishedVisit(v);
+    if (filter === "upcoming") return !isClosedVisit(v) && !isPastUnfinishedVisit(v);
     return isAttention(v);
   });
 
@@ -1694,12 +1701,9 @@ const Owner = () => {
                   {v.cleaner_name
                     ? <span className="bg-sky-100 text-sky-900 px-2 py-0.5 rounded">cleaner: {v.cleaner_name}</span>
                     : <span className="bg-amber-100 text-amber-900 px-2 py-0.5 rounded">Needs a cleaner</span>}
-                  {/* C3: card badge is the journal's view (see api/owner.ts) —
-                      a detached card can still read "Card ready"; the live
-                      Stripe state is in the detail view. Issue badge is exact:
-                      it reads the row's issue_open flag. */}
+                  {/* History is explicit; live card details load on opening. */}
                   {v.card_confirmed
-                    ? <span className="bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded">Card ready</span>
+                    ? <span className="bg-emerald-100 text-emerald-900 px-2 py-0.5 rounded">Card saved at booking</span>
                     : <span className="bg-muted text-muted-foreground px-2 py-0.5 rounded">No card</span>}
                   {v.issue_open && <span className="bg-red-100 text-red-900 px-2 py-0.5 rounded">Issue open</span>}
                 </div>
@@ -1788,7 +1792,7 @@ const Owner = () => {
               ? "Waiting for the customer to save their card"
               : nextActionFor(v, paymentFailed);
           const assigned = Boolean(v.cleaner_name);
-          const isTerminal = v.status === "cancelled" || v.status === "paid";
+          const isTerminal = isClosedVisit(v);
           const phone = v.cleaner_profile?.phone ?? null;
           const photo = v.cleaner_profile?.photo ?? null;
           const linkIssued = Boolean(v.cleaner_link_issued);
@@ -1825,7 +1829,7 @@ const Owner = () => {
           // fire days before a future visit date. The server is the
           // single source of truth — no client-side fallback, so a
           // missing value shows nothing rather than a wrong date.
-          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.report_bounced && v.status !== "paid" && v.status !== "cancelled"
+          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal
             ? (v.auto_charge_deadline ?? null)
             : null;
           // Cancel gating — mirrors the server owner_cancel rule
@@ -1834,7 +1838,7 @@ const Owner = () => {
           // already sent (report_status === "sent" or
           // report_sent_at set). A submitted (not yet sent)
           // report does NOT block a cancel.
-          const canCancel = v.status !== "cancelled" && v.status !== "paid" && v.report_status !== "sent" && !v.report_sent_at;
+          const canCancel = !isTerminal && v.report_status !== "sent" && !v.report_sent_at;
 
           // Load the current link, then run fn with it; failures surface
           // in the cleaner status line (never a false "Copied").
@@ -2508,13 +2512,13 @@ const Owner = () => {
               {/* C. Schedule — confirming the visit is the owner's explicit action */}
               <section id="block-schedule" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
                 <h3 className="font-semibold mb-3">Schedule</h3>
-                {v.proposed_pending && v.proposed_date && v.status !== "cancelled" && v.status !== "paid" && (
+                {v.proposed_pending && v.proposed_date && !isTerminal && (
                   <p className="text-sm mb-3 rounded-lg bg-sky-50 border border-sky-200 p-3" role="status">
                     Client proposed <strong>{fmtVisitDate(v.proposed_date)}</strong> — awaiting your confirmation.
                     The confirmed date stays until you confirm the new one.
                   </p>
                 )}
-                {(v.visit_confirmed && v.status !== "cancelled" && v.status !== "paid") && !scheduleEditing ? (
+                {(v.visit_confirmed && !isTerminal) && !scheduleEditing ? (
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
@@ -2537,7 +2541,7 @@ const Owner = () => {
                       <Button variant="outline" size="sm" onClick={() => void previewClientView()}>Preview client view (view only)</Button>
                     </div>
                   </div>
-                ) : v.status === "cancelled" || v.status === "paid" ? (
+                ) : isTerminal ? (
                   <p className="text-sm text-muted-foreground">This visit is {visitLabel(v.status).toLowerCase()} — confirmation no longer applies.</p>
                 ) : (
                   <div>
@@ -2608,7 +2612,7 @@ const Owner = () => {
                       )}
                     </div>
                     {!assigned && <p className="text-xs text-muted-foreground mt-1">Assignment uses the cleaner’s directory entry — the client gets the date, window, and cleaner in one confirmation email.</p>}
-                    <p className="text-xs text-muted-foreground mt-1">Confirming emails the client the agreed date and window.</p>
+                    <p className="text-sm text-muted-foreground mt-2">Confirm only after the cleaner has accepted the date and arrival window. This sends the customer their confirmation email.</p>
                     <details className="mt-3">
                       <summary className="text-sm underline text-muted-foreground cursor-pointer">More scheduling options</summary>
                       <div className="flex flex-wrap gap-2 mt-2">
@@ -2888,7 +2892,11 @@ const Owner = () => {
                 <h3 className="font-semibold mb-3">Payment</h3>
                 <p className="text-sm">
                   {money(v.amount_cents)}
-                  {v.paid_at
+                  {v.status === "refunded"
+                    ? " · Refunded"
+                    : v.charge_waived
+                      ? " · Charge waived — no payment due"
+                    : v.paid_at
                     ? ` · Paid ${fmtDateET(v.paid_at)}`
                     : noStripeCustomer
                       ? " · No Stripe customer — no card can be charged"
@@ -2909,13 +2917,18 @@ const Owner = () => {
                 {autoChargeAt && (
                   <p className="text-sm mt-1">
                     {Date.parse(autoChargeAt) > Date.now()
-                      ? <>Auto-charge at {fmtDateTimeET(autoChargeAt)} if the client stays silent — an open issue blocks it.</>
-                      : "Auto-charge window passed."}
+                      ? <>Review window ends {fmtDateTimeET(autoChargeAt)}. If there is no response, charging can start at the next scheduled billing time.</>
+                      : "The review window has ended. Automatic charging can run at the next scheduled billing time."}
                   </p>
+                )}
+                {!isTerminal && !v.charge_waived && v.issue_ever && (
+                  <p className="text-sm mt-1">Automatic charging is blocked for this visit. Payment requires the customer’s approval after the issue is resolved.</p>
                 )}
                 {paymentFailed && (
                   <p className="text-sm text-destructive mt-1">
-                    Payment failed — check the saved card, then retry from the customer’s report page or charge again below.
+                    {v.payment_requires_action
+                      ? "The bank needs the customer to confirm their card. Ask them to open their report and approve payment; you cannot complete this for them."
+                      : "Payment failed — ask the customer to check their card and retry from their report page."}
                   </p>
                 )}
                 <details className="mt-2">
@@ -2934,7 +2947,7 @@ const Owner = () => {
                       delete_card action, now reachable from the panel.
                       The result (including a Stripe error) is shown
                       by runAction, never swallowed. */}
-                  {!noStripeCustomer && stripeState === "card_ready" && (
+                  {!noStripeCustomer && (stripeState === "card_ready" || (v.card_confirmed && cardMethod === "none")) && (
                     <Button variant="outline" size="sm" className="mt-3 ml-2" disabled={!!acting} onClick={() => {
                       void (async () => {
                         if (!(await askConfirm("Detach card", "Detach the saved card for this booking? The client will need to save a new card before any charge.", "Detach card"))) return;
@@ -2948,7 +2961,7 @@ const Owner = () => {
                   <div className="mt-2">
                     <Button
                       variant="outline"
-                      disabled={v.can_charge === false}
+                      disabled={!!acting || isTerminal || v.can_charge !== true}
                       onClick={() => {
                         // B5: Charge is a real charge — one click must
                         // never fire it. Amount + client name in the

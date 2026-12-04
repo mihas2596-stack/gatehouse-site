@@ -15,6 +15,8 @@ const CUST_ID = "cus_ra18_1";
 type Row = Record<string, unknown>;
 
 let rows: Row[];
+let events: Row[];
+let resendBodies: Map<string, string>;
 let resendPosts: { key: string | null; id: string }[];
 let resendByKey: Map<string, string>;
 let deliveredCount: number;
@@ -71,6 +73,7 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     const headers = (init?.headers ?? {}) as Record<string, string>;
     const key = headers["Idempotency-Key"] ?? headers["idempotency-key"] ?? null;
     if (key && resendByKey.has(key)) {
+      if (resendBodies.get(key) !== String(init?.body)) return res(409, { error: "same key, different body" });
       // Idempotent replay: the original message, no new delivery.
       const id = resendByKey.get(key)!;
       resendPosts.push({ key, id });
@@ -79,6 +82,7 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     resendSeq += 1;
     const id = `email_${resendSeq}`;
     if (key) resendByKey.set(key, id);
+    if (key) resendBodies.set(key, String(init?.body));
     deliveredCount += 1;
     resendPosts.push({ key, id });
     return res(200, { id });
@@ -86,6 +90,15 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
 
   if (host.includes("supabase")) {
     const table = u.pathname.split("/").pop() ?? "";
+    if (table === "gh_events") {
+      if (method === "POST") {
+        const body = JSON.parse(String(init?.body));
+        const saved = { ...body, id: events.length + 1, created_at: new Date().toISOString() };
+        events.push(saved);
+        return res(201, [saved]);
+      }
+      return res(200, events.filter(event => matchRow(event, u)));
+    }
     if (method === "GET" && table === "gh_visits") {
       const out = rows.filter((r) => matchRow(r, u));
       const limit = u.searchParams.get("limit");
@@ -121,6 +134,7 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   rows = [{ id: ROW_ID, booking_id: BID, visit_no: 1, receipt_email_id: null }];
+  events = []; resendBodies = new Map();
   resendPosts = []; resendByKey = new Map(); deliveredCount = 0; resendSeq = 0;
   blockResend = null; resendReached = false;
   failClaimPatch = false; failFinalWrite = false;

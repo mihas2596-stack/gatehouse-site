@@ -62,6 +62,7 @@ type CleanerView = {
   // was filed. Task 4: the re-clean has its own cleaner and status.
   reclean?: { date: string; note: string; cleaner_name?: string; status?: string } | null;
   client_issue?: { reason: string; room: string; source: string } | null;
+  degraded?: boolean;
   error?: string;
 };
 
@@ -74,6 +75,7 @@ const Cleaner = () => {
   const [ct] = useState<string>(() => resolveLinkToken("ct", "gh_cleaner_ct", searchParams.toString()));
   const [data, setData] = useState<CleanerView | null>(null);
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState(false);
   const [openRoom, setOpenRoom] = useState<string | null | undefined>(undefined);
   // Item 10: opening a room scrolls it to the top of the screen (with
   // an offset under the sticky header), so the cleaner starts at the
@@ -183,11 +185,14 @@ const Cleaner = () => {
         // "This link doesn't work" for a mere network hiccup.
         if (!dataLoaded.current || err === "link_expired" || err === "invalid_link" || err === "db_not_configured") {
           setError(err);
+        } else {
+          setRefreshError(true);
         }
         return;
       }
       dataLoaded.current = true;
       setError("");
+      setRefreshError(j.degraded === true);
       setData(j);
       setLastUpdated(new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }));
       // Photo uploads refresh the page data too. A response started before
@@ -203,7 +208,10 @@ const Cleaner = () => {
       setPhotos(j.photos ?? []);
     } catch {
       // Same as above: a failed refetch never wipes a loaded page.
-      if (id === loadId.current && !dataLoaded.current) setError("load_failed");
+      if (id === loadId.current) {
+        if (!dataLoaded.current) setError("load_failed");
+        else setRefreshError(true);
+      }
     }
   }, [ct, searchParams, saver]);
 
@@ -389,6 +397,10 @@ const Cleaner = () => {
       setSubmitError("Photos are still uploading — please wait until they finish, then press Finish again.");
       return;
     }
+    if (Object.values(uploads).some((u) => u.status === "error")) {
+      setSubmitError("A photo still needs attention. Retry it, or dismiss it if you don't want to include it.");
+      return;
+    }
     // MA-03: nothing to submit when the visit has no rooms at all —
     // the Finish button is disabled then, but never send an empty
     // report from here either.
@@ -548,6 +560,7 @@ const Cleaner = () => {
   }
 
   const v = data.visit;
+  const workDate = data.reclean?.date || v.date;
   // Unconfirmed visits are read-only: the cleaner may look, but no
   // photos, checklist edits, or submit until the owner confirms. The
   // server enforces the same gate, so this is display, not security.
@@ -560,7 +573,7 @@ const Cleaner = () => {
   // YYYY-MM-DD strings, mirroring the server gate in api/cleaner.ts.
   // The server enforces the same gate, so this is display, not security.
   const isFutureVisit = (() => {
-    const d = v.date;
+    const d = workDate;
     if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     return d > today;
@@ -584,6 +597,7 @@ const Cleaner = () => {
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
   const waitingForOwner = checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
+  const failedUploadCount = Object.values(uploads).filter((u) => u.status === "error").length;
   // Cabinets audit (fix 2): once the report is submitted the
   // "arrival window to be agreed" is stale history — show the date
   // alone instead of a window that will never be agreed.
@@ -607,7 +621,7 @@ const Cleaner = () => {
           <VisitGuide />
         </div>
         <p className="text-lg text-foreground">
-          {`${fmtDate(v.date)}${windowLabel ? ` · ${windowLabel}` : ""}`}
+          {`${fmtDate(workDate)}${windowLabel && !data.reclean ? ` · ${windowLabel}` : ""}`}
         </p>
         {v.service && <p className="text-muted-foreground break-words">{`${v.service}${(v.client_name ?? v.client_first_name) ? ` · for ${v.client_name ?? v.client_first_name}` : ""}`}</p>}
         {/* B: the visit has not happened yet — the report can be sent
@@ -615,7 +629,7 @@ const Cleaner = () => {
             this notice explains why Finish stays disabled. */}
         {isFutureVisit && (
           <p className="text-base font-medium rounded-lg border border-border bg-muted p-3 mt-3" role="status">
-            {`This visit is on ${fmtDate(v.date)} — you can send the report after the visit.`}
+            {`This ${data.reclean ? "re-clean" : "visit"} is on ${fmtDate(workDate)} — you can send the report after the visit.`}
           </p>
         )}
         {import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && searchParams.get("pv") !== "1" && <details className="my-3">
@@ -646,6 +660,9 @@ const Cleaner = () => {
             </button>
           </p>
         )}
+        {refreshError && <p className="mt-3 rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-base" role="alert">
+          We couldn't refresh all visit details. Your saved work is still here. Refresh before relying on the date or entry instructions; if it still fails, call Gatehouse.
+        </p>}
         {data.cancelled === true && (
           <div className="rounded-xl border border-border bg-muted p-4 mt-4" role="status">
             <p className="font-semibold">This visit was cancelled.</p>
@@ -664,7 +681,7 @@ const Cleaner = () => {
         {data.confirmed === false && (
           <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-4 mt-4">
             <p className="text-base font-semibold">Visit awaiting confirmation</p>
-            <p className="text-base text-muted-foreground">Wait for confirmation before traveling. Photos and sending unlock after confirmation.</p>
+            <p className="text-base text-muted-foreground">Reply to Gatehouse’s job offer to accept or decline. Opening this link does not accept the job. Wait for confirmation before traveling. Photos and sending unlock after confirmation.</p>
           </div>
         )}
 
@@ -677,6 +694,7 @@ const Cleaner = () => {
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
           <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
           <p className="text-sm text-muted-foreground">Bring your supplies. Check entry, pet notes, and photo restrictions before you leave.</p>
+          <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>
@@ -804,7 +822,7 @@ const Cleaner = () => {
             never used for marketing without separate consent.
           </p>
           <p className="text-base text-muted-foreground mt-2">
-            Take one clear after photo of each room you cleaned where photos are allowed. Use a before photo only for damage you found before cleaning.
+            Take one clear after photo of each room you cleaned where photos are allowed. If you find damage before cleaning, contact Gatehouse before working in that area.
           </p>
         </details>
 
@@ -986,17 +1004,20 @@ const Cleaner = () => {
               {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
               {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</button></p>)}
               {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
-              {allRoomsReady && !uploadingCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
+              {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
+              {allRoomsReady && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || waitingForOwner} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {busy
                 ? "Sending report…"
                 : isFutureVisit
-                  ? `Finish unlocks on ${fmtDateShort(v.date)}`
+                  ? `Finish unlocks on ${fmtDateShort(workDate)}`
                   : uploadingCount > 0
                     ? "Uploading photos…"
+                    : failedUploadCount > 0
+                      ? "Review failed photos"
                     : saveState === "stale" || submitStale
                       ? "Reload checklist before sending"
                       : waitingForOwner

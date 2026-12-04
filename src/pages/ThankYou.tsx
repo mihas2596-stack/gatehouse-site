@@ -1,3 +1,4 @@
+import { requestJson } from "@/lib/requestJson";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -110,8 +111,10 @@ const ThankYou = () => {
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState(false);
   const slowTimer = useRef<number | null>(null);
+  const statusRequest = useRef(0);
 
   const checkCard = useCallback(() => {
+    const request = ++statusRequest.current;
     if (!bt) {
       setCard({ kind: "needed" });
       return;
@@ -121,9 +124,10 @@ const ThankYou = () => {
     slowTimer.current = window.setTimeout(() => {
       setCard((c) => (c.kind === "checking" ? { kind: "checking", slow: true } : c));
     }, 8000);
-    fetch(`/api/card-status?bt=${encodeURIComponent(bt)}`)
-      .then((r) => r.json())
-      .then((data: { booking?: CardStatusBooking | null }) => {
+    requestJson<{ ok?: boolean; booking?: CardStatusBooking | null }>(`/api/card-status?bt=${encodeURIComponent(bt)}`)
+      .then(({ response, data }) => {
+        if (request !== statusRequest.current) return;
+        if (response.ok === false || data.ok === false) throw new Error("status_unavailable");
         if (slowTimer.current) window.clearTimeout(slowTimer.current);
         const b = data.booking ?? null;
         setStatusBooking(b);
@@ -144,6 +148,7 @@ const ThankYou = () => {
         }
       })
       .catch(() => {
+        if (request !== statusRequest.current) return;
         if (slowTimer.current) window.clearTimeout(slowTimer.current);
         setCard({ kind: "unknown" });
       });
@@ -153,6 +158,7 @@ const ThankYou = () => {
     if (!isBooking) return;
     checkCard();
     return () => {
+      statusRequest.current += 1;
       if (slowTimer.current) window.clearTimeout(slowTimer.current);
     };
   }, [checkCard, isBooking]);
@@ -167,12 +173,11 @@ const ThankYou = () => {
     setConfirmError(false);
     setConfirmUnavailable(false);
     try {
-      const res = await fetch("/api/card-status", {
+      const { response: res, data } = await requestJson<{ ok?: boolean; error?: string }>("/api/card-status", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bt, action: "confirm_card", ...(selectedCard ? { payment_method_id: selectedCard } : {}) }),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
       if (res.ok && data.ok) {
         setCard((c) => (c.kind === "choice" ? { kind: "saved", booking: c.booking } : c));
         // P1-1: the same gh_card_saved event SaveCard fires on an
@@ -202,12 +207,11 @@ const ThankYou = () => {
     setStarting(true);
     setStartError(false);
     try {
-      const res = await fetch("/api/create-checkout-session", {
+      const { response: res, data } = await requestJson<{ ok?: boolean; url?: string; error?: string }>("/api/create-checkout-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bt, ...(setupAttempt ? { request_id: setupAttempt } : {}) }),
       });
-      const data = (await res.json()) as { ok?: boolean; url?: string; error?: string };
       if (res.ok && data.ok && typeof data.url === "string") {
         window.location.href = data.url;
         return;
@@ -356,8 +360,11 @@ const ThankYou = () => {
   if (card.kind === "cancelled" || card.kind === "unknown") {
     return shell(<div className="text-center">
       <h1 className="font-heading text-3xl font-bold mb-4">{card.kind === "cancelled" ? "This visit is cancelled" : "We couldn’t verify your card status"}</h1>
-      <p className="mb-6 text-lg">{card.kind === "cancelled" ? "No further card step is needed for this visit." : "Your request is saved. Check again before entering your card."}</p>
-      {card.kind === "unknown" && <Button variant="hero" size="lg" onClick={checkCard}>Check again</Button>}
+      <p className="mb-6 text-lg">{card.kind === "cancelled" ? "No further card step is needed for this visit." : "Check again before entering your card. If this link no longer works, open the latest email from Gatehouse or contact us for a new link."}</p>
+      {card.kind === "unknown" && <>
+        <Button variant="hero" size="lg" onClick={checkCard}>Check again</Button>
+        <p className="mt-6"><a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a></p>
+      </>}
       <p className="mt-6"><Link reloadDocument className="underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link></p>
     </div>);
   }

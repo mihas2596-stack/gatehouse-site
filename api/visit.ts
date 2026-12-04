@@ -258,7 +258,7 @@ function buildEffectiveMeta(row: BookingRow, events: BookingEvent[], paymentMeth
   // one. A later confirmation wins over an older decline.
   const declined = isVisitDateDeclined(proposedEv, confirmEv);
   // M5: surface a failed charge after reload, like api/report.ts.
-  const failedEv = latestEvent(events, "payment_failed");
+  const failedEv = events.find((event) => event.event === "payment_failed" || event.event === "payment_requires_action") ?? null;
   const succeededEv = latestEvent(events, "payment_succeeded");
   const paymentFailed = Boolean(
     failedEv && (!succeededEv || succeededEv.created_at < failedEv.created_at),
@@ -291,6 +291,7 @@ function buildEffectiveMeta(row: BookingRow, events: BookingEvent[], paymentMeth
   // already flips it to card_ready once a card exists.
   const baseState = row.status === "cancelled" ? "cancelled"
     : row.status === "paid" ? "paid"
+    : row.status === "refunded" ? "refunded"
     : cancelledEv ? "cancelled"
     : issueOpen ? "issue_open"
     : paymentFailed ? "payment_failed"
@@ -1105,6 +1106,17 @@ export default async function handler(req: Req, res: Res) {
         res.status(409).json({ requestId, ok: false, error: "report_already_sent" });
         return;
       }
+      if (!alreadyConfirmed && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(visitDateStartNYMs(date)))) {
+        res.status(400).json({ requestId, ok: false, error: "bad_date" });
+        return;
+      }
+      // An offered date can expire while an email or page stays open.
+      // Replaying an existing agreement remains safe, but never create
+      // a new confirmation for a date that has already passed.
+      if (!alreadyConfirmed && date < todayInNewYork(Date.now())) {
+        res.status(409).json({ requestId, ok: false, error: "date_in_past" });
+        return;
+      }
       if (!alreadyConfirmed) {
         if (state !== "date_declined" || !alts.includes(date)) {
           res.status(409).json({ requestId, ok: false, error: "date_not_offered" });
@@ -1188,6 +1200,10 @@ export default async function handler(req: Req, res: Res) {
         res.status(409).json({ requestId, ok: false, error: "cannot_reschedule_now" });
         return;
       }
+      if (meta["gh_proposed_pending"] === "1" && meta["gh_proposed_date"] === date) {
+        res.status(200).json({ ...view(), already: true });
+        return;
+      }
       // V2: a proposal does NOT clear the agreed date. The confirmed
       // date stays the agreement until the owner confirms the new one;
       // the proposal travels separately (gh_proposed_date + the
@@ -1211,7 +1227,12 @@ export default async function handler(req: Req, res: Res) {
         ...(resetDeclined ? confirmedSchedule(null, {}) : {}),
         gh_state: "card_ready", gh_proposed_date: date, gh_proposed_pending: "1",
       });
-      if (row) await logEvent(row.id, payload.bid, "client", "date_proposed", { date });
+      // The proposal is read from this journal after refresh. A Stripe
+      // mirror alone is not a saved request for a booking with a DB row.
+      if (row && !await logEventStrict(row.id, payload.bid, "client", "date_proposed", { date })) {
+        res.status(503).json({ requestId, ok: false, error: "proposal_not_saved" });
+        return;
+      }
       await notify(`New date proposed — booking ${payload.bid}`, `The client proposed a new date: ${date} (booking ${payload.bid}). Confirm or decline it in the dashboard flow.`, false);
       res.status(200).json({ ...view(), proposed_date: date, notification_email_sent: !notificationFailed });
       return;
@@ -1336,7 +1357,7 @@ export default async function handler(req: Req, res: Res) {
       // The fee is still recorded and due; the owner follows up.
       const hasCard = Boolean(meta["gh_payment_method"]);
       await notify(
-        scope === "stop" ? "Your recurring cleanings are cancelled" : "Your visit is cancelled",
+        scope === "stop" ? "Visit cancelled — repeat-visit stop requested" : "Your visit is cancelled",
         `Hi ${(customer.name || "").trim().split(/\s+/)[0] || "there"},\n\n${scopeText}\n` +
           (fee > 0
             ? hasCard

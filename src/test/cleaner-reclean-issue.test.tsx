@@ -49,7 +49,7 @@ describe("re-clean banner (idea 4)", () => {
     fixture = makeView({ reclean: { date: "2026-11-18", note: "Come back and redo the kitchen floor." } });
     open();
     expect(await screen.findByText(/Re-clean agreed for/)).toBeInTheDocument();
-    expect(screen.getByText(/Wednesday, November 18/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Wednesday, November 18/)).toHaveLength(2);
     expect(screen.getByText("Come back and redo the kitchen floor.")).toBeInTheDocument();
   });
 
@@ -57,6 +57,15 @@ describe("re-clean banner (idea 4)", () => {
     open();
     await screen.findByRole("heading", { name: "Your cleaning job" });
     expect(screen.queryByText(/Re-clean agreed/)).not.toBeInTheDocument();
+  });
+
+  it("uses the re-clean date for Finish instead of the original visit date", async () => {
+    fixture = makeView({ reclean: { date: "2099-12-10", note: "Fix the kitchen floor." } });
+    fixture.visit.date = "2026-11-10";
+    open();
+    expect(await screen.findByRole("button", { name: "Finish unlocks on Dec 10" })).toBeDisabled();
+    expect(screen.getByText(/This re-clean is on/)).toBeVisible();
+    expect(screen.queryByText(/7–11 AM/)).not.toBeInTheDocument();
   });
 });
 

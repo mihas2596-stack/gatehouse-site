@@ -1,4 +1,5 @@
 import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_delivery.js";
+import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
@@ -286,6 +287,7 @@ export async function sendShortClientEmail(opts: {
   buttonLabel: string;
   buttonAnchor?: string;
   buttonUrl?: string;
+  paymentFailureVisitId?: string | null;
 }): Promise<boolean> {
   const key = process.env["RESEND_API_KEY"];
   const email = (opts.customer.email ?? "").trim();
@@ -300,19 +302,22 @@ export async function sendShortClientEmail(opts: {
   const link = opts.buttonUrl ?? `${gatehouseSiteOrigin()}/visit?bt=${visitToken}${opts.buttonAnchor ?? ""}`;
   const bodyText = opts.lines.join("\n\n");
   try {
+    const body = JSON.stringify({
+      from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
+      to: [email], reply_to: "hello@gatehousehomecleaning.com", subject: opts.subject,
+      text: `Hi ${firstName},\n\n${opts.heading}.\n\n${bodyText}\n\n${opts.buttonLabel}:\n${link}\n\n` +
+        `Questions? Email hello@gatehousehomecleaning.com.\n\nGatehouse Home Cleaning\n`,
+      html: emailDocument({ firstName, heading: opts.heading, paragraphs: opts.lines, action: { url: link, label: opts.buttonLabel } }),
+    });
+    if (opts.paymentFailureVisitId !== undefined) {
+      const sent = await sendPreparedClientEmail({ secretKey: opts.secretKey, providerKey: key,
+        bookingId: opts.bookingId, visitId: opts.paymentFailureVisitId, kind: "payment_failed", body });
+      return sent.ok;
+    }
     const resp = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
-        to: [email],
-        reply_to: "hello@gatehousehomecleaning.com",
-        subject: opts.subject,
-        text:
-          `Hi ${firstName},\n\n${opts.heading}.\n\n${bodyText}\n\n${opts.buttonLabel}:\n${link}\n\n` +
-          `Questions? Email hello@gatehousehomecleaning.com.\n\nGatehouse Home Cleaning\n`,
-        html: emailDocument({ firstName, heading: opts.heading, paragraphs: opts.lines, action: { url: link, label: opts.buttonLabel } }),
-      }),
+      body,
       signal: AbortSignal.timeout(15000),
     });
     return resp.ok;
@@ -331,11 +336,12 @@ export async function sendPaymentFailedEmailOnce(
 ): Promise<boolean> {
   const key = process.env["RESEND_API_KEY"];
   if (!key || !dbConfigured()) return false;
-  const prior = await dbSelect<{ id: string }>(
+  const prior = await dbSelectStrict<{ id: string }>(
     "gh_events",
     `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.payment_failed_email&limit=1`,
   );
-  if (prior.length > 0) return true;
+  if (!prior.ok) return false;
+  if (prior.rows.length > 0) return true;
   const custRes = await stripeGet(secretKey, `/customers/${customerId}`);
   const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
   const custEmail = contact.email;
@@ -353,6 +359,7 @@ export async function sendPaymentFailedEmailOnce(
     ],
     buttonLabel: "Your visit",
     buttonAnchor: "#report",
+    paymentFailureVisitId: visitId,
   });
   if (ok) await logEvent(visitId, bookingId, "system", "payment_failed_email", {});
   return ok;
@@ -481,16 +488,8 @@ async function sendReceiptAfterClaim(
   });
   const reportLink = `${gatehouseSiteOrigin()}/report?bt=${reportToken}`;
   try {
-    const resp = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-        // Stable per booking: a retry after an ambiguous outcome
-        // (request sent, response lost) replays the original message
-        // instead of emailing a second receipt.
-        "Idempotency-Key": `gh-receipt-${bookingId}`,
-      },
+    const sent = await sendPreparedClientEmail({
+      secretKey, providerKey: key, bookingId, visitId: rowId, kind: "receipt",
       body: JSON.stringify({
         from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
         to: [custEmail],
@@ -503,10 +502,9 @@ async function sendReceiptAfterClaim(
           `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
           `Gatehouse Home Cleaning\n`,
       }),
-      signal: AbortSignal.timeout(15000),
     });
-    if (!resp.ok) return false;
-    const j = (await resp.json()) as { id?: string };
+    if (!sent.ok) return false;
+    const j = { id: sent.id };
     if (typeof j.id === "string" && j.id) {
       if (customerId) await stripePost(secretKey, `/customers/${customerId}`, {
         "metadata[gh_receipt_email_id]": j.id,
@@ -1383,7 +1381,8 @@ export default async function handler(req: Req, res: Res) {
         }
         if (parsed.data.active !== undefined) patch["active"] = parsed.data.active;
         if (Object.keys(patch).length === 0) return json(400, { ok: false, error: "nothing_to_update" });
-        const ok = await dbUpdate("gh_cleaners", `id=eq.${encodeURIComponent(cleanerId)}`, patch);
+        // The roster schema has created_at, but no updated_at column.
+        const ok = await dbUpdate("gh_cleaners", `id=eq.${encodeURIComponent(cleanerId)}`, patch, { touchUpdatedAt: false });
         if (!ok) return json(502, { ok: false, error: "db_error" });
         return json(200, { ok: true, cleaner: { ...existing, ...patch } });
       }
@@ -4495,17 +4494,33 @@ export default async function handler(req: Req, res: Res) {
       // metadata pointer, which may describe another booking's card.
       // Detaching the wrong card would unbind a card that belongs to a
       // different visit.
-      const pm = confirmedPaymentMethodId(events) ?? "";
+      if (!row) return json(404, { ok: false, error: "visit_not_found" });
+      // Card activity must not fall out of the general 60-event window.
+      const cardEvents = await dbSelectStrict<BookingEvent>("gh_events",
+        `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.card_confirmed&order=created_at.desc,id.desc&limit=1`);
+      if (!cardEvents.ok) return json(502, { ok: false, error: "db_unreadable" });
+      const pm = confirmedPaymentMethodId(cardEvents.rows) ?? "";
       if (!pm) {
         return json(409, { ok: false, error: "no_card_for_booking" });
       }
+      const removals = await dbSelectStrict<BookingEvent>("gh_events",
+        `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.card_removed&detail->>payment_method_id=eq.${encodeURIComponent(pm)}&created_at=gte.${encodeURIComponent(cardEvents.rows[0].created_at)}&limit=1`);
+      if (!removals.ok) return json(502, { ok: false, error: "db_unreadable" });
+      if (removals.rows.length > 0) return json(200, { ok: true, card_deleted: true, already: true });
       {
-        const det = await stripePost(STRIPE_SECRET_KEY, `/payment_methods/${pm}/detach`, {});
+        const det = await stripePost(STRIPE_SECRET_KEY, `/payment_methods/${pm}/detach`, {}, `gh-detach-${bookingId}-${pm}`);
         if (!det.ok) {
-          logErr("delete_card", `stripe ${det.status}`);
-          return json(502, { ok: false, error: "stripe_error" });
+          // Recover a successful detach whose journal write failed, even
+          // after Stripe's idempotency retention window has elapsed.
+          const current = await stripeGet(STRIPE_SECRET_KEY, `/payment_methods/${pm}`);
+          if (!current.ok || current.data["id"] !== pm || current.data["customer"] !== null) {
+            logErr("delete_card", `stripe ${det.status}`);
+            return json(502, { ok: false, error: "stripe_error" });
+          }
         }
       }
+      const recorded = await logEventStrict(row.id, bookingId, "owner", "card_removed", { payment_method_id: pm });
+      if (!recorded) return json(503, { ok: false, card_deleted: true, error: "card_removal_not_recorded" });
       // C6: with the card gone, "card_ready" would be a lie the panel
       // keeps showing — drop that state back to awaiting_card. Any
       // other state (approved, paid, ...) is left alone: detaching a

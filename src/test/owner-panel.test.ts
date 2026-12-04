@@ -79,8 +79,11 @@ beforeEach(() => {
         out = out.filter((e) => ids.includes(e.visit_id));
       }
       if (qEv && qEv.startsWith("eq.")) out = out.filter((e) => e.event === decodeURIComponent(qEv.slice(3)));
+      if (qEv && qEv.startsWith("in.(")) out = out.filter((e) => qEv.slice(4, -1).split(",").includes(e.event));
       out = out.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-      return okRes(out);
+      const offset = Number(u.searchParams.get("offset") ?? 0);
+      const limit = Number(u.searchParams.get("limit") ?? out.length);
+      return okRes(out.slice(offset, offset + limit));
     }
     return { ok: false, status: 404, json: async () => ({}), text: async () => "{}" };
   }));
@@ -105,6 +108,14 @@ const list = async () => {
 };
 
 describe("O3: payment_failed is current, not historical", () => {
+  it("surfaces card confirmation required and clears it after a successful payment", async () => {
+    events = [ev("payment_requires_action", {}, hoursAgo(1))];
+    expect((await detail()).body.visit).toMatchObject({ payment_failed: true, payment_requires_action: true });
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject({ payment_failed: true, payment_requires_action: true });
+    events.push(ev("payment_succeeded", {}, hoursAgo(0)));
+    expect((await detail()).body.visit).toMatchObject({ payment_failed: false, payment_requires_action: false });
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject({ payment_failed: false, payment_requires_action: false });
+  });
   it("a lone failure lights up", async () => {
     events = [ev("payment_failed", {}, hoursAgo(1))];
     const r = await detail();
@@ -156,6 +167,12 @@ describe("O5: opened binds to the current issuance", () => {
 });
 
 describe("O4: can_charge follows the payment basis", () => {
+  it.each(["paid", "refunded", "cancelled"])("never offers another charge for a %s visit", async (status) => {
+    rows = [makeRow({ status })];
+    events = [ev("report_approved", {}, hoursAgo(1))];
+    const r = await detail();
+    expect((r.body.visit as Row).can_charge).toBe(false);
+  });
   it("client approval is a basis", async () => {
     rows = [makeRow({ report_sent_at: hoursAgo(5) })];
     events = [ev("report_approved", {}, hoursAgo(1))];
@@ -172,6 +189,79 @@ describe("O4: can_charge follows the payment basis", () => {
     events = [];
     const r = await detail();
     expect((r.body["visit"] as Row)["can_charge"]).toBe(true);
+  });
+});
+
+describe("owner state survives long visit histories", () => {
+  it("removes the saved-card signal after a detach and restores it for a new card", async () => {
+    events = [
+      ev("card_removed", { payment_method_id: "pm_old" }, hoursAgo(1)),
+      ev("card_confirmed", { payment_method_id: "pm_old" }, hoursAgo(2)),
+    ];
+    expect((await detail()).body.visit).toMatchObject({ card_confirmed: false });
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject({ card_confirmed: false });
+    events.push(ev("card_confirmed", { payment_method_id: "pm_new" }, hoursAgo(0)));
+    expect((await detail()).body.visit).toMatchObject({ card_confirmed: true });
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject({ card_confirmed: true });
+  });
+
+  it("a delayed removal of the old card does not clear a replacement card", async () => {
+    events = [
+      ev("card_removed", { payment_method_id: "pm_old" }, hoursAgo(0)),
+      ev("card_confirmed", { payment_method_id: "pm_new" }, hoursAgo(1)),
+    ];
+    expect((await detail()).body.visit).toMatchObject({ card_confirmed: true });
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject({ card_confirmed: true });
+  });
+  it("keeps scheduling, card and approval signals older than the activity window", async () => {
+    rows = [makeRow({ report_sent_at: hoursAgo(5), visit_date: "2026-01-01" })];
+    events = [
+      ...Array.from({ length: 501 }, (_, index) => ev("photo_uploaded", { index }, hoursAgo(index / 1000))),
+      ev("report_approved", {}, hoursAgo(1)),
+      ev("visit_confirmed", { date: "2026-01-01" }, hoursAgo(6)),
+      ev("card_confirmed", {}, hoursAgo(7)),
+      ev("request_approved", {}, hoursAgo(8)),
+    ];
+    const r = await detail();
+    expect(r.code).toBe(200);
+    expect(r.body.visit).toMatchObject({ visit_confirmed: true, card_confirmed: true, request_approved: true, can_charge: true });
+    expect(r.body.events).toHaveLength(100);
+  });
+
+  it("a declined date no longer appears confirmed in either view", async () => {
+    events = [
+      ev("date_proposed", { alt_dates: "2027-01-20" }, hoursAgo(1)),
+      ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(2)),
+    ];
+    expect(((await detail()).body.visit as Row).visit_confirmed).toBe(false);
+    expect(((await list()).body.visits as Row[])[0].visit_confirmed).toBe(false);
+  });
+
+  it("surfaces a customer date request while preserving the current confirmation", async () => {
+    events = [
+      ev("date_proposed", { date: "2027-01-20" }, hoursAgo(1)),
+      ev("visit_confirmed", { date: "2027-01-15" }, hoursAgo(2)),
+    ];
+    const expected = { visit_confirmed: true, proposed_pending: true, proposed_date: "2027-01-20" };
+    expect((await detail()).body.visit).toMatchObject(expected);
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject(expected);
+  });
+
+  it("shows the current post-payment complaint instead of a prior resolved complaint", async () => {
+    rows = [makeRow({ status: "paid", issue_open: true })];
+    events = [
+      ev("postpay_issue", { reason: "A newer problem", room: "Kitchen" }, hoursAgo(1)),
+      ev("issue_resolved", {}, hoursAgo(2)),
+      ev("issue_opened", { reason: "An older problem", room: "Bedroom" }, hoursAgo(3)),
+    ];
+    expect(((await list()).body.visits as Row[])[0]).toMatchObject({ issue_reason: "A newer problem", issue_room: "Kitchen" });
+  });
+
+  it("detail retains the same review deadline as the list", async () => {
+    const listed = ((await list()).body.visits as Row[])[0];
+    const opened = (await detail()).body.visit as Row;
+    expect(opened.auto_charge_deadline).toBe(listed.auto_charge_deadline);
+    expect(opened.auto_charge_deadline).not.toBeNull();
   });
 });
 

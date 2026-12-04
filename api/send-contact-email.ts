@@ -1171,6 +1171,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         alreadyNotified = prior.length > 0;
       }
       if (alreadyNotified) {
+        ownerEmailSent = true;
         log("owner_notification", "already_sent");
       } else {
         try {
@@ -1217,7 +1218,20 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
     // Step: client autoresponse (errors surface intentionally)
     const emailValid = !!email && EMAIL_RE.test(email);
     let customerEmailSent = false;
-    if (emailValid) {
+    let customerDeliveryKnown = true;
+    // A lost booking response can be retried after the provider's dedup
+    // window. Keep a delivered confirmation successful and do not send
+    // it again. Failed sends remain eligible for recovery. An unreadable
+    // journal is not proof that a send failed: keep the visit, skip mail.
+    if (emailValid && visitRowId) {
+      const confirmations = await dbSelectStrict<{ detail?: { sent?: unknown } }>(
+        "gh_events",
+        `visit_id=eq.${encodeURIComponent(visitRowId)}&event=eq.customer_confirmation&order=created_at.desc&limit=100`,
+      );
+      customerDeliveryKnown = confirmations.ok;
+      customerEmailSent = confirmations.rows.some((event) => event.detail?.sent === true);
+    }
+    if (emailValid && customerDeliveryKnown && !customerEmailSent) {
       try {
         const firstName = firstNameOf(name);
 
@@ -1339,7 +1353,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         logErr("customer_confirmation", err);
       }
     } else {
-      log("customer_confirmation", "skipped_no_email");
+      log("customer_confirmation", !emailValid ? "skipped_no_email" : customerEmailSent ? "already_sent" : "delivery_history_unavailable");
     }
 
     // N23: the response carries the server-verified totals, so the
