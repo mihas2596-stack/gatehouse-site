@@ -22,7 +22,7 @@ let tables: Record<string, Row[]>;
 let customers: Row[], sessions: Row[], intents: Row[], emails: Row[];
 let unknownRequests: string[], uploads: Set<string>;
 let cardsSaved: boolean, failReportEmail: boolean;
-let paymentOutcome: "succeeded" | "requires_action";
+let paymentOutcome: "succeeded" | "requires_action" | "requires_payment_method";
 let seq = 0;
 
 function reply(data: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -145,8 +145,17 @@ async function providerFetch(input: string | URL | Request, init: RequestInit = 
       const old = intents.find(i => i.idem === idem);
       if (old) return reply(old);
       const intent = { ...Object.fromEntries(params), id: `pi_fixture_${intents.length}`, status: paymentOutcome, client_secret: "pi_fixture_secret", amount: Number(params.get("amount")), created: Math.floor(Date.now() / 1000), metadata: {}, idem };
+      if (paymentOutcome === "requires_payment_method") Object.assign(intent, {
+        payment_method: null,
+        last_payment_error: { code: "authentication_required", payment_method: card() },
+      });
       patchMeta(intent, params); intents.push(intent);
       return paymentOutcome === "succeeded" ? reply(intent) : reply({ error: { code: "authentication_required", message: "Fixture challenge", payment_intent: intent } }, 402);
+    }
+    if (/^\/v1\/payment_intents\/[^/]+\/confirm$/.test(path) && method === "POST") {
+      // A pending cardholder challenge belongs in Stripe.js. A blind server
+      // confirmation without its browser parameters is not a challenge retry.
+      return reply({ error: { type: "invalid_request_error", message: "A return_url is required to confirm this PaymentIntent." } }, 400);
     }
     if (path.startsWith("/v1/payment_intents/")) {
       const intent = intents.find(i => i.id === path.split("/").pop());
@@ -364,15 +373,22 @@ describe("isolated real-handler lifecycle", () => {
     expect(intents).toHaveLength(0);
   });
 
-  it("returns a card-authentication action and reconciles the same intent after simulated Stripe completion", async () => {
+  it.each(["requires_action", "requires_payment_method"] as const)("resumes %s authentication on retry and reconciles the same intent after simulated completion", async status => {
     const { bt, publication } = await publishFixtureReport();
-    paymentOutcome = "requires_action";
+    paymentOutcome = status;
     const challenge = await call(report, { bt, action: "approve", seen_publication_id: publication });
     expect(challenge.code).toBe(402);
     expect(challenge.body).toMatchObject({ error: "payment_requires_action", state: "payment_issue", publishable_key: "pk_test_fixture" });
     expect(intents).toHaveLength(1);
     expect(tables.gh_visits[0].status).not.toBe("paid");
     expect((await call(report, undefined, { query: { bt } })).body).toMatchObject({ ok: true, state: "payment_issue", paid: false });
+    const repeated = await call(report, { bt, action: "approve", seen_publication_id: publication });
+    expect(repeated.code).toBe(402);
+    expect(repeated.body).toMatchObject({ error: "payment_requires_action", state: "payment_issue", publishable_key: "pk_test_fixture", client_secret: challenge.body.client_secret, payment_intent: challenge.body.payment_intent });
+    if (status === "requires_payment_method") expect(repeated.body.confirmation_method_id).toBe("pm_fixture");
+    expect(vi.mocked(fetch).mock.calls.filter(([url, init]) => init?.method === "POST" && String(url).endsWith("/confirm"))).toHaveLength(0);
+    expect(intents).toHaveLength(1);
+    expect(tables.gh_visits[0].status).not.toBe("paid");
     // Stripe's challenge UI/webhook is an explicit simulated boundary.
     intents[0].status = "succeeded";
     const settled = await call(report, { bt, action: "approve", seen_publication_id: publication });

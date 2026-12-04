@@ -37,6 +37,12 @@ export type FoundIntent = {
   customer: string | null;
   metadata: Record<string, string>;
   created: number;
+  // Retain only the fields needed to resume this verified intent in Stripe.js.
+  // An off-session authentication failure can leave payment_method null; its
+  // last_payment_error still identifies the card that needs authentication.
+  client_secret?: string;
+  payment_method?: string;
+  authentication_required?: boolean;
 };
 
 export type SearchResult =
@@ -45,6 +51,12 @@ export type SearchResult =
 
 function normalizeIntent(raw: Record<string, unknown>): FoundIntent {
   const meta = (raw["metadata"] as Record<string, string> | undefined) ?? {};
+  const lastError = raw["last_payment_error"] as Record<string, unknown> | undefined;
+  const rawMethod = raw["payment_method"] ?? lastError?.["payment_method"];
+  const method = typeof rawMethod === "string" ? rawMethod
+    : rawMethod && typeof rawMethod === "object" && typeof (rawMethod as Record<string, unknown>)["id"] === "string"
+      ? String((rawMethod as Record<string, unknown>)["id"]) : "";
+  const clientSecret = typeof raw["client_secret"] === "string" ? raw["client_secret"] : "";
   return {
     id: typeof raw["id"] === "string" ? (raw["id"] as string) : "",
     status: typeof raw["status"] === "string" ? (raw["status"] as string) : "",
@@ -53,6 +65,10 @@ function normalizeIntent(raw: Record<string, unknown>): FoundIntent {
     customer: typeof raw["customer"] === "string" ? (raw["customer"] as string) : null,
     metadata: meta,
     created: typeof raw["created"] === "number" ? (raw["created"] as number) : 0,
+    ...(clientSecret ? { client_secret: clientSecret } : {}),
+    ...(method ? { payment_method: method } : {}),
+    ...(lastError?.["code"] === "authentication_required" || lastError?.["decline_code"] === "authentication_required"
+      ? { authentication_required: true } : {}),
   };
 }
 
@@ -305,6 +321,7 @@ export async function confirmIntent(
   piId: string,
   paymentMethod: string,
   idemKey: string,
+  offSession = false,
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const res = await fetch(`${STRIPE_API}/payment_intents/${piId}/confirm`, {
     method: "POST",
@@ -313,7 +330,7 @@ export async function confirmIntent(
       "Content-Type": "application/x-www-form-urlencoded",
       "Idempotency-Key": idemKey,
     },
-    body: new URLSearchParams({ payment_method: paymentMethod }),
+    body: new URLSearchParams({ payment_method: paymentMethod, ...(offSession ? { off_session: "true" } : {}) }),
     signal: AbortSignal.timeout(15000),
   });
   let data: Record<string, unknown> = {};

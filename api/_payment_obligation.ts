@@ -34,7 +34,7 @@ import {
   confirmedDateOf, effectiveVisitDate, isFutureVisitDate,
 } from "./_visit_date.js";
 import {
-  reconcileIntent, confirmIntent, confirmAttemptKey, createChargeKey,
+  reconcileIntent, confirmIntent, confirmAttemptKey, createChargeKey, type FoundIntent,
 } from "./_payment_intent.js";
 
 export type ObligationRow = {
@@ -353,7 +353,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       if ((rec.intent.status === "processing" || rec.intent.status === "requires_capture")) {
         return { outcome: "processing", payment_intent: rec.intent.id };
       }
-      return confirmExisting(rec.intent.id, rec.intent.amount, input.nowMs);
+      return confirmExisting(rec.intent, input.nowMs);
     }
     if (rec.state === "mismatch") {
       return { outcome: "mismatch", error: "payment_intent_mismatch", detail: rec.reason };
@@ -514,7 +514,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
     if ((rec.intent.status === "processing" || rec.intent.status === "requires_capture")) {
       return { outcome: "processing", payment_intent: rec.intent.id };
     }
-    return confirmExisting(rec.intent.id, rec.intent.amount, input.nowMs);
+    return confirmExisting(rec.intent, input.nowMs);
   }
 
   // --- C11: re-check the issue on FRESH data immediately before
@@ -668,7 +668,8 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   // LB-09: the revalidation clock is the charge's threaded nowMs,
   // not Date.now() — the confirm path is testable against fixed
   // hours like the rest of the charge.
-  async function confirmExisting(piId: string, intentAmountCents?: number, nowMs: number = input.nowMs): Promise<ChargeOutcome> {
+  async function confirmExisting(intent: FoundIntent, nowMs: number = input.nowMs, afterLegacyValidationFailure = false): Promise<ChargeOutcome> {
+    const piId = intent.id;
     const revalidation = await (async (): Promise<string | null> => {
       const fr = await loadRow(bookingId);
       if (!fr.ok) return "db_unreadable";
@@ -729,7 +730,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       if ((source === "timer_24h" || fbasis === "timer_rule") && !currentDeliveryProven(fevents, frow.report_sent_at)) {
         return "report_delivery_unconfirmed";
       }
-      if (intentAmountCents !== undefined && intentAmountCents !== amountCents) {
+      if (intent.amount !== amountCents) {
         return "payment_intent_mismatch";
       }
       return null;
@@ -744,16 +745,39 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       await releaseClaim();
       return { outcome: "blocked", error: revalidation };
     }
+    // A cancelled/interrupted browser challenge is still the same payment.
+    // Resume it only for the selected card, after the same fresh gates as a
+    // charge. A changed card must use the normal existing-intent retry below.
+    const needsOnSessionConfirmation = intent.status === "requires_payment_method" && intent.authentication_required === true;
+    if (intent.client_secret && intent.payment_method === paymentMethod &&
+        (intent.status === "requires_action" || needsOnSessionConfirmation)) {
+      return requireAuthentication(piId, intent.status, intent.client_secret, needsOnSessionConfirmation);
+    }
+
     const attempt = confirmAttemptKey(bookingId, piId, paymentMethod, events);
+    // Server retries have no browser return URL. Match CREATE's off-session
+    // mode, with a distinct key because changing the old key's parameters is
+    // an idempotency violation. Recover an unfinished legacy request using
+    // its original key/body first; an unknown result must stay unknown.
+    const history = events.filter(e => (e.event === "payment_confirm_started" || e.event === "payment_confirm_attempt") &&
+      e.detail?.["pi"] === piId && e.detail?.["payment_method"] === paymentMethod)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) ||
+        Number(b.detail?.["attempt"] ?? 0) - Number(a.detail?.["attempt"] ?? 0) ||
+        Number(b.event === "payment_confirm_attempt") - Number(a.event === "payment_confirm_attempt"));
+    const last = history[0];
+    const legacyUnsettled = last && (!last.detail?.["key"] || last.detail["key"] === attempt.key) &&
+      (last.event === "payment_confirm_started" || last.detail?.["outcome"] === "unknown");
+    const offSession = afterLegacyValidationFailure || !legacyUnsettled;
+    const confirmKey = offSession ? `${attempt.key}_off_session_v1` : attempt.key;
     await logEvent(row.id, bookingId, "system", "payment_confirm_started", {
-      pi: piId, attempt: attempt.attempt, key: attempt.key, payment_method: paymentMethod,
+      pi: piId, attempt: attempt.attempt, key: confirmKey, payment_method: paymentMethod, off_session: offSession,
     });
     let res: { ok: boolean; status: number; data: Record<string, unknown> };
     try {
-      res = await confirmIntent(secretKey, piId, paymentMethod, attempt.key);
+      res = await confirmIntent(secretKey, piId, paymentMethod, confirmKey, offSession);
     } catch {
       await logEvent(row.id, bookingId, "system", "payment_confirm_attempt", {
-        pi: piId, attempt: attempt.attempt, key: attempt.key, payment_method: paymentMethod,
+        pi: piId, attempt: attempt.attempt, key: confirmKey, payment_method: paymentMethod, off_session: offSession,
         outcome: "unknown",
       });
       return { outcome: "unknown", error: "payment_unknown", payment_intent: piId };
@@ -768,10 +792,30 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
           ? status || "failed"
           : "failed";
     await logEvent(row.id, bookingId, "system", "payment_confirm_attempt", {
-      pi: piId, attempt: attempt.attempt, key: attempt.key, payment_method: paymentMethod,
+      pi: piId, attempt: attempt.attempt, key: confirmKey, payment_method: paymentMethod, off_session: offSession,
       outcome,
     });
+    const error = res.data["error"] as { type?: string; param?: string; message?: string } | undefined;
+    if (!offSession && res.status === 400 && error?.type === "invalid_request_error" &&
+        (error.param === "return_url" || error.message?.includes("return_url"))) {
+      // Stripe rejected the legacy request before attempting payment. Retry
+      // this same verified intent once under the new protocol and fresh gates.
+      return confirmExisting(intent, nowMs, true);
+    }
     return handlePiResult(res, piId);
+  }
+
+  async function requireAuthentication(piId: string, status: string, clientSecret: string, needsOnSessionConfirmation: boolean): Promise<ChargeOutcome> {
+    await releaseClaim(true, piId);
+    await logEvent(row.id, bookingId, "system", "payment_requires_action", {
+      payment_intent: piId,
+      ...(clientSecret ? {} : { missing_client_secret: true }),
+    });
+    if (source !== "client_approve") {
+      await deps.setCustomerMeta({ gh_state: "payment_failed" }).catch(() => {});
+      await deps.sendPaymentFailedEmail(row.id).catch(() => {});
+    }
+    return { outcome: "failed", error: "payment_requires_action", detail: "requires_action", status, payment_intent: piId, client_secret: clientSecret, ...(needsOnSessionConfirmation ? { confirmation_method_id: paymentMethod } : {}) };
   }
 
   async function handlePiResult(
@@ -799,7 +843,6 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
     const needsOnSessionConfirmation = status === "requires_payment_method" &&
       (stripeError?.code === "authentication_required" || stripeError?.decline_code === "authentication_required");
     if ((res.ok || nestedIntent) && (status === "requires_action" || needsOnSessionConfirmation)) {
-      await releaseClaim(true, piId);
       // 3DS (H1): the card needs the cardholder's authentication, which
       // only the client's browser can do. Return the PaymentIntent id
       // and its client_secret so the caller can hand them to Stripe.js
@@ -807,18 +850,10 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       // re-approve after the challenge and the server reconciles the
       // same intent (no second charge: createChargeKey is unchanged).
       const clientSecret = String(res.data["client_secret"] ?? nestedIntent?.client_secret ?? "");
-      await logEvent(row.id, bookingId, "system", "payment_requires_action", {
-        payment_intent: piId,
-        ...(clientSecret ? {} : { missing_client_secret: true }),
-      });
       // There is no customer browser in an owner/automatic attempt to
       // display the bank challenge. Send the existing visit-page action
       // email so the customer can finish it on the same intent.
-      if (source !== "client_approve") {
-        await deps.setCustomerMeta({ gh_state: "payment_failed" }).catch(() => {});
-        await deps.sendPaymentFailedEmail(row.id).catch(() => {});
-      }
-      return { outcome: "failed", error: "payment_requires_action", detail: "requires_action", status, payment_intent: piId, client_secret: clientSecret, ...(needsOnSessionConfirmation ? { confirmation_method_id: paymentMethod } : {}) };
+      return requireAuthentication(piId, status, clientSecret, needsOnSessionConfirmation);
     }
     const errMsg =
       ((res.data["error"] as { message?: string } | undefined)?.message ?? `payment ${status || res.status}`);
