@@ -199,14 +199,27 @@ export async function saveAccessNote(
   visitId: string,
   bookingId: string,
   note: string,
+  assignment?: { cleanerId: string | null; visitDate: string | null },
 ): Promise<boolean> {
   if (!dbConfigured()) return false;
   const existing = await loadAccess(visitId);
-  if (existing) return dbUpdate("gh_visit_access", `id=eq.${existing.id}`, { entry_note: note || null });
+  if (existing) return dbUpdate("gh_visit_access", `id=eq.${existing.id}`, {
+    entry_note: note || null,
+    // Older owner-created note rows had no assignment. Rebind only a
+    // non-secret note; editing a note must never grant a saved code to
+    // another cleaner or extend that code's lifetime.
+    ...(assignment && !existing.entry_secret ? {
+      assigned_cleaner_id: assignment.cleanerId,
+      expires_at: entryExpiresAt(assignment.visitDate),
+    } : {}),
+  });
   return (await dbInsert("gh_visit_access", {
     visit_id: visitId, booking_id: bookingId,
     entry_method: null, entry_note: note || null, entry_secret: null,
-    assigned_cleaner_id: null, expires_at: entryExpiresAt(null),
+    // A note alone is useful to the assigned cleaner. It does not choose
+    // an entry method, supply a code, or settle access for this visit.
+    assigned_cleaner_id: assignment?.cleanerId ?? null,
+    expires_at: entryExpiresAt(assignment?.visitDate ?? null),
   })) !== null;
 }
 

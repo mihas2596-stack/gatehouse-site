@@ -75,7 +75,7 @@ const Areas = () => {
             <span className="text-gradient-gold block">7 North Atlanta Suburbs</span>
           </h1>
           <p className="text-foreground text-lg">
-            Seven North Atlanta suburbs, cleaned every other week.
+            One-time and every-other-week house cleaning in seven North Atlanta suburbs.
           </p>
           <div className="mt-6 hidden md:block">
             <Button variant="hero" size="lg" asChild>

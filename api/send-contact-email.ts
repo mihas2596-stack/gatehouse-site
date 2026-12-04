@@ -1109,7 +1109,6 @@ export default async function handler(req: Req, res: Res) {
           ${address ? row("Street address", escapeHtml(address)) : ""}
           ${city ? row("City", escapeHtml(city)) : ""}
           ${entry_method ? row("Entry", escapeHtml(entryMethodLabel(entry_method, entry_detail))) : ""}
-          ${entry_notes ? row("Entry notes (parking/building)", escapeHtml(entry_notes)) : ""}
           ${bedrooms ? row("Bedrooms", escapeHtml(bedrooms)) : ""}
           ${bathrooms ? row("Bathrooms", escapeHtml(bathrooms)) : ""}
           ${parsed.data.half_baths ? row("Half bathrooms", escapeHtml(parsed.data.half_baths)) : ""}
@@ -1118,7 +1117,6 @@ export default async function handler(req: Req, res: Res) {
           ${date ? row("Preferred Date", escapeHtml(date)) : ""}
           ${time ? row("Preferred Time", escapeHtml(time)) : ""}
           ${message ? row("Notes from client", escapeHtml(message).replace(/\n/g, "<br>")) : ""}
-          ${notes ? row("Customer notes (client)", escapeHtml(notes).replace(/\n/g, "<br>")) : ""}
 ${isQuote ? row("Test price mode (reduced)", testScale || cutScale ? "YES" : "NO") : ""}
 ${isQuote && extra_zones ? row("Extra areas to clean", escapeHtml(extra_zones)) : ""}
 ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reasons || "check scope")}. Agree the scope (and any price change) with the client BEFORE confirming the visit.`) : ""}

@@ -7,6 +7,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { hashToken } from "../../api/_db";
 import bookingAction from "../../api/booking-action";
 import cleanerHandler from "../../api/cleaner";
+import visitHandler from "../../api/visit";
+import { signBooking } from "../../api/create-checkout-session";
+import { formatArrivalWindow } from "../lib/utils";
 
 const BID = "bid-confirm-flow";
 const VISIT_ID = "22222222-3333-4444-5555-666666666666";
@@ -22,7 +25,7 @@ const nyDate = (days: number) => {
 const TODAY_NY = nyDate(0);
 
 type Row = Record<string, unknown>;
-type Ev = { visit_id: string | null; event: string };
+type Ev = { visit_id: string | null; event: string; detail?: Row | null; created_at?: string };
 
 function res() {
   return {
@@ -72,6 +75,8 @@ describe("visit confirmation flow", () => {
   let events: Ev[];
   let photos: Row[];
   let resendOk: boolean;
+  let emails: Row[];
+  let cards: Row[];
 
   const supRes = (data: unknown, ok = true, status = 200) => ({
     ok, status,
@@ -85,11 +90,15 @@ describe("visit confirmation flow", () => {
       const method = init?.method ?? "GET";
       if (u.includes("api.stripe.com")) {
         if (u.includes("/customers/search")) return supRes({ data: [{ ...CUSTOMER, metadata: { ...CUSTOMER.metadata } }] });
-        if (u.includes("/payment_methods")) return supRes({ data: [] });
+        if (u.includes("/payment_methods")) return supRes({ data: cards });
         if (u.includes(`/customers/${CUSTOMER.id}`)) return supRes({ ...CUSTOMER, metadata: { ...CUSTOMER.metadata } });
         return supRes({ id: CUSTOMER.id });
       }
-      if (u.includes("api.resend.com")) return supRes({ id: "email-1" }, resendOk, resendOk ? 200 : 500);
+      if (u.includes("api.resend.com")) {
+        emails.push(JSON.parse(String(init?.body ?? "{}")) as Row);
+        return supRes({ id: "email-1" }, resendOk, resendOk ? 200 : 500);
+      }
+      if (u.includes("/rest/v1/gh_visit_access")) return supRes([]);
       if (u.includes("/rest/v1/gh_visits")) {
         if (method === "PATCH") {
           const patch = JSON.parse(String(init?.body ?? "{}")) as Row;
@@ -126,8 +135,8 @@ describe("visit confirmation flow", () => {
       }
       if (u.includes("/rest/v1/gh_events")) {
         if (method === "POST") {
-          const body = JSON.parse(String(init?.body ?? "{}")) as { visit_id?: string | null; event?: string };
-          events.push({ visit_id: body.visit_id ?? null, event: body.event ?? "" });
+          const body = JSON.parse(String(init?.body ?? "{}")) as Partial<Ev>;
+          events.push({ ...body, visit_id: body.visit_id ?? null, event: body.event ?? "", created_at: new Date().toISOString() });
           return supRes([{ id: events.length }]);
         }
         let out = [...events];
@@ -173,6 +182,7 @@ describe("visit confirmation flow", () => {
 
   beforeEach(() => {
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    vi.stubEnv("BOOKING_LINK_SECRET", "visit-link-fixture");
     vi.stubEnv("ADMIN_TOKEN", "adm-secret");
     vi.stubEnv("RESEND_API_KEY", "re_test");
     vi.stubEnv("CLEANER_LINK_SECRET", "test-cleaner-secret-123");
@@ -184,6 +194,8 @@ describe("visit confirmation flow", () => {
     events = [];
     photos = [];
     resendOk = true;
+    emails = [];
+    cards = [];
     installFetch();
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -230,6 +242,71 @@ describe("visit confirmation flow", () => {
     expect(rows[0]["window"]).toBe("midday");
     expect(events.some((e) => e.event === "visit_confirmed")).toBe(true);
     expect(events.some((e) => e.event === "confirmation_email_sent")).toBe(true);
+  });
+
+  it.each([
+    ["morning", "7–11 AM ET", "7–11 AM ET"],
+    ["midday", "11 AM–2 PM ET", "11 AM–2 PM ET"],
+    ["afternoon", "2–5 PM ET", "2–5 PM ET"],
+    ["10:30 AM–12:30 PM", "10:30 AM–12:30 PM", "10:30 AM–12:30 PM (Atlanta time)"],
+  ])("keeps the original private link current and its confirmation email consistent (%s)", async (window, printedWindow, emailWindow) => {
+    cards = [{ id: "pm_confirm_fixture", card: { brand: "visa", last4: "4242" } }];
+    const notes = "Private preparation note: pets stay in the office; clean that room last";
+    const code = "Private access code: guest-654321";
+    rows[0]["entry_notes"] = notes;
+    rows[0]["access_notes"] = code;
+    events.push({ visit_id: VISIT_ID, event: "client_note", detail: { text: notes } });
+    const { token } = signBooking("visit-link-fixture", {
+      bid: BID, email: CUSTOMER.email, name: CUSTOMER.name,
+      service: "Standard cleaning", first: "149", date: TODAY_NY,
+    });
+    const readOriginalLink = async () => {
+      const result = res();
+      await visitHandler({ method: "GET", headers: {}, query: { bt: token } } as never, result as never);
+      expect(result.code).toBe(200);
+      return result.body;
+    };
+    const requested = await readOriginalLink();
+    expect(requested).toMatchObject({
+      ok: true, state: "awaiting_confirmation", cleaner: null,
+      booking: { requested_date: TODAY_NY, confirmed_date: "" },
+    });
+
+    await assignCleaner();
+    rows[0]["cleaner_name"] = "Taylor Morgan";
+    const confirmedDate = nyDate(1);
+    const saved = await call({ action: "confirm", booking_id: BID, confirmed_date: confirmedDate, confirmed_window: window });
+    expect(saved.body).toMatchObject({ ok: true, email_sent: true });
+    const confirmed = await readOriginalLink();
+    expect(confirmed).toMatchObject({
+      ok: true, state: "confirmed", cleaner: { name: "Taylor Morgan" },
+      booking: { requested_date: TODAY_NY, confirmed_date: confirmedDate, window },
+    });
+    expect(formatArrivalWindow((confirmed.booking as Row).window as string)).toBe(printedWindow);
+    expect(emails).toHaveLength(1);
+    const email = emails[0];
+    const printedDate = new Intl.DateTimeFormat("en-US", {
+      timeZone: "UTC", weekday: "long", month: "long", day: "numeric", year: "numeric",
+    }).format(new Date(`${confirmedDate}T12:00:00Z`));
+    for (const body of [String(email.text), String(email.html)]) {
+      expect(body).toContain(`Date: ${printedDate}`);
+      expect(body).toContain(`Arrival window: ${emailWindow}`);
+      expect(body).toContain("Cleaner: Taylor Morgan");
+      expect(body).not.toContain(notes);
+      expect(body).not.toContain(code);
+    }
+    const html = String(email.html);
+    expect(html.match(/<table role="presentation"/g)).toHaveLength(1);
+    const action = html.match(/<a href="([^"]+)"[^>]*>View your visit<\/a>/);
+    expect(action).not.toBeNull();
+    const link = new URL(action![1]);
+    expect(link.pathname).toBe("/visit");
+    const newToken = link.searchParams.get("bt");
+    expect(newToken).toBeTruthy();
+    expect(String(email.text)).toContain(action![1]);
+    const fromEmail = res();
+    await visitHandler({ method: "GET", headers: {}, query: { bt: newToken } } as never, fromEmail as never);
+    expect(fromEmail.body).toMatchObject({ state: "confirmed", cleaner: { name: "Taylor Morgan" }, booking: { confirmed_date: confirmedDate, window } });
   });
 
   it("re-confirming the same visit sends no duplicate email", async () => {

@@ -84,9 +84,9 @@ type VisitData = {
 const STEPS_DONE = 5;
 
 const STATE_HEADLINE: Record<string, string> = {
-  card_needed: "Request received — one step left",
+  card_needed: "Requested — not confirmed yet",
   card_failed: "Your card couldn't be saved",
-  awaiting_confirmation: "Request received — awaiting confirmation",
+  awaiting_confirmation: "Requested — not confirmed yet",
   confirmed: "Visit confirmed",
   date_declined: "That date doesn't work — pick another",
   report_sent: "Report ready",
@@ -818,6 +818,7 @@ const Visit = () => {
   const [accessSaved, setAccessSaved] = useState(false);
   const [entryMethod, setEntryMethod] = useState<string | null>(null);
   const [entryNote, setEntryNote] = useState("");
+  const [noteSaved, setNoteSaved] = useState(false);
   const [entrySecret, setEntrySecret] = useState("");
   const [entrySaved, setEntrySaved] = useState(false);
   const [entryEditorOpen, setEntryEditorOpen] = useState(false);
@@ -859,6 +860,7 @@ const Visit = () => {
         setEntryNote(j.entry?.note ?? j.entry_choice?.notes ?? "");
         setEntrySecret("");
         setEntrySaved(false);
+        setNoteSaved(false);
       }
     } catch {
       const prev = dataRef.current;
@@ -1089,9 +1091,7 @@ const Visit = () => {
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
             <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4 text-center">
-              {cardChoiceNeeded && data.state === "awaiting_confirmation"
-                ? "Request received — confirm your card"
-                : STATE_HEADLINE[data.state] ?? "Your visit"}
+              {STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
             {cardChoiceNeeded && (
               <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-4 mb-6 text-left">
@@ -1121,6 +1121,21 @@ const Visit = () => {
                     : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
+                <div className="mt-4">
+                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
+                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Optional. Share a note with your assigned cleaner and Gatehouse. Keep codes out of this note; use encrypted Entry details under entry settings.</p>
+                  <textarea
+                    id="v-entry-note" value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
+                    aria-describedby="v-entry-note-help"
+                    className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
+                    placeholder="e.g. The dog will be in the yard. Please clean the office last."
+                  />
+                  <Button variant="outline" disabled={busy} onClick={() => {
+                    setNoteSaved(false);
+                    void post({ action: "update_access", notes: entryNote }).then((ok) => setNoteSaved(ok));
+                  }}>Save note</Button>
+                  {noteSaved && <p className="mt-2 text-sm text-sage-foreground" role="status">Your note is saved for this visit.</p>}
+                </div>
                 <Button
                   ref={entryToggleRef} className="mt-3 min-h-[44px]" variant={entryReady ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
@@ -1151,18 +1166,7 @@ const Visit = () => {
                   ))}
                 </div>
                 {(entryMethod === "home" || entryMethod === "someone") && (
-                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. An optional note about intercom or parking is welcome below.</p>
-                )}
-                {entryMethod && (
-                  <>
-                    <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Note about intercom or parking (optional)</label>
-                    <input
-                      id="v-entry-note" value={entryNote} onChange={(e) => setEntryNote(e.target.value)} maxLength={500}
-                      className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
-                      placeholder="e.g. Intercom at the front gate, park in the driveway"
-                    />
-                    <p className="text-sm text-muted-foreground mb-3">Notes are not encrypted — never put codes in the note. Codes go in Entry details below, which are encrypted.</p>
-                  </>
+                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. You can add an optional preparation note above.</p>
                 )}
                 {entryMethod === "arrange" && (
                   <>
@@ -1220,7 +1224,7 @@ const Visit = () => {
                 {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
                 <details className="mt-3 text-sm text-muted-foreground">
                   <summary className="cursor-pointer font-medium">Who can see entry details?</summary>
-                  <p className="mt-2">Entry details are encrypted and shown only to your assigned cleaner for this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
+                  <p className="mt-2">Entry details are encrypted and available only to your assigned cleaner and the Gatehouse owner to coordinate this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
                   <p className="mt-2">If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.</p>
                 </details>
                 </div>
@@ -1387,7 +1391,7 @@ const Visit = () => {
                 <summary className="cursor-pointer font-semibold">Before your visit</summary>
                 <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-foreground">
                   <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
-                  <li>Secure pets, or tell us below where they&apos;ll be.</li>
+                  <li>Secure pets, or add a note in Home entry about where they&apos;ll be.</li>
                   <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>

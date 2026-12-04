@@ -1263,8 +1263,8 @@ async function sendConfirmationEmail(args: {
     "Change or cancel on Your visit. Cancel free at least 48 hours ahead; later cancellations cost $25.",
   ];
   const renderedConfirmation = {
-    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nYour visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
-    html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "Your visit" } }),
+    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
+    html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "View your visit" } }),
   };
   try {
     const resp = await fetch("https://api.resend.com/emails", {

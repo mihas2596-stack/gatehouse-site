@@ -300,3 +300,57 @@ describe("visit entry choice (quote-time preference)", () => {
     expect(r.body["error"]).toBe("entry_not_available");
   });
 });
+
+
+describe("optional preparation note privacy", () => {
+  it("saves a note without an entry choice and exposes it only to the current assigned cleaner", async () => {
+    const note = "Pets stay in the yard; clean the office last.";
+    const r = await call("POST", { action: "update_access", notes: note });
+    expect(r.code).toBe(200);
+    expect(r.body.entry).toMatchObject({ method: null, note, has_secret: false });
+    expect(accessRows[0]).toMatchObject({ assigned_cleaner_id: "cleaner-1", entry_method: null, entry_secret: null, expires_at: entryExpiresAt("2027-01-15") });
+    const access = accessRows[0] as never;
+    const active = { status: "confirmed", report_status: "none", cleaner_id: "cleaner-1" };
+    expect(cleanerEntryView(access, active, true)).toMatchObject({ note, secret: null });
+    expect(cleanerEntryView(access, { ...active, cleaner_id: "another-cleaner" }, true)).toBeNull();
+    expect(cleanerEntryView(access, active, false)).toBeNull();
+    expect(cleanerEntryView(access, { ...active, status: "cancelled" }, true)).toBeNull();
+    expect(cleanerEntryView(access, { ...active, report_status: "submitted" }, true)).toBeNull();
+    const reread = await call("GET");
+    expect(reread.body.entry).toMatchObject({ method: null, note, has_secret: false });
+    const outbound = vi.mocked(fetch).mock.calls.filter(([url]) => /api\.resend\.com|api\.stripe\.com/.test(String(url)));
+    expect(JSON.stringify(outbound)).not.toContain(note);
+    expect(JSON.stringify(events)).not.toContain(note);
+    expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(note);
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(note);
+  });
+
+  it("binds a legacy note-only row to the current cleaner without adding a code", async () => {
+    accessRows = [{ id: "legacy-note", visit_id: VISIT_ID, booking_id: BID, entry_method: null, entry_note: "Old note", entry_secret: null, assigned_cleaner_id: null }];
+    const r = await call("POST", { action: "update_access", notes: "Office last" });
+    expect(r.code).toBe(200);
+    expect(accessRows[0]).toMatchObject({ entry_method: null, entry_secret: null, assigned_cleaner_id: "cleaner-1", entry_note: "Office last" });
+  });
+
+  it("edits the optional note without replacing a code or entry method", async () => {
+    await call("POST", { action: "save_entry", method: "arrange", secret: "temporary-private-code", note: "Old note" });
+    const encrypted = accessRows[0].entry_secret;
+    const r = await call("POST", { action: "update_access", notes: "Office last" });
+    expect(r.code).toBe(200);
+    expect(accessRows[0]).toMatchObject({ entry_method: "arrange", entry_secret: encrypted, entry_note: "Office last", assigned_cleaner_id: "cleaner-1" });
+    const outbound = vi.mocked(fetch).mock.calls.filter(([url]) => /api\.resend\.com|api\.stripe\.com/.test(String(url)));
+    for (const forbidden of ["Office last", "temporary-private-code"]) {
+      expect(JSON.stringify(outbound)).not.toContain(forbidden);
+      expect(JSON.stringify(events)).not.toContain(forbidden);
+      expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(forbidden);
+      expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(forbidden);
+    }
+  });
+
+  it("refuses a preparation note before confirmation", async () => {
+    events = [created];
+    const r = await call("POST", { action: "update_access", notes: "Office last" });
+    expect(r.code).toBe(409);
+    expect(accessRows).toHaveLength(0);
+  });
+});

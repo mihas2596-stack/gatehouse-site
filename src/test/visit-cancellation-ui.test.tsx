@@ -72,7 +72,7 @@ describe("cancellation on the private visit page", () => {
   it("keeps cancellation unavailable in a read-only preview", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...visit("card_needed", 0), preview: true })));
     openVisit();
-    await screen.findByRole("heading", { name: "Request received — one step left" });
+    await screen.findByRole("heading", { name: "Requested — not confirmed yet" });
     expect(screen.queryByRole("button", { name: "Cancel options…" })).not.toBeInTheDocument();
   });
 });

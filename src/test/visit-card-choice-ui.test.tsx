@@ -54,7 +54,7 @@ const open = () => render(<MemoryRouter initialEntries={["/visit?bt=test-booking
 describe("a card from another booking still needs this customer's explicit choice", () => {
   it("does not say 'Next step is ours' before the card is confirmed for this request", async () => {
     open();
-    expect(await screen.findByRole("heading", { name: "Request received — confirm your card" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Requested — not confirmed yet" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use this card for this booking" })).toBeInTheDocument();
     expect(screen.queryByText("Next step is ours.")).not.toBeInTheDocument();
     expect(choices).toBe(0);
@@ -71,7 +71,7 @@ describe("a card from another booking still needs this customer's explicit choic
   it("keeps the save-card action when there is no saved card", async () => {
     hasCard = false;
     open();
-    expect(await screen.findByRole("heading", { name: "Request received — one step left" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Requested — not confirmed yet" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Save card — $0 today" })).toBeInTheDocument();
     expect(screen.queryByText("Next step is ours.")).not.toBeInTheDocument();
   });
