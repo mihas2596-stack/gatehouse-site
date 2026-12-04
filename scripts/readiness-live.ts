@@ -57,7 +57,7 @@ async function guardedFetch(input: string | URL | Request, init: RequestInit = {
   const url = new URL(String(input));
   const method = (init.method ?? "GET").toUpperCase();
   const path = decodeURIComponent(url.pathname);
-  const params = new URLSearchParams(typeof init.body === "string" ? init.body : "");
+  const params = new URLSearchParams(typeof init.body === "string" || init.body instanceof URLSearchParams ? String(init.body) : "");
   const parseBody = (): Row => {
     try { return JSON.parse(String(init.body ?? "{}")); }
     catch { return deny("unexpected_json_body"); }
@@ -266,7 +266,7 @@ async function saveCard(fixture: Awaited<ReturnType<typeof createFixture>>) {
   const saved = await call("card_confirm", cardStatus, { bt: fixture.bt, action: "confirm_card" });
   ensure(saved.body.card_last4 === "4242", "card_not_confirmed");
   const cardView = await call("card_status_read", cardStatus, undefined, { query: { bt: fixture.bt } });
-  ensure(cardView.body.status === "saved" && cardView.body.verified === true, "card_status_not_saved");
+  ensure(cardView.body.booking?.card_state === "card_ready" && cardView.body.booking?.card_confirmed === "1", "card_status_not_saved");
   ensure(paymentCreates === before, "booking_charged_unexpectedly");
   status("real_test_card_saved_no_charge", { ok: true, checkout_ui: "not_exercised" });
   return { ...fixture, customer, pm: setup.payment_method as string };
@@ -329,6 +329,15 @@ async function main() {
   ensure(Array.isArray(hooks.data) && hooks.has_more === false, "webhook_inventory_incomplete");
   const enabledHooks = hooks.data.filter((h: Row) => h.status !== "disabled");
   status("stripe_preflight", { ok: true, livemode: false, enabled_webhooks: enabledHooks.length, subscriptions: enabledHooks.map((h: Row) => (h.enabled_events ?? []).filter((e: unknown) => typeof e === "string" && /^[a-z_*\.]{1,80}$/.test(e))) });
+  // Workbench can also use the newer Event Destinations API. A partial
+  // inventory is insufficient evidence that asynchronous delivery is absent.
+  const destinationsResponse = await fetch("https://api.stripe.com/v2/core/event_destinations?limit=100", {
+    headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, "Stripe-Version": "2026-11-18.endive" },
+  });
+  const destinations = await destinationsResponse.json().catch(() => ({})) as Row;
+  const destinationsKnown = destinationsResponse.ok && Array.isArray(destinations.data) && destinations.next_page_url === null;
+  const enabledDestinations = destinationsKnown ? destinations.data.filter((d: Row) => d.status !== "disabled") : [];
+  status("stripe_event_destinations", { ok: destinationsKnown, http: destinationsResponse.status, enabled: destinationsKnown ? enabledDestinations.length : null, subscriptions: enabledDestinations.map((h: Row) => (h.enabled_events ?? []).filter((e: unknown) => typeof e === "string" && /^[a-z_*\.]{1,80}$/.test(e))) });
   await db("gh_visits?select=id&limit=0");
   // Official Resend provider-owned simulation address. This is the ONE explicit
   // exception to the local sink: no client/owner recipient, cc/bcc, reply_to,
@@ -349,10 +358,11 @@ async function main() {
     } catch { status("resend_provider_sink", { ok: false, error: "network_error_redacted" }); }
   } else status("resend_provider_sink", { ok: false, error: "key_missing" });
   if (process.env.READINESS_PREFLIGHT_ONLY === "1") {
-    status("preflight_complete", { ok: true, stripe_mutations_allowed: enabledHooks.length === 0, real_customer_messages: 0, database_mutations: 0, stripe_mutations: 0 });
+    status("preflight_complete", { ok: true, stripe_mutations_allowed: enabledHooks.length === 0 && destinationsKnown && enabledDestinations.length === 0, real_customer_messages: 0, database_mutations: 0, stripe_mutations: 0 });
     return;
   }
   ensure(enabledHooks.length === 0, "enabled_external_webhook_requires_isolation");
+  ensure(destinationsKnown && enabledDestinations.length === 0, "event_destination_requires_isolation");
   safeToMutate = true;
   status("preflight", { ok: true, run, stripe_livemode: false, database: "gatehouse-test", sms: "disabled", email: "local_sink", external_webhooks: "none_enabled" });
   const roster = await call("create_synthetic_cleaner", ownerAction, { action: "roster_add", cleaner_name: `${run} Cleaner`, cleaner_phone: "7705550101", active: true }, { owner: true });
