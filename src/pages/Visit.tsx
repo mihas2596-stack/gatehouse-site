@@ -1,7 +1,9 @@
+import { SameCleanerRequest } from "@/components/SameCleanerRequest";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { trackFunnel } from "@/lib/measurement";
 import { formatArrivalWindow } from "@/lib/utils";
 import { fmtPrice } from "@/config/calculator";
+import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
@@ -44,6 +46,7 @@ type VisitData = {
   booking?: {
     service?: string;
     first_service?: string;
+    frequency?: string | null;
     requested_date?: string;
     confirmed_date?: string;
     window?: string;
@@ -109,6 +112,7 @@ const STATE_HEADLINE: Record<string, string> = {
 
 type ReportPhoto = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
 type ReportData = {
+  booking?: { frequency?: string | null };
   ok: boolean;
   state: string;
   // P0-4: a preview token (minted by the owner's preview link) is
@@ -120,6 +124,7 @@ type ReportData = {
   deadline?: string | null;
   report_window_ends?: string | null;
   approval_date_block?: ApprovalDateBlock | null;
+  report_visit_id?: string | null;
   publication_id?: string | null;
   delivery_failed?: boolean;
   charge_timer_blocked?: boolean;
@@ -517,7 +522,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           {rep.amount && (
             <div className="flex justify-between gap-4 text-sm">
               <dt className="text-muted-foreground">This visit</dt>
-              <dd className="font-semibold text-right">{rep.amount}</dd>
+              <dd className="font-semibold text-right">{priceWithFrequency(rep.amount, rep.booking?.frequency)}</dd>
             </div>
           )}
           {cleanerName && (
@@ -710,6 +715,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           )
         }
       />
+      {rep?.report_visit_id && rep.publication_id && !isPreview && rep.charge_timer_block_reason !== "issue_open" &&
+        <SameCleanerRequest token={bt} visitId={rep.report_visit_id} publication={rep.publication_id} paid={rep.state === "paid"} />}
       {hasAfterPhotos && !hasBeforePhotos && !rep.checklist?.rooms.some((r) => r.result) && (
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
@@ -1015,11 +1022,15 @@ const Visit = () => {
   // and the owner report show. A visit booked before the work scope
   // was stored has none, so the row is omitted.
   if (data?.rooms?.length) rows.push(["Rooms we'll clean", data.rooms.join(", ")]);
-  if (b.confirmed_date) rows.push(["Visit date (confirmed)", fmtDateUS(b.confirmed_date)]);
-  else if (b.requested_date) rows.push([data?.state === "date_passed" ? "Requested date (already passed)" : "Requested date — not confirmed yet", fmtDateUS(b.requested_date)]);
-  if (b.window) rows.push(["Arrival window (Atlanta time)", formatArrivalWindow(b.window)]);
-  if (b.first) rows.push(["This visit", b.first]);
-  if (b.recurring) rows.push(["Then, per visit", b.recurring]);
+  // The confirmed schedule is prominent above preparation, with no
+  // duplicate date/window in the lower service and payment details.
+  if (data?.state !== "confirmed") {
+    if (b.confirmed_date) rows.push(["Visit date (confirmed)", fmtDateUS(b.confirmed_date)]);
+    else if (b.requested_date) rows.push([data?.state === "date_passed" ? "Requested date (already passed)" : "Requested date — not confirmed yet", fmtDateUS(b.requested_date)]);
+    if (b.window) rows.push(["Arrival window (Atlanta time)", formatArrivalWindow(b.window)]);
+  }
+  if (b.first) rows.push(["This visit", priceWithFrequency(b.first, b.frequency)]);
+  if (b.recurring) rows.push(["Then, per visit", priceWithFrequency(b.recurring, b.frequency)]);
   // Payment-method status without full details: brand + last 4 only,
   // shown once the card is confirmed for this booking. report_sent has
   // its own "Card we'll charge" line below, so it is excluded here to
@@ -1029,6 +1040,30 @@ const Visit = () => {
   if (data?.has_card && data.card_confirmed && data.card_last4 && data.state !== "cancelled" && data.state !== "report_sent") {
     rows.push(["Payment method", `${data.card_brand ? data.card_brand.replace(/\b\w/g, (c) => c.toUpperCase()) : "Card"} on file ••••${data.card_last4}`]);
   }
+
+  const cleanerProfile = data?.cleaner ? (
+    <div className="flex items-center gap-4">
+      <span className="relative w-16 h-16 rounded-full bg-sage flex items-center justify-center shrink-0 overflow-hidden">
+        <User className="w-8 h-8 text-sage-foreground" aria-hidden="true" />
+        {data.cleaner.photo && (
+          <img src={data.cleaner.photo} alt="" className="absolute inset-0 w-16 h-16 rounded-full object-cover" onError={(e) => { e.currentTarget.style.display = "none"; }} />
+        )}
+      </span>
+      <div className="text-left">
+        <p className="text-sm uppercase tracking-wide text-muted-foreground">Your cleaner</p>
+        <p className="font-heading text-xl font-bold">{data.cleaner.name}</p>
+        {data.cleaner.phone && (
+          <p className="text-sm">
+            <a className="underline" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
+          </p>
+        )}
+        <p className="text-sm text-muted-foreground">
+          An independent cleaning professional matched to your home by Gatehouse. If your
+          cleaner ever changes, we tell you before the visit — never a surprise stranger.
+        </p>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div className="page-shell min-h-[80vh] bg-background">
@@ -1093,6 +1128,26 @@ const Visit = () => {
             <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4 text-center">
               {STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
+            {data.state === "confirmed" && (
+              <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-5 mb-6 text-left">
+                <dl className="grid gap-3 sm:grid-cols-2 mb-4">
+                  <div>
+                    <dt className="text-sm text-muted-foreground">Visit date (confirmed)</dt>
+                    <dd className="font-heading text-xl font-bold">{b.confirmed_date ? fmtDateUS(b.confirmed_date) : "To be confirmed"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-sm text-muted-foreground">Arrival window (Atlanta time)</dt>
+                    <dd className="font-heading text-xl font-bold">{formatArrivalWindow(b.window)}</dd>
+                  </div>
+                </dl>
+                {data.cleaner?.name?.trim() ? cleanerProfile : (
+                  <div>
+                    <p className="font-semibold">Cleaner assignment pending</p>
+                    <p className="text-sm text-foreground">We’ll email you when your cleaner is assigned. If your visit is approaching and no cleaner is shown here, <a className="underline" href="mailto:hello@gatehousehomecleaning.com">contact Gatehouse</a>.</p>
+                  </div>
+                )}
+              </section>
+            )}
             {cardChoiceNeeded && (
               <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-4 mb-6 text-left">
                 <p className="font-semibold mb-1">Use your card on file for this booking?</p>
@@ -1348,34 +1403,9 @@ const Visit = () => {
             )}
 
 
-            {data.cleaner && (data.state === "confirmed" || data.state === "awaiting_confirmation") && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 flex items-center gap-4">
-                <span className="relative w-16 h-16 rounded-full bg-sage flex items-center justify-center shrink-0 overflow-hidden">
-                  <User className="w-8 h-8 text-sage-foreground" aria-hidden="true" />
-                  {data.cleaner.photo && (
-                    <img src={data.cleaner.photo} alt="" className="absolute inset-0 w-16 h-16 rounded-full object-cover" onError={(e) => { e.currentTarget.style.display = "none"; }} />
-                  )}
-                </span>
-                <div className="text-left">
-                  <p className="text-sm uppercase tracking-wide text-muted-foreground">Your cleaner</p>
-                  <p className="font-heading text-xl font-bold">{data.cleaner.name}</p>
-                  {data.cleaner.phone && (
-                    <p className="text-sm">
-                      <a className="underline" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
-                    </p>
-                  )}
-                  <p className="text-sm text-muted-foreground">
-                    An independent cleaning professional matched to your home by Gatehouse. If your
-                    cleaner ever changes, we tell you before the visit — never a surprise stranger.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {!data.cleaner && data.state === "confirmed" && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-2">Your cleaner</h2>
-                <p className="text-sm text-foreground">Your cleaner hasn&apos;t been assigned yet — we&apos;ll email you when they&apos;re confirmed, before your visit.</p>
+            {data.cleaner && data.state === "awaiting_confirmation" && (
+              <div className="rounded-xl border border-border bg-card p-4 mb-6">
+                {cleanerProfile}
               </div>
             )}
 

@@ -9,7 +9,7 @@ export type QuoteReceipt = {
     kind: "booking" | "custom" | "duplicate";
     bt?: string;
     recap: { price: string; email: string; date: string; status: string; response: string };
-    plan: { service: string; first: number | null; recurring: number | null };
+    plan: { service: string; first: number | null; recurring: number | null; frequency?: string };
     customerEmailSent?: boolean;
     serverPriceChanged: boolean;
   };

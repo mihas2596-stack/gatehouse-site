@@ -1,4 +1,5 @@
 import { sendReportEmail } from "./_report_delivery.js";
+import { loadBookingFrequency } from "./_booking_frequency.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 // Cleaner cabinet API — one token-scoped visit per link.
 //   GET  /api/cleaner?ct=...            → visit view (scope, checklist, photos)
@@ -913,6 +914,7 @@ async function publishReportToClient(
     const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
     const renderedReportEmail = reportEmail({
       firstName, link,
+      frequency: await loadBookingFrequency(visit.booking_id),
       amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
       deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
       autoChargeBlocked: visit.issue_ever === true || visit.issue_open === true ||

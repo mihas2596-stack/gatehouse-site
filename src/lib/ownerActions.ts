@@ -12,6 +12,8 @@ export type FocusBlock = "summary" | "cleaner" | "schedule" | "report" | "paymen
 
 export type AttentionVisit = {
   status: string;
+  same_cleaner_requested_at?: string | null;
+  same_cleaner_reviewed_at?: string | null;
   visit_confirmed?: boolean;
   request_approved?: boolean;
   cleaner_name?: string | null;
@@ -30,6 +32,9 @@ export type AttentionItem = { label: string; focus: FocusBlock };
 
 export const isClosedVisit = (v: Pick<AttentionVisit, "status">): boolean =>
   ["cancelled", "paid", "refunded"].includes(v.status);
+
+export const pendingSameCleaner = (v: AttentionVisit): boolean =>
+  Boolean(v.same_cleaner_requested_at && !v.same_cleaner_reviewed_at);
 
 const needsEntry = (v: AttentionVisit): boolean => {
   if (!v.visit_confirmed || isClosedVisit(v) || v.entry_agreed || !v.visit_date) return false;
@@ -111,9 +116,9 @@ export const stripeLabel = (s: string): string => {
 // "Confirm the date" from the status would contradict the client page.
 export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string => {
   if (isClosedVisit(v)) {
-    // Terminal visits have no pipeline actions left — except an open
-    // issue, which the card still offers to resolve.
-    return v.issue_open ? "Resolve the customer issue" : "No action needed";
+    // An open complaint takes priority over a repeat request.
+    if (v.issue_open) return "Resolve the customer issue";
+    return pendingSameCleaner(v) ? "Check cleaner availability and reply to the customer" : "No action needed";
   }
   if (v.cleaner_concern_open) return "Respond to the cleaner";
   if (v.issue_open) return "Resolve the customer issue";
@@ -141,12 +146,10 @@ export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string
 // visit at the block that needs it. Buttons only OPEN the visit — they
 // do not perform the action, so labels must say so.
 export const attentionItems = (v: AttentionVisit): AttentionItem[] => {
-  // Cancelled visits never get pipeline actions: the server rejects
-  // approve/assign/confirm for them with 409, and the card says
-  // "No action needed". The only legitimate leftover is an open issue,
-  // which the card still offers to resolve.
+  // Closed visits can still have a customer complaint or an unresolved request.
   if (isClosedVisit(v)) {
-    return v.issue_open ? [{ label: "Open to resolve the issue", focus: "report" }] : [];
+    if (v.issue_open) return [{ label: "Open to resolve the issue", focus: "report" }];
+    return pendingSameCleaner(v) ? [{ label: "Check cleaner availability", focus: "summary" }] : [];
   }
   const items: AttentionItem[] = [];
   if (v.cleaner_concern_open) items.push({ label: "Open the cleaner’s concern", focus: "report" });

@@ -1,4 +1,5 @@
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
+import { loadBookingFrequency } from "./_booking_frequency.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { emailDocument } from "./_email_copy.js";
 // /api/visit — the client's "Manage your visit" page backend.
@@ -956,6 +957,7 @@ export default async function handler(req: Req, res: Res) {
     if (entryAvailable && row) {
       entryView = clientEntryView(await loadAccess(row.id), true);
     }
+    const frequency = await loadBookingFrequency(payload.bid, { events, payload });
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
@@ -975,6 +977,7 @@ export default async function handler(req: Req, res: Res) {
           // client answered No to recent professional cleaning) — the
           // label every surface must show, not the form's "Standard".
           first_service: (latestEvent(events, "visit_created")?.detail?.["first_service"] as string | undefined) ?? "",
+          frequency,
           requested_date: requestedDate,
           confirmed_date: meta["gh_confirmed_date"] ?? "",
           window: meta["gh_confirmed_window"] || row?.window || "",

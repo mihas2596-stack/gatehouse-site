@@ -1,4 +1,5 @@
 import { requestJson } from "@/lib/requestJson";
+import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { pendingVisitUpdate } from "@/lib/pending-visit";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -13,7 +14,7 @@ import { resolveLinkToken } from "@/lib/tokenStrip";
 
 type SavedCardOption = { id: string; brand: string; last4: string; exp_month?: number; exp_year?: number };
 type BookingSummary = {
-  request_received?: string; first?: string; recurring?: string; service?: string; first_service?: string; date?: string;
+  request_received?: string; first?: string; recurring?: string; service?: string; first_service?: string; date?: string; frequency?: string | null;
   has_card?: string; card_confirmed?: string; card_brand?: string; card_last4?: string;
   booking_confirmed?: string; confirmed_date?: string; confirmed_window?: string;
   visit_state?: string; auto_charge_blocked?: string; confirm_by?: string;
@@ -199,7 +200,7 @@ export default function SaveCard() {
           {booking && <dl className="rounded-xl border border-border bg-card p-5 text-left space-y-3 mb-6">
             {booking.service && <div><dt className="font-semibold">Service</dt><dd>{booking.service}</dd></div>}
             {(booking.confirmed_date || booking.date) && <div><dt className="font-semibold">{confirmed ? "Confirmed date" : "Requested date"}</dt><dd>{formatDateLong(booking.confirmed_date || booking.date)}</dd></div>}
-            {booking.first && <div><dt className="font-semibold">This visit</dt><dd>{fmtMoney(booking.first)}</dd></div>}
+            {booking.first && <div><dt className="font-semibold">This visit</dt><dd>{priceWithFrequency(fmtMoney(booking.first), booking.frequency)}</dd></div>}
             {hasCard && <div><dt className="font-semibold">Card on file</dt><dd>{cardIdentified ? cardLabel : "Couldn't identify"}</dd></div>}
             <div><dt className="font-semibold">Due today</dt><dd>$0</dd></div>
           </dl>}

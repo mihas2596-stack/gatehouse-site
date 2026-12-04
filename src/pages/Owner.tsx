@@ -21,6 +21,7 @@ import ClientContact from "@/components/ClientContact";
 import { ZoomablePhoto } from "@/components/ReportContent";
 import {
   attentionItems,
+  pendingSameCleaner,
   nextActionFor,
   isClosedVisit,
   isPastUnfinishedVisit,
@@ -95,6 +96,8 @@ type Visit = {
   // owner_notification / owner_notification_failed journal events.
   owner_notification?: string | null;
   paid_at: string | null;
+  same_cleaner_requested_at?: string | null;
+  same_cleaner_reviewed_at?: string | null;
   is_test: boolean;
   checklist: Checklist;
   cleaner_concern_open?: boolean;
@@ -107,6 +110,7 @@ type Visit = {
 type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
 const topQueueAction = (v: Visit): QueueAction | null => {
   if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
+  if (pendingSameCleaner(v)) return { order: 5, label: "Check cleaner availability", reason: "The customer requested the same cleaner for another visit.", focus: "summary" };
   if (isClosedVisit(v)) return null;
   if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
   if (v.status === "requested" && v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
@@ -1950,6 +1954,14 @@ const Owner = () => {
                       single indicator. */}
                 </p>
                 <p className="text-sm font-medium mt-1">Next: {nextAction}</p>
+                {v.same_cleaner_requested_at && <div className="my-3 rounded-lg border border-border p-3">
+                  <p className="text-sm font-semibold">Same-cleaner request</p>
+                  {pendingSameCleaner(v) ? <>
+                    <p className="my-2 text-sm">Check availability{v.cleaner_name ? ` with ${v.cleaner_name}` : ""} and reply to the customer. A new visit still needs to be arranged.</p>
+                    <Button size="sm" variant="outline" className="min-h-[44px]" disabled={!!acting} onClick={() =>
+                      void runAction("Review same-cleaner request", { action: "mark_same_cleaner_reviewed", visit_id: v.id, booking_id: v.booking_id })}>Mark request reviewed</Button>
+                  </> : <p className="mt-1 text-sm" role="status">Request reviewed.</p>}
+                </div>}
                 {/* B4: an explicit readiness checklist — the card must
                     not look ready when the cleaner, the confirmation,
                     the card, the entry, or the phone is missing. */}

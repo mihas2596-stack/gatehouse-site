@@ -663,6 +663,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         // stale browser tab.
         plan: {
           service: SERVICE_LABEL_CALC[service],
+          frequency: isRecurring ? "every2weeks" : "onetime",
           first: effFirst,
           recurring: effRecurring,
         },

@@ -4,6 +4,8 @@ import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipher
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, logEvent, logEventStrict } from "./_db.js";
 import { emailDate, emailDocument } from "./_email_copy.js";
 import { notifyOwnerCardReady } from "./_owner_email.js";
+import { loadBookingFrequency } from "./_booking_frequency.js";
+import { priceWithFrequency } from "../src/lib/bookingFrequency.js";
 import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustomerByRowId, type StripeCustomerLite } from "./_stripe_customer.js";
 import { isVisitDateDeclined } from "./_visit_date.js";
 
@@ -496,6 +498,7 @@ async function maybeSendCardSavedEmail(
   customer.metadata["gh_card_email_sent"] = claim;
   const ownRow = payload?.bid ? await latestBookingRow(payload.bid) : null;
   const ownEvents = payload?.bid ? await bookingEvents(payload.bid) : [];
+  const frequency = payload?.bid ? await loadBookingFrequency(payload.bid, { events: ownEvents, payload }) : null;
   const firstName = (ownRow?.client_name || payload?.name || customer.name || "").trim().split(/\s+/)[0] || "there";
   const firstCents = bookingCtx?.amountCents ?? parseInt(customer.metadata["gh_first_price_cents"] ?? "", 10);
   const price = Number.isFinite(firstCents) && firstCents > 0
@@ -512,7 +515,7 @@ async function maybeSendCardSavedEmail(
   const created = latestEvent(ownEvents, "visit_created")?.created_at || ownRow?.created_at;
   const deadline = pendingVisitDeadline(date, created);
   const explainer = ownRow?.issue_ever || ownRow?.issue_open ? "Automatic payment stays off for this visit. You choose when to approve the report and pay." : "";
-  const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${price}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
+  const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${priceWithFrequency(price, frequency)}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
   const confirmed = ownRow?.status !== "cancelled" && ownEvents.some((e) => e.event === "visit_confirmed");
   const nextStep = ownRow?.report_sent_at ? "Your report and payment status are on Your visit." : confirmed ? "Your cleaning is confirmed. Details are on Your visit." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
   const hasVisit = hasCleaningRequest(ownRow, payload, customer.metadata);
@@ -760,6 +763,8 @@ export default async function handler(req: Req, res: Res) {
         try {
           const row = await latestBookingRow(bookingId);
           const events = row ? await bookingEvents(bookingId) : [];
+          const frequency = await loadBookingFrequency(bookingId, { events, payload: p });
+          if (frequency) booking.frequency = frequency;
           const cancelled = row?.status === "cancelled" || events.some((e) => e.event === "visit_cancelled");
           booking.auto_charge_blocked = row?.issue_ever || row?.issue_open || events.some((e) => e.event === "issue_opened") ? "1" : "";
           if (row) {
