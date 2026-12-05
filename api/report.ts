@@ -26,6 +26,8 @@ import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce } from "./booking-acti
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { clientApprovedEvent, issueStateFrom, latestIssueDecision, everWaivedDecision } from "./_payment_basis.js";
 import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
+import { CLIENT_PHOTO_URL_TTL_SECONDS, PHOTO_RETENTION_MS, photoDownloadTtl, photoPublicationSentAt, photoRetentionExpiresAt } from "./_photo_policy.js";
+import { loadPhotoPublications } from "./_photo_retention.js";
 
 import { chargeVisit } from "./_payment_obligation.js";
 import { listCustomerCards } from "./card-status.js";
@@ -597,14 +599,15 @@ const q = (v: string | string[] | undefined): string =>
   Array.isArray(v) ? v[0] ?? "" : v ?? "";
 
 async function readIssuePhotoCount(visitId: string): Promise<number | null> {
-  const result = await dbSelectStrict<{ id: string }>(
+  const result = await dbSelectStrict<{ id: string; created_at?: string }>(
     "gh_photos",
-    `visit_id=eq.${encodeURIComponent(visitId)}&kind=eq.client&select=id&limit=10`,
+    `visit_id=eq.${encodeURIComponent(visitId)}&kind=eq.client&created_at=gt.${encodeURIComponent(new Date(Date.now() - PHOTO_RETENTION_MS).toISOString())}&select=id,created_at&limit=10`,
   );
-  return result.ok ? result.rows.length : null;
+  return result.ok ? result.rows.filter((photo) => photoDownloadTtl(photo.created_at, null, 1) > 0).length : null;
 }
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader("Cache-Control", "private, no-store");
   const origin = req.headers["origin"];
   const o = Array.isArray(origin) ? origin[0] : origin;
   if (o && ALLOWED_ORIGINS.includes(o)) {
@@ -826,13 +829,28 @@ export default async function handler(req: Req, res: Res) {
     // failed to load (with a retry) instead of showing an empty
     // report as if the cleaning had no photos.
     let dbPhotosFailed = false;
+    let photosExpired = false;
+    let photoSaveFailed = Boolean(photoB64 && !row);
     const zones = row?.no_photo_zones ?? meta["gh_no_photo_zones"] ?? "";
     const previous = row?.report_status !== "sent" && row?.report_sent_at ? row.checklist?.previous_report : null;
     const canReadReport = payload.preview === true || Boolean(meta["gh_report_sent_at"]);
+    const publications = row && canReadReport
+      ? await loadPhotoPublications(row.id)
+      : { ok: true, publications: [] as string[] };
+    const reportPhotoAnchor = photoPublicationSentAt(null, "after", meta["gh_report_sent_at"], publications.publications);
+    const reportPhotoExpiry = photoRetentionExpiresAt(null, reportPhotoAnchor);
+    // A bare report date does not prove that any photo ever existed (for
+    // example, an all-room opt-out). Preserve truthful expiry UI after cron
+    // deleted the work-photo rows using its durable, kind-specific evidence.
+    const deletedWorkPhotos = row && canReadReport
+      ? await dbSelectStrict<{ id: string }>("gh_events", `visit_id=eq.${encodeURIComponent(row.id)}&event=eq.photos_retention_deleted&detail->>kind=in.(before,after)&select=id&limit=1`)
+      : { ok: true, rows: [] };
+    const hadDeletedWorkPhotos = deletedWorkPhotos.ok && deletedWorkPhotos.rows.length > 0;
+    if (!publications.ok) dbPhotosFailed = true;
     const visibleRooms = previous?.rooms ?? row?.checklist?.rooms ?? [];
     const allowedPhoto = (roomName: string) => !roomPhotosBlocked({ rooms: visibleRooms }, zones, roomName) &&
       !roomPhotosBlocked(row?.checklist, zones, roomName);
-    if (canReadReport && meta["gh_rp_source"] === "db" && dbConfigured()) {
+    if (canReadReport && publications.ok && meta["gh_rp_source"] === "db" && dbConfigured()) {
       try {
         const vrowsRes = await dbSelectStrict<{ id: string }>(
           "gh_visits",
@@ -847,7 +865,7 @@ export default async function handler(req: Req, res: Res) {
             // client's own complaint photos must not eat its slots.
             // Filter kind != client in the query, not after the fetch.
             // (The in-loop skip below stays as defence-in-depth.)
-            const photosRes = await dbSelectStrict<{ room: string; storage_path: string; note: string | null; kind: string }>(
+            const photosRes = await dbSelectStrict<{ id: string; room: string; storage_path: string; note: string | null; kind: string; created_at?: string }>(
               "gh_photos",
               `visit_id=eq.${vid}&kind=neq.client&order=created_at.asc&limit=60`,
             );
@@ -857,11 +875,20 @@ export default async function handler(req: Req, res: Res) {
               const items: PhotoItem[] = [];
               for (const r of photosRes.rows) {
                 if (r.kind === "client" || !allowedPhoto(r.room) || (previous && !previous.paths.includes(r.storage_path))) continue; // customer-submitted photos are not part of the report
-                const url = await storageSignDownload(r.storage_path, 24 * 3600);
+                const anchor = photoPublicationSentAt(r.created_at, r.kind, row?.report_sent_at ?? meta["gh_report_sent_at"], publications.publications, r.id);
+                const expires = photoRetentionExpiresAt(r.created_at, anchor);
+                const ttl = photoDownloadTtl(r.created_at, anchor, CLIENT_PHOTO_URL_TTL_SECONDS);
+                if (ttl <= 0) {
+                  if (expires !== null && expires <= Date.now()) photosExpired = true;
+                  continue;
+                }
+                const url = await storageSignDownload(r.storage_path, ttl);
                 // Cabinets audit (fix 6): the grid loads a small
                 // variant; the full size is requested only for zoom.
                 // A failed transform sign falls back to the full URL.
-                const thumb = url ? await storageSignDownload(r.storage_path, 24 * 3600, { width: 480 }) : null;
+                const thumbTtl = photoDownloadTtl(r.created_at, anchor, CLIENT_PHOTO_URL_TTL_SECONDS);
+                if (thumbTtl <= 0) { photosExpired = true; continue; }
+                const thumb = url ? await storageSignDownload(r.storage_path, thumbTtl, { width: 480 }) : null;
                 if (url) {
                   items.push({
                     url,
@@ -933,7 +960,14 @@ export default async function handler(req: Req, res: Res) {
         : null;
       const issueDeadlineMs = timerBounced ? null : reportIssueWindowEnds(row?.report_sent_at ?? sentAt);
       const deadline = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
-      const items = canReadReport ? dbPhotoItems ?? readPhotoItems(meta).filter((p) => allowedPhoto(p.room ?? "")) : [];
+      // Never fall back to metadata URLs after a failed database/history read.
+      // Legacy URL reports have no upload timestamps: their first known
+      // publication is the compatible retention anchor.
+      const legacyExpired = reportPhotoExpiry !== null && reportPhotoExpiry <= Date.now();
+      const items = !canReadReport || dbPhotosFailed ? [] : dbPhotoItems ?? (
+        meta["gh_rp_source"] === "db" || legacyExpired || !reportPhotoAnchor
+          ? [] : readPhotoItems(meta).filter((p) => allowedPhoto(p.room ?? ""))
+      );
       const amountCents = parseInt(
         meta["gh_report_amount_cents"] ? meta["gh_report_amount_cents"] : meta["gh_first_price_cents"] ?? "",
         10,
@@ -960,6 +994,10 @@ export default async function handler(req: Req, res: Res) {
         cleaner_photo: rowCleanerPhoto(row) || meta["gh_cleaner_photo"] || "",
         photos: items.flatMap((p) => (p.url ? [p.url] : [])),
         photo_items: items,
+        photos_expired: photosExpired || (!dbPhotosFailed && canReadReport &&
+          !(visibleRooms.length > 0 && visibleRooms.every((room) => !allowedPhoto(room.name))) &&
+          (hadDeletedWorkPhotos || (legacyExpired && (readPhotoItems(meta).length > 0 || Boolean(previous?.paths.length) || Boolean(meta["gh_photos_deleted_at"]))))),
+        photo_save_failed: photoSaveFailed,
         // M7: partial-load flag + count — the page renders an honest
         // note and an "unavailable" tile per failed photo.
         photos_partial: dbPhotosPartial,
@@ -1136,6 +1174,7 @@ export default async function handler(req: Req, res: Res) {
     }
     const storeIssuePhoto = async (visitId: string): Promise<void> => {
       if (!photoB64) return;
+      photoSaveFailed = true;
       try {
         const bytes = Buffer.from(photoB64, "base64");
         if (bytes.length > 0 && bytes.length <= 15 * 1024 * 1024) {
@@ -1149,6 +1188,7 @@ export default async function handler(req: Req, res: Res) {
               note: reason.slice(0, 300) || null,
             });
             if (inserted) {
+              photoSaveFailed = false;
               if (dbIssuePhotoCount === null) {
                 const count = await readIssuePhotoCount(visitId);
                 dbIssuePhotoCount = count !== null && count > 0 ? count : null;
@@ -1163,9 +1203,12 @@ export default async function handler(req: Req, res: Res) {
           }
         }
       } catch {
-        /* the emailed copy still reaches the owner */
+        /* The complaint stays recorded; the response asks the client to retry the photo. */
       }
     };
+    const issuePhotoNotice = () => !photoB64 ? "No photo supplied.\n"
+      : photoSaveFailed ? "The client supplied a photo, but saving it was not confirmed. Ask them to retry from their report.\n"
+      : "The client’s photo is available in the private owner view below.\n";
     if (state === "paid" && action === "issue") {
       // Post-payment issue: the visit is already paid, so this does NOT
       // pause or reverse anything automatically. The issue is recorded,
@@ -1178,8 +1221,8 @@ export default async function handler(req: Req, res: Res) {
       const RESEND_PP = process.env["RESEND_API_KEY"];
       // MA-04/MA-05: a client photo attached to a post-payment complaint
       // is stored with the visit (kind "client") like a pre-payment one,
-      // so it stays visible in the owner review and is protected by the
-      // issue flags instead of living only in an email attachment.
+      // so it stays visible in the owner review for 90 days from upload.
+      // Email contains only a link to the private owner view.
       if (events.some((e) => e.event === "postpay_issue") || (!dbConfigured() && meta["gh_postpay_issue"] === "1")) {
         // MA-04: a second complaint after payment is a FOLLOW-UP, not a
         // silent drop. Mirror the pre-payment follow-up branch below
@@ -1217,12 +1260,9 @@ export default async function handler(req: Req, res: Res) {
                   text:
                     `A client added to a post-payment issue.\n\n` +
                     `Booking: ${payload.bid}\nRoom: ${room}\nWhat they added: ${reason}\n` +
-                    (photoB64 ? `A photo from the client is attached.\n` : `No photo attached.\n`) +
+                    issuePhotoNotice() +
                     `\nThe payment is complete — nothing was reversed automatically. ` +
                     `Review and decide: offer a re-clean or a refund, and reply to the client.\n\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-                  ...(photoB64
-                    ? { attachments: [{ filename: "client-issue-photo.jpg", content: photoB64 }] }
-                    : {}),
                 }),
                 signal: AbortSignal.timeout(15000),
               });
@@ -1242,9 +1282,6 @@ export default async function handler(req: Req, res: Res) {
                       (room ? `Room: ${room}\n` : "") +
                       (reason ? `What you added: ${reason}\n\n` : "\n") +
                       `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
-                    ...(photoB64
-                      ? { attachments: [{ filename: "client-issue-photo.jpg", content: photoB64 }] }
-                      : {}),
                   }),
                   signal: AbortSignal.timeout(15000),
                 });
@@ -1316,12 +1353,9 @@ export default async function handler(req: Req, res: Res) {
               text:
                 `A client reported an issue AFTER the visit was paid.\n\n` +
                 `Booking: ${payload.bid}\nRoom: ${room}\nWhat they said: ${reason}\n` +
-                (photoB64 ? `A photo from the client is attached.\n` : `No photo attached.\n`) +
+                issuePhotoNotice() +
                 `\nThe payment is complete — nothing was reversed automatically. ` +
                 `Review and decide: offer a re-clean or a refund, and reply to the client.\n\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-              ...(photoB64
-                ? { attachments: [{ filename: "client-issue-photo.jpg", content: photoB64 }] }
-                : {}),
             }),
             signal: AbortSignal.timeout(15000),
           });
@@ -1659,10 +1693,7 @@ export default async function handler(req: Req, res: Res) {
               `A client added to an already-open issue from the photo report. The charge stays PAUSED and will not resume on its own — the client approves again to pay after the fix.\n\n` +
               `Booking: ${payload.bid}\nClient: ${customer.name} <${customer.email}>\n` +
               `Room: ${room || "(not specified)"}\nWhat they added: ${reason || "(no description)"}\n` +
-              (photoB64 ? `A photo from the client is attached.\n` : `No photo attached.\n`) + `\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-            ...(photoB64
-              ? { attachments: [{ filename: "client-issue-photo.jpg", content: photoB64 }] }
-              : {}),
+              issuePhotoNotice() + `\nOpen visit: ${ownerPanelUrl(row?.id)}`,
           });
           if (customer.email) {
             await sendMail({
@@ -1777,7 +1808,7 @@ export default async function handler(req: Req, res: Res) {
     // already in flight: that charge may still complete, and the
     // issue then becomes a re-clean-or-refund case, not a block.
     if (RESEND_API_KEY) {
-      // Owner: full detail + the client's photo when one was attached.
+      // Owner: details and a private cabinet link; no lasting email photo copy.
       await sendMail({
         from: "Gatehouse site <info@gatehousehomecleaning.com>",
         to: [ownerNotificationEmail()],
@@ -1787,10 +1818,7 @@ export default async function handler(req: Req, res: Res) {
           `A client reported an issue from the photo report.${paymentInFlight ? " A payment was already in progress when the issue arrived, so it may still complete — the issue stays open either way; review it for a re-clean or a refund." : " The charge is PAUSED and will not resume on its own — the client approves again to pay after the fix."}\n\n` +
           `Booking: ${payload.bid}\nClient: ${customer.name} <${customer.email}>\n` +
           `Room: ${room || "(not specified)"}\nWhat they said: ${reason || "(no description)"}\n` +
-          (photoB64 ? `A photo from the client is attached.\n` : `No photo attached.\n`) + `\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-        ...(photoB64
-          ? { attachments: [{ filename: "client-issue-photo.jpg", content: photoB64 }] }
-          : {}),
+          issuePhotoNotice() + `\nOpen visit: ${ownerPanelUrl(row?.id)}`,
       });
       // Client: the confirmation promised on the page. Subject and
       // body are the spec's "Issue received" text verbatim; the

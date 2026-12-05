@@ -65,7 +65,7 @@ export function IssueForm({ rooms, room, onRoom, text, onText, photoNote, onPhot
         className="w-full text-sm mb-1"
       />
       <p className="text-xs text-muted-foreground mb-2">
-        Photos are compressed on your phone before sending (up to 15 MB each).
+        Up to 15 MB per photo. Issue photos are available for 90 days after upload.
       </p>
       {photoNote && (
         <p className="text-xs text-muted-foreground mb-2">{photoNote}</p>

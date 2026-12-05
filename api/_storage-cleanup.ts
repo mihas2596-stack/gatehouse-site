@@ -8,17 +8,13 @@
 // 90-day retention pass in api/auto-charge.ts only deletes REGISTERED
 // photos, so orphans would accumulate forever without this pass.
 //
-// Rules (deliberately conservative — deleting bytes is irreversible):
-// - only objects older than 24h: a register retry happens within
-//   seconds, so a day-old unregistered object is abandoned, not
-//   in-flight;
-// - only objects with NO gh_photos row for their storage_path
-//   (checked one by one, never from a truncated list);
-// - only when the visit row exists AND has no open/ever issue: an
-//   orphan from a disputed visit may be the cleaner's only copy of
-//   evidence, and a visit row that cannot be read is never assumed
-//   clean (fail closed — the bytes are harmless where they are);
-// - at most 50 deletions per run, so one run can never empty a bucket.
+// Registered photos are handled by the 90-day pass. An unregistered upload
+// is abandoned after 24h; issue/payment status does not extend its lifetime.
+// A missing visit is allowed only after the full 90-day maximum. Every
+// registration and visit lookup must succeed before deletion (fail closed).
+// A durable path cursor advances past young/registered/failed objects, then
+// wraps, so bounded runs eventually revisit every object without starvation.
+// At most 50 objects are deleted per run.
 //
 // Schedule: Vercel has no free cron slot (both slots are
 // /api/auto-charge, 10:00 and 22:00), so the twice-daily auto-charge
@@ -41,8 +37,8 @@
 // listed. A hard total bound (ORPHAN_LIST_TOTAL_MAX) still caps one
 // run's listing.
 
-import { dbConfigured, dbConfig, dbSelect, dbDelete, logEvent, storageRemove, PHOTO_BUCKET } from "./_db.js";
-import { ORPHAN_MIN_AGE_MS } from "./_photo_policy.js";
+import { dbConfigured, dbConfig, dbSelectStrict, logEvent, logEventStrict, storageRemove, PHOTO_BUCKET } from "./_db.js";
+import { ORPHAN_MIN_AGE_MS, PHOTO_RETENTION_MS } from "./_photo_policy.js";
 // LB-43: the orphan age is photo policy — defined in
 // api/_photo_policy.ts, re-exported here so existing imports keep
 // working.
@@ -94,27 +90,6 @@ async function listOneLevel(prefix: string, offset = 0): Promise<ListEntry[] | n
 }
 
 /**
- * One whole level under a prefix, paged (DA-05). Returns null only
- * when Storage cannot be listed at all; a level longer than one page
- * is walked page by page until a short page (< 100 entries). The
- * `truncated` flag is set when the walk stopped early because the
- * per-level page budget (10 pages = 1000 entries) ran out — the
- * partial page set is still returned, never dropped.
- */
-async function listLevel(prefix: string): Promise<{ entries: ListEntry[]; truncated: boolean } | null> {
-  const entries: ListEntry[] = [];
-  let offset = 0;
-  for (let page = 0; page < 10; page++) {
-    const pageEntries = await listOneLevel(prefix, offset);
-    if (pageEntries === null) return null;
-    entries.push(...pageEntries);
-    if (pageEntries.length < 100) return { entries, truncated: false };
-    offset += pageEntries.length;
-  }
-  return { entries, truncated: true };
-}
-
-/**
  * Every object under a prefix, recursing into subfolders. Returns
  * null when Storage cannot be listed at all (callers fail open for
  * the sign cap, fail closed for deletion). Bounded: depth ≤ 4 and
@@ -131,7 +106,7 @@ async function listLevel(prefix: string): Promise<{ entries: ListEntry[]; trunca
 export async function storageListObjects(
   prefix: string,
   maxObjects: number = ORPHAN_LIST_MAX,
-  opts: { isRegistered?: (path: string) => boolean } = {},
+  opts: { isRegistered?: (path: string) => boolean; afterPath?: string } = {},
 ): Promise<{ objects: StorageObject[]; truncated: boolean } | null> {
   const out: StorageObject[] = [];
   let truncated = false;
@@ -139,23 +114,24 @@ export async function storageListObjects(
   let counted = 0;
   const walk = async (p: string, depth: number): Promise<boolean> => {
     if (depth > 4 || counted >= maxObjects || out.length >= ORPHAN_LIST_TOTAL_MAX) { truncated = true; return false; }
-    const level = await listLevel(p);
-    if (level === null) return false;
-    if (level.truncated) truncated = true;
-    const entries = level.entries;
-    for (const e of entries) {
-      if (counted >= maxObjects || out.length >= ORPHAN_LIST_TOTAL_MAX) { truncated = true; return false; }
-      const isFile = e.metadata != null && typeof e.metadata.size === "number";
-      if (isFile) {
+    for (let offset = 0; ; offset += 100) {
+      const entries = await listOneLevel(p, offset);
+      if (entries === null) return false;
+      for (const e of entries) {
         const path = `${p}${e.name}`;
-        out.push({ path, updatedAt: e.updated_at ?? null });
-        if (countsTowardCap(path)) counted++;
-      } else if (e.id == null) {
-        // A subfolder entry: recurse into it (its name is the folder).
-        if (!(await walk(`${p}${e.name}/`, depth + 1))) return false;
+        const isFile = e.metadata != null && typeof e.metadata.size === "number";
+        if (isFile) {
+          if (opts.afterPath && path <= opts.afterPath) continue;
+          if (counted >= maxObjects || out.length >= ORPHAN_LIST_TOTAL_MAX) { truncated = true; return false; }
+          out.push({ path, updatedAt: e.updated_at ?? null });
+          if (countsTowardCap(path)) counted++;
+        } else if (e.id == null) {
+          const folder = `${path}/`;
+          if (opts.afterPath && folder <= opts.afterPath && !opts.afterPath.startsWith(folder)) continue;
+          if (!(await walk(folder, depth + 1))) return false;
+        }
       }
-      // Anything else (an entry with an id but no file metadata) is
-      // neither a file we own nor a folder — skip it, never delete it.
+      if (entries.length < 100) break;
     }
     return true;
   };
@@ -229,52 +205,49 @@ export async function cleanupOrphanPhotos(
   // its budget, so registered photos can no longer starve it. The set
   // is only a pre-filter — every candidate is re-checked by exact path
   // before any delete, so a truncated set can never cause a wrong delete.
-  const registered = await dbSelect<{ storage_path: string }>(
-    "gh_photos",
-    "select=storage_path&order=created_at.asc&limit=2000",
+  const registered = await dbSelectStrict<{ storage_path: string }>(
+    "gh_photos", "select=storage_path&order=created_at.asc&limit=2000",
   );
-  const registeredPaths = registered.map((r) => r.storage_path);
+  const checkpoint = await dbSelectStrict<{ detail?: { last_path?: string } }>("gh_events",
+    "event=eq.photo_orphan_cursor&select=detail&order=created_at.desc,id.desc&limit=1");
+  if (!registered.ok || !checkpoint.ok) { result.failed++; return result; }
+  const registeredPaths = registered.rows.map((r) => r.storage_path);
   const registeredSet = new Set(registeredPaths);
+  const initialCursor = checkpoint.rows[0]?.detail?.last_path ?? "";
   const listed = await storageListObjects(opts.prefix ?? "visits/", ORPHAN_LIST_MAX, {
     isRegistered: (path) => registeredSet.has(path),
+    afterPath: initialCursor,
   });
-  if (listed === null) return result;
-  // DA-05: a truncated listing never skips the whole run — clean
-  // what was listed; the flag tells the caller (and the next run)
-  // the bucket was not fully walked.
+  if (listed === null) { result.failed++; return result; }
   result.truncated = listed.truncated;
-  const objects = listed.objects;
-  const candidates = selectOrphanPhotos(objects, registeredPaths, nowMs);
-  for (const obj of candidates) {
-    if (result.deleted >= ORPHAN_DELETE_MAX) break;
+  const candidates = new Set(selectOrphanPhotos(listed.objects, registeredPaths, nowMs).map((o) => o.path));
+  let lastPath = "";
+  for (const obj of listed.objects) {
+    if (result.deleted >= ORPHAN_DELETE_MAX) { result.truncated = true; break; }
+    lastPath = obj.path;
+    if (!candidates.has(obj.path)) continue;
     result.checked++;
     try {
-      // Exact re-check: the object must still be unregistered now.
-      const stillThere = await dbSelect<{ id: string }>(
-        "gh_photos",
-        `storage_path=eq.${encodeURIComponent(obj.path)}&limit=1`,
+      const stillThere = await dbSelectStrict<{ id: string }>(
+        "gh_photos", `storage_path=eq.${encodeURIComponent(obj.path)}&limit=1`,
       );
-      if (stillThere.length > 0) { result.skipped++; continue; }
-      // The visit id is the second path segment
-      // (visits/<visitId>/<room>/<file>). No visit row, or a disputed
-      // visit, means hands off — see the module header.
+      if (!stillThere.ok) { result.failed++; continue; }
+      if (stillThere.rows.length > 0) { result.skipped++; continue; }
       const visitId = obj.path.split("/")[1] ?? "";
       if (!/^[0-9a-f-]{36}$/i.test(visitId)) { result.skipped++; continue; }
-      const visits = await dbSelect<{ id: string; issue_open?: boolean | null; issue_ever?: boolean | null }>(
-        "gh_visits",
-        `id=eq.${encodeURIComponent(visitId)}&limit=1`,
-      );
-      const visit = visits[0];
-      if (!visit || visit.issue_open === true || visit.issue_ever === true) {
+      const visits = await dbSelectStrict<{ id: string }>("gh_visits", `id=eq.${encodeURIComponent(visitId)}&limit=1`);
+      if (!visits.ok) { result.failed++; continue; }
+      const visit = visits.rows[0];
+      if (!visit && nowMs - Date.parse(obj.updatedAt ?? "") < PHOTO_RETENTION_MS) {
         result.skipped++;
         continue;
       }
       if (!(await storageRemove(obj.path))) { result.failed++; continue; }
-      await logEvent(visit.id, null, "system", "orphan_photo_deleted", { storage_path: obj.path });
+      await logEvent(visit?.id ?? null, null, "system", "orphan_photo_deleted", { storage_path: obj.path });
       result.deleted++;
-    } catch {
-      result.failed++;
-    }
+    } catch { result.failed++; }
   }
+  const nextCursor = result.truncated ? lastPath : "";
+  if (nextCursor !== initialCursor && !await logEventStrict(null, null, "system", "photo_orphan_cursor", { last_path: nextCursor })) result.failed++;
   return result;
 }

@@ -100,7 +100,7 @@ function installFetch() {
     });
     if (u.includes("api.resend.com")) return supRes({ id: "email-1" });
     if (u.includes("api.stripe.com")) {
-      if (u.includes("/customers/search")) {
+      if (u.includes("/customers/search") || /\/customers\?/.test(u)) {
         return supRes({ data: [{ id: "cus_task4", email: "client@example.com", name: "Casey Client", metadata: { ...storeMeta } }] });
       }
       if (u.includes("/payment_methods")) return supRes({ data: [] });
@@ -208,7 +208,7 @@ function installFetch() {
       // via gh_visits!inner — attach the matching row as gh_visits.
       // DA-04: the embedded visit carries status too — the pass
       // deletes only paid visits, the way PostgREST returns it.
-      const wantsJoin = (u.split("?")[1] ?? "").includes("gh_visits!inner");
+      const wantsJoin = (qs.get("select") ?? "").includes("gh_visits(");
       const out = photos.map((p) => {
         if (!wantsJoin) return p;
         const v = rows.find((r) => r["id"] === p["visit_id"]);
@@ -443,19 +443,19 @@ describe("task4: Finish is gated on the RE-CLEAN date, not the original visit da
   });
 });
 
-describe("task4: the 90-day photo cleanup never deletes a disputed visit's evidence", () => {
+describe("90-day photo cleanup applies to disputed visits too", () => {
   const runCron = async () => {
     const r = res();
     await autoChargeHandler({ method: "GET", headers: { authorization: "Bearer cron-secret" } } as never, r as never);
     return r;
   };
 
-  it("a disputed visit's photos survive the 90-day cleanup (row, bucket object and report links all kept)", async () => {
+  it("a disputed visit loses expired photos and links without clearing its issue flags", async () => {
     rows[0]["status"] = "report_sent";
     rows[0]["report_sent_at"] = daysAgo(100);
     rows[0]["issue_open"] = true;
     rows[0]["issue_ever"] = true;
-    photos = [{ id: "p-disputed", visit_id: VISIT_ID, storage_path: `visits/${VISIT_ID}/kitchen/old.jpg`, room: "Kitchen", kind: "after" }];
+    photos = [{ id: "p-disputed", visit_id: VISIT_ID, storage_path: `visits/${VISIT_ID}/kitchen/old.jpg`, room: "Kitchen", kind: "after", created_at: daysAgo(100) }];
     storeMeta["gh_state"] = "paid";
     storeMeta["gh_issue_open"] = "1";
     storeMeta["gh_issue_ever"] = "1";
@@ -463,10 +463,12 @@ describe("task4: the 90-day photo cleanup never deletes a disputed visit's evide
     storeMeta["gh_report_sent_at"] = daysAgo(100);
     const r = await runCron();
     expect(r.code).toBe(200);
-    expect(photos).toHaveLength(1);
-    expect(photosDeleted).toHaveLength(0);
-    expect(storageRemoved).toHaveLength(0);
-    expect(rpCleared).toBe(false);
+    expect(photos).toHaveLength(0);
+    expect(photosDeleted).toEqual(["p-disputed"]);
+    expect(storageRemoved).toHaveLength(1);
+    expect(rpCleared).toBe(true);
+    expect(rows[0].issue_open).toBe(true);
+    expect(rows[0].issue_ever).toBe(true);
   });
 
   it("a clean visit's photos are deleted after 90 days (row + bucket object + report links)", async () => {
@@ -474,7 +476,7 @@ describe("task4: the 90-day photo cleanup never deletes a disputed visit's evide
     rows[0]["report_sent_at"] = daysAgo(100);
     rows[0]["issue_open"] = false;
     rows[0]["issue_ever"] = false;
-    photos = [{ id: "p-clean", visit_id: VISIT_ID, storage_path: `visits/${VISIT_ID}/kitchen/old.jpg`, room: "Kitchen", kind: "after" }];
+    photos = [{ id: "p-clean", visit_id: VISIT_ID, storage_path: `visits/${VISIT_ID}/kitchen/old.jpg`, room: "Kitchen", kind: "after", created_at: daysAgo(100) }];
     storeMeta["gh_state"] = "paid";
     storeMeta["gh_issue_open"] = "";
     storeMeta["gh_issue_ever"] = "";
@@ -488,7 +490,7 @@ describe("task4: the 90-day photo cleanup never deletes a disputed visit's evide
     expect(rpCleared).toBe(true);
   });
 
-  it("a recent disputed visit's photos are kept (age alone never deletes)", async () => {
+  it("a recent disputed visit keeps photos until their expiry", async () => {
     rows[0]["status"] = "report_sent";
     rows[0]["report_sent_at"] = hoursAgo(30);
     rows[0]["issue_open"] = true;

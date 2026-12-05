@@ -168,7 +168,7 @@ beforeEach(() => {
     return { ok: false, status: 404, json: async () => ({}) };
   }));
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const btFor = (bid: string, date?: string) =>
   signBooking("link-secret", { bid, email: "client@example.com", name: "Casey Client", ...(date ? { date } : {}) }).token;
@@ -373,7 +373,7 @@ describe("/api/visit", () => {
 });
 
 describe("report issue with room + photo", () => {
-  it("records the room, emails the owner with the photo, keeps the charge paused", async () => {
+  it("records the room, emails a private visit link without permanent photo attachments, keeps the charge paused", async () => {
     store[0].metadata = {
       ...store[0].metadata,
       gh_state: "report_sent",
@@ -393,7 +393,8 @@ describe("report issue with room + photo", () => {
     expect(store[0].metadata["gh_issue_room"]).toBe("Kitchen");
     const ownerMail = resendCalls.find((c) => (c["to"] as string[]).includes("nikolajmihasenok@gmail.com"));
     expect(ownerMail).toBeTruthy();
-    expect(ownerMail?.["attachments"]).toBeTruthy();
+    expect(ownerMail?.["attachments"]).toBeUndefined();
+    expect(String(ownerMail?.["text"])).toContain("Open visit:");
     const clientMail = resendCalls.find((c) => (c["to"] as string[]).includes("client@example.com"));
     expect(String(clientMail?.["text"])).toContain("paused payment for this visit");
     // view carries grouped photo items with rooms
@@ -452,6 +453,92 @@ describe("timer: reminder + retention", () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await autoChargeHandler(cronReq() as any, res2 as any);
     expect(res2.body["reminded"]).toBe(0);
+  });
+});
+
+describe("legacy photo-link retention", () => {
+  const old = () => new Date(Date.now() - 100 * 86400000).toISOString();
+  const run = async () => { const r = response(); await autoChargeHandler(cronReq(), r as never); return r; };
+  it("clears expired links for cancelled, refunded, unpaid and disputed customers, including later chunks", async () => {
+    store = ["cancelled", "refunded", "requested", "issue_open"].map((state, i) => cust(`cus_legacy${i}`, `bid_legacy${i}`, {
+      gh_state: state, gh_issue_open: "1", gh_issue_ever: "1", gh_report_sent_at: old(), gh_rp_1: "legacy-photo-link",
+    }));
+    const r = await run();
+    expect(r.body.cleaned).toBe(4);
+    expect(store.every((c) => c.metadata.gh_rp_1 === "")).toBe(true);
+    expect(store.every((c) => c.metadata.gh_issue_open === "1" && c.metadata.gh_issue_ever === "1")).toBe(true);
+    expect(piCalls).toEqual([]);
+  });
+  it("does not erase a newer publication that replaced the customer listing snapshot", async () => {
+    store = [cust("cus_stale", "bid_stale", { gh_state: "cancelled", gh_report_sent_at: old(), gh_rp_0: "old-link" })];
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/customers") {
+        const snapshot = JSON.parse(JSON.stringify(store));
+        store[0].metadata.gh_report_sent_at = new Date().toISOString();
+        store[0].metadata.gh_rp_0 = "fresh-link";
+        return new Response(JSON.stringify({ data: snapshot }));
+      }
+      return original(input, init);
+    }));
+    expect((await run()).body.cleaned).toBe(0);
+    expect(store[0].metadata.gh_rp_0).toBe("fresh-link");
+  });
+  it("keeps failed Stripe deletions retryable and counts success only after a successful update", async () => {
+    store = [cust("cus_retry", "bid_retry", { gh_state: "cancelled", gh_report_sent_at: old(), gh_rp_0: "old-link" })];
+    const original = globalThis.fetch;
+    let fail = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      if (String(input).endsWith("/customers/cus_retry") && init?.method === "POST" && fail) return new Response("{}", { status: 503 });
+      return original(input, init);
+    }));
+    expect((await run()).body).toMatchObject({ cleaned: 0, legacy_photos_failed: 1 });
+    expect(store[0].metadata.gh_rp_0).toBe("old-link");
+    fail = false;
+    expect((await run()).body.cleaned).toBe(1);
+    expect(store[0].metadata.gh_rp_0).toBe("");
+  });
+  it("bounds an undated legacy link by its stable first-seen fingerprint, resetting only for a different photo set", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const now = Date.parse("2026-12-05T12:00:00Z"); vi.setSystemTime(now);
+    store = [cust("cus_undated", "bid_undated", { gh_state: "cancelled", gh_rp_0: "unknown-date-link" })];
+    expect((await run()).body.cleaned).toBe(0);
+    expect(store[0].metadata.gh_rp_retention_seen_at).toBe(new Date(now).toISOString());
+    vi.setSystemTime(now + 89 * 86400000);
+    expect((await run()).body.cleaned).toBe(0);
+    expect(store[0].metadata.gh_rp_retention_seen_at).toBe(new Date(now).toISOString());
+    store[0].metadata.gh_rp_0 = "another-undated-link";
+    expect((await run()).body.cleaned).toBe(0);
+    expect(store[0].metadata.gh_rp_retention_seen_at).toBe(new Date(now + 89 * 86400000).toISOString());
+    vi.setSystemTime(now + 179 * 86400000);
+    expect((await run()).body.cleaned).toBe(1);
+    expect(store[0].metadata.gh_rp_0).toBe("");
+    vi.useRealTimers();
+  });
+  it("continues beyond 1,000 retained customers using a durable cursor and wraps without duplicate deletion", async () => {
+    vi.stubEnv("SUPABASE_URL", "https://test.supabase.co"); vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_test");
+    store = Array.from({ length: 1001 }, (_, i) => cust(`cus_page${i}`, `bid_page${i}`, {
+      gh_state: "cancelled", gh_report_sent_at: i === 1000 ? old() : new Date().toISOString(), gh_rp_0: "photo-link",
+    }));
+    const original = globalThis.fetch;
+    const pages: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/v1/customers/search") return new Response(JSON.stringify({ data: [] }));
+      if (url.pathname === "/v1/customers") {
+        const after = url.searchParams.get("starting_after") ?? ""; pages.push(after);
+        const start = after ? store.findIndex((c) => c.id === after) + 1 : 0;
+        return new Response(JSON.stringify({ data: store.slice(start, start + 100), has_more: start + 100 < store.length }));
+      }
+      return original(input, init);
+    }));
+    expect((await run()).body).toMatchObject({ cleaned: 0, legacy_photos_truncated: true });
+    expect((await run()).body).toMatchObject({ cleaned: 1, legacy_photos_truncated: false });
+    expect(pages.at(-1)).toBe("cus_page999");
+    expect(store[1000].metadata.gh_rp_0).toBe("");
+    expect(dbEvents.filter((e) => e.event === "photo_legacy_cursor").at(-1)?.detail).toEqual({ last_id: "" });
+    expect(piCalls).toEqual([]);
   });
 });
 

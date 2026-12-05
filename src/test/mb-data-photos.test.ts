@@ -293,6 +293,7 @@ describe("MB-22 orphan walk", () => {
           const id = m ? decodeURIComponent(m[1]) : "";
           return okRes(id === EARLY || id === LATE ? [{ id, issue_open: false, issue_ever: false }] : []);
         }
+        if (u.includes("/rest/v1/gh_events") && method === "GET") return okRes([]);
         if (u.includes("/rest/v1/gh_events") && method === "POST") return okRes([{ id: 1 }], 201);
         return okRes(null, 404);
       }),

@@ -12,6 +12,8 @@ import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
 import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm } from "@/components/IssueForm";
+import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
+import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
 import { resolveLinkToken } from "@/lib/tokenStrip";
@@ -119,6 +121,8 @@ type ReportData = {
   // read-only — the page shows a banner and hides every action button.
   preview?: boolean;
   photo_items?: ReportPhoto[];
+  photos_expired?: boolean;
+  photo_save_failed?: boolean;
   checklist?: ReportChecklistData | null;
   amount?: string | null;
   deadline?: string | null;
@@ -187,6 +191,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   const [rep, setRep] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [issuePhotoWarning, setIssuePhotoWarning] = useState("");
   // MB-16: whether the report fetch itself failed before any good
   // report loaded — the not_ready branch then offers a retry instead
   // of the (false) "will appear after your cleaning" text.
@@ -309,6 +314,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
     }
     setBusy(true);
     setErr("");
+    setIssuePhotoWarning("");
     setNeedsCardChoice(false);
     try {
       const postReport = async (): Promise<ReportData & { ok: boolean }> => {
@@ -358,6 +364,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         setErr("The window for reporting an issue after this visit has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
       } else if (j && j.state && j.state !== "invalid_link") {
         setRep(j);
+        if (payload.action === "issue" && j.photo_save_failed) setIssuePhotoWarning(ISSUE_PHOTO_SAVE_FAILED);
         onChanged();
         // A sent issue clears the form (including the photo).
         if (payload.action === "issue") {
@@ -495,10 +502,10 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           {typeof rep.issue_photo_count === "number" && (
             <p className="text-sm">
               {rep.issue_photo_count === 0
-                ? "No photos attached to your message."
+                ? "No photos are currently available with your message."
                 : rep.issue_photo_count === 1
-                  ? "1 photo attached to your message."
-                  : `${rep.issue_photo_count} photos attached to your message.`}
+                  ? "1 photo is available with your message."
+                  : `${rep.issue_photo_count} photos are available with your message.`}
             </p>
           )}
           <p className="text-sm mt-1">We&apos;ll confirm by email and reply within one business day.</p>
@@ -677,6 +684,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         photoItems={rep.photo_items ?? []}
         checklist={rep.checklist}
         excludedRooms={rep.no_photo_zones ?? []}
+        photosExpired={rep.photos_expired}
         renderPhoto={(p, _i, ctx) =>
           // M7: a null-url photo (the server could not sign it) renders
           // an honest placeholder — same wording as /report — instead
@@ -720,6 +728,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       {hasAfterPhotos && !hasBeforePhotos && !rep.checklist?.rooms.some((r) => r.result) && (
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
+      <PhotoPrivacyNote />
       {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (
         <p className="mb-3 text-sm">Automatic payment is paused for this visit because an issue was reported.</p>
       )}
@@ -733,6 +742,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           If you don’t approve or report an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
         </p>
       )}
+      {issuePhotoWarning && <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">{issuePhotoWarning}</p>}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
       {needsCardChoice && (
         <p className="mb-3 text-sm">

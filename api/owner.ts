@@ -16,6 +16,8 @@ import { paymentBasis } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
 import { decryptEntrySecret, loadAccess } from "./_visit_access.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
+import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
+import { loadPhotoPublications } from "./_photo_retention.js";
 
 // O3: a payment failure is current only if no later success supersedes
 // it and the visit is not paid. Any historical payment_failed event used
@@ -218,6 +220,7 @@ async function loadVisitEmailStatuses(ids: string[]) {
 // a paid row status. See O3.)
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader("Cache-Control", "private, no-store");
   const requestId = Math.random().toString(36).slice(2);
   const json = (status: number, body: Record<string, unknown>) =>
     res.status(status).json({ requestId, ...body });
@@ -261,14 +264,22 @@ export default async function handler(req: Req, res: Res) {
       // MB-06 (DA-15): a failed photo read is a 502, never an empty
       // report — the old non-strict read fell back to an empty list.
       if (!photosRes.ok) return json(502, { ok: false, error: "db_error" });
-      const photos = photosRes.rows;
+      const publications = photosRes.rows.length ? await loadPhotoPublications(visitId) : { ok: true, publications: [] };
+      if (!publications.ok) return json(502, { ok: false, error: "db_error" });
+      const ttl = (ph: typeof photosRes.rows[number]) => photoDownloadTtl(ph.created_at,
+        photoPublicationSentAt(ph.created_at, ph.kind, typeof visit.report_sent_at === "string" ? visit.report_sent_at : null, publications.publications, ph.id), 3600);
+      const photos = photosRes.rows.filter((ph) => ttl(ph) > 0);
       const photosWithUrls = await Promise.all(
         photos.map(async (ph) => {
-          const url = await storageSignDownload(ph.storage_path, 3600);
+          const seconds = ttl(ph);
+          if (seconds <= 0) return null;
+          const url = await storageSignDownload(ph.storage_path, seconds);
           // Cabinets audit (fix 6): the grid loads a small variant;
           // the full size is requested only for zoom. A failed
           // transform sign falls back to the full URL.
-          const thumb = url ? await storageSignDownload(ph.storage_path, 3600, { width: 480 }) : null;
+          const thumbSeconds = ttl(ph);
+          if (thumbSeconds <= 0) return null;
+          const thumb = url && thumbSeconds > 0 ? await storageSignDownload(ph.storage_path, thumbSeconds, { width: 480 }) : null;
           return {
             id: ph.id,
             room: ph.room,
@@ -387,7 +398,7 @@ export default async function handler(req: Req, res: Res) {
               : "failed",
           ...(emailStatuses.statuses.get(visitId) ?? NO_EMAIL_STATUSES),
         },
-        photos: photosWithUrls,
+        photos: photosWithUrls.filter((ph) => ph !== null),
         events,
       });
     }

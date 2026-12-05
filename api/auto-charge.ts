@@ -27,7 +27,7 @@ import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } fro
 
 import { timingSafeEqual, createCipheriv, createHash, randomBytes } from "crypto";
 import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce, bookingEmailContact } from "./booking-action.js";
-import { dbConfigured, dbSelect, dbSelectStrict, dbDelete, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, storageRemove } from "./_db.js";
+import { dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
 import { chargeVisit } from "./_payment_obligation.js";
 import { isFutureVisitDate } from "./_visit_date.js";
 import { pickCustomerByEmail, pickCard, resolveCustomerByRowId } from "./_stripe_customer.js";
@@ -36,6 +36,7 @@ import { cleanupOrphanPhotos } from "./_storage-cleanup.js";
 import { reconcileIntent, confirmIntent, getIntent, verifyIntentForObligation } from "./_payment_intent.js";
 import { listCustomerCards } from "./card-status.js";
 import { PHOTO_RETENTION_MS } from "./_photo_policy.js";
+import { cleanupExpiredPhotos } from "./_photo_retention.js";
 
 // Booking-scoped pass: the metadata search only sees the booking the
 // shared customer is currently bound to. A report sent for another
@@ -1030,79 +1031,16 @@ export default async function handler(req: Req, res: Res) {
       logErr("sync_recovery", err);
     }
 
-    // Delete eligible photo rows themselves, so completed/empty visits cannot
-    // starve later visits. Keep the pointer until Storage confirms deletion.
+    // Photo lifetime is independent of payment and issue gates. This only
+    // removes expired photos; it never changes a visit or payment state.
     let retentionDeleted = 0;
     let retentionFailed = 0;
+    let retentionTruncated = false;
     try {
-      if (dbConfigured()) {
-        // LB-43: the 90-day retention lives in api/_photo_policy.ts.
-        const cutoff = new Date(now - PHOTO_RETENTION_MS).toISOString();
-        // DA-04: only PAID visits — exactly like the second pass below
-        // ("unpaid ones keep their evidence"). A refunded or cancelled
-        // visit keeps its photos: a dispute after a refund, a
-        // chargeback or a damage claim still needs them. Unpaid
-        // visits of any kind never enter this pass.
-        const batches = [
-          `gh_visits.report_sent_at=lt.${encodeURIComponent(cutoff)}&gh_visits.status=eq.paid`,
-          `gh_visits.report_sent_at=is.null&created_at=lt.${encodeURIComponent(cutoff)}&gh_visits.status=eq.paid`,
-        ];
-        const seen = new Set<string>();
-        for (const match of batches) {
-          // LB-44: paginate by created_at cursor instead of one fixed
-          // page of 200 — with >200 old paid photos the rest waited
-          // for the next run (self-healing, but unbounded delay).
-          // At most 10 pages per batch, so one run stays bounded;
-          // the next run resumes from the start. Rows sharing the
-          // cursor timestamp are skipped by `gt` on this run only —
-          // the next run re-scans from the start and picks them up.
-          let cursor = "";
-          for (let page = 0; page < 10; page++) {
-            const photos = await dbSelect<{ id: string; visit_id: string; storage_path: string; created_at: string; gh_visits?: { booking_id?: string; issue_open?: boolean | null; issue_ever?: boolean | null; status?: string } }>(
-              "gh_photos", `select=id,visit_id,storage_path,created_at,gh_visits!inner(booking_id,report_sent_at,issue_open,issue_ever,status)&${match}&order=created_at.asc&limit=200${cursor ? `&created_at=gt.${encodeURIComponent(cursor)}` : ""}`,
-            );
-            if (photos.length === 0) break;
-            for (const photo of photos) {
-              if (seen.has(photo.id)) continue;
-              seen.add(photo.id);
-              // Task 4 (12.11.2026): a disputed visit's photos are
-              // evidence for the complaint / a later chargeback — never
-              // delete them by age while the issue is open or ever
-              // existed. The 90-day retention (Privacy policy) applies
-              // to clean visits only.
-              if (photo.gh_visits?.issue_open === true || photo.gh_visits?.issue_ever === true) continue;
-              // DA-04 defence in depth: the query already restricts to
-              // paid, but a photo whose embedded visit is not paid (or
-              // is missing) must never be deleted by this pass, whatever
-              // the query returned.
-              if (photo.gh_visits?.status !== "paid") continue;
-              if (!await storageRemove(photo.storage_path)) { retentionFailed++; continue; }
-              // LB-45: the bytes are already gone — the DB row MUST
-              // follow, or it points at nothing (the report shows an
-              // "unavailable" tile). Retry the delete, then log loudly
-              // with the storage path so the row can be cleaned up by
-              // hand instead of failing silently.
-              let rowGone = false;
-              for (let attempt = 0; attempt < 3 && !rowGone; attempt++) {
-                if (attempt > 0) await new Promise((r) => setTimeout(r, 200 * attempt));
-                rowGone = await dbDelete("gh_photos", `id=eq.${photo.id}`);
-              }
-              if (!rowGone) {
-                retentionFailed++;
-                // logErr stringifies its second argument — pass a
-                // plain string, or the storage path (the whole point
-                // of this log) would arrive as "[object Object]".
-                logErr("retention_db_delete_failed", `photo ${photo.id} visit ${photo.visit_id} storage_path ${photo.storage_path} — bytes deleted, DB row remains; delete the gh_photos row by hand`);
-                continue;
-              }
-              retentionDeleted++;
-              await logEvent(photo.visit_id, photo.gh_visits?.booking_id ?? null, "system", "photos_retention_deleted", { count: 1 });
-            }
-            if (photos.length < 200) break;
-            cursor = photos[photos.length - 1].created_at;
-          }
-        }
-      }
+      const retention = await cleanupExpiredPhotos(now);
+      retentionDeleted = retention.deleted;
+      retentionFailed = retention.failed;
+      retentionTruncated = retention.truncated;
     } catch (err) { retentionFailed++; logErr("retention", err); }
 
     // M5: orphan-photo cleanup — objects signed for upload but never
@@ -1180,38 +1118,76 @@ export default async function handler(req: Req, res: Res) {
       logErr("receipt_retry", err);
     }
 
-    // --- Retention pass: report photo links are deleted 90 days after
-    // the report was sent (the retention the Privacy policy promises).
-    // Applies to paid bookings; unpaid ones keep their evidence.
-    // Task 4 (12.11.2026): a disputed visit's report links are evidence
-    // too — never clear them while the issue is open or ever existed.
-    // (Shared-customer caveat: the flags live on the shared customer
-    // record, so they may come from another booking of the same client.
-    // Over-keeping links is the safe direction; the photos themselves
-    // are guarded per-visit by the pass above.)
+    // Legacy Stripe photo links follow the same maximum for all states.
+    // List customers independently of gh_state: cancelled, refunded, unpaid
+    // and old/unbound customer records must not keep links indefinitely.
     let cleaned = 0;
+    let legacyPhotosFailed = 0;
+    let legacyPhotosTruncated = false;
     try {
-      const paid = await findByState(STRIPE_SECRET_KEY, "paid");
-      for (const c of paid) {
-        const m = c.metadata;
-        if (!m["gh_rp_0"]) continue;
-        if (m["gh_issue_open"] === "1" || m["gh_issue_ever"] === "1") continue;
-        const sentMs = Date.parse(m["gh_report_sent_at"] ?? "");
-        if (!Number.isFinite(sentMs)) continue;
-        // LB-43: the 90-day retention lives in api/_photo_policy.ts.
-        if (sentMs + PHOTO_RETENTION_MS > now) continue;
-        await stripePost(STRIPE_SECRET_KEY, `/customers/${c.id}`, {
-          "metadata[gh_rp_0]": "",
-          "metadata[gh_rp_1]": "",
-          "metadata[gh_rp_2]": "",
-          "metadata[gh_rp_3]": "",
-          "metadata[gh_photos_deleted_at]": new Date().toISOString(),
-        });
-        cleaned++;
+      let cursor = "";
+      let checkpointOk = true;
+      if (dbConfigured()) {
+        const checkpoint = await dbSelectStrict<{ detail?: { last_id?: string } }>("gh_events",
+          "event=eq.photo_legacy_cursor&select=detail&order=created_at.desc,id.desc&limit=1");
+        checkpointOk = checkpoint.ok;
+        cursor = checkpoint.rows[0]?.detail?.last_id ?? "";
       }
-    } catch (err) {
-      logErr("retention", err);
-    }
+      const initialCursor = cursor;
+      if (!checkpointOk) legacyPhotosFailed++;
+      else {
+        for (let page = 0; page < 10; page++) {
+          const listed = await stripeGet(STRIPE_SECRET_KEY, `/customers?${new URLSearchParams({ limit: "100", ...(cursor ? { starting_after: cursor } : {}) })}`);
+          if (!listed.ok || !Array.isArray(listed.data["data"])) { legacyPhotosFailed++; break; }
+          const customers = listed.data["data"] as Array<{ id: string; metadata?: Record<string, string> }>;
+          for (const customer of customers) {
+            const meta = customer.metadata ?? {};
+            if (![0, 1, 2, 3].some((part) => Boolean(meta[`gh_rp_${part}`]))) continue;
+            const sentMs = Date.parse(meta["gh_report_sent_at"] ?? "");
+            const fingerprint = createHash("sha256").update(JSON.stringify([
+              meta["gh_booking_id"] ?? "", meta["gh_report_version"] ?? "",
+              ...[0, 1, 2, 3].map((part) => meta[`gh_rp_${part}`] ?? ""),
+            ])).digest("hex");
+            const seenMs = meta["gh_rp_retention_fingerprint"] === fingerprint
+              ? Date.parse(meta["gh_rp_retention_seen_at"] ?? "") : NaN;
+            const needsFirstSeen = !Number.isFinite(sentMs) && !Number.isFinite(seenMs);
+            const anchor = Number.isFinite(sentMs) ? sentMs : seenMs;
+            // Undated legacy links are already hidden from clients. A stable
+            // first-seen fingerprint bounds their metadata lifetime without
+            // inventing an old upload/publication date or deleting early.
+            if (!needsFirstSeen && anchor + PHOTO_RETENTION_MS > now) continue;
+            // A search/list snapshot can predate a new publication on this
+            // shared customer. Never erase links from that newer report.
+            const fresh = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
+            if (!fresh.ok) { legacyPhotosFailed++; continue; }
+            const current = fresh.data["metadata"] as Record<string, string> | undefined;
+            const fields = ["gh_booking_id", "gh_report_sent_at", "gh_report_version", "gh_rp_source", "gh_rp_0", "gh_rp_1", "gh_rp_2", "gh_rp_3", "gh_rp_retention_seen_at", "gh_rp_retention_fingerprint"];
+            if (!current || fields.some((key) => (current[key] ?? "") !== (meta[key] ?? ""))) continue;
+            if (needsFirstSeen) {
+              const recorded = await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
+                "metadata[gh_rp_retention_seen_at]": new Date(now).toISOString(),
+                "metadata[gh_rp_retention_fingerprint]": fingerprint,
+              });
+              if (!recorded.ok) legacyPhotosFailed++;
+              continue;
+            }
+            const cleared = await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
+              "metadata[gh_rp_0]": "", "metadata[gh_rp_1]": "",
+              "metadata[gh_rp_2]": "", "metadata[gh_rp_3]": "",
+              "metadata[gh_photos_deleted_at]": new Date(now).toISOString(),
+              "metadata[gh_rp_retention_seen_at]": "", "metadata[gh_rp_retention_fingerprint]": "",
+            });
+            if (cleared.ok) cleaned++; else legacyPhotosFailed++;
+          }
+          if (listed.data["has_more"] !== true) { cursor = ""; break; }
+          const next = customers[customers.length - 1]?.id;
+          if (!next || next === cursor) { legacyPhotosFailed++; break; }
+          cursor = next;
+          if (page === 9) legacyPhotosTruncated = true;
+        }
+        if (dbConfigured() && cursor !== initialCursor && !await logEventStrict(null, null, "system", "photo_legacy_cursor", { last_id: cursor })) legacyPhotosFailed++;
+      }
+    } catch (err) { legacyPhotosFailed++; logErr("legacy_photo_retention", err); }
 
     // --- Entry reminder + retention pass (spec A §5-6): one calm
     // reminder per visit, never duplicated (journal event dedupes),
@@ -1363,7 +1339,7 @@ export default async function handler(req: Req, res: Res) {
       requestId, ok: true,
       checked: candidates.length, due: due.length, charged, skipped, failed, reminded, early_reminded: earlyReminded, cleaned, receipts, synced, sync_needed: syncNeeded,
       payment_notices: paymentNotices,
-      entry_reminded: entryReminded, entry_cleaned: entryCleaned, photo_retention_deleted: retentionDeleted, photo_retention_failed: retentionFailed,
+      entry_reminded: entryReminded, entry_cleaned: entryCleaned, photo_retention_deleted: retentionDeleted, photo_retention_failed: retentionFailed, photo_retention_truncated: retentionTruncated, legacy_photos_failed: legacyPhotosFailed, legacy_photos_truncated: legacyPhotosTruncated,
       orphan_photos_deleted: orphanPhotosDeleted, orphan_photos_failed: orphanPhotosFailed, orphan_photos_truncated: orphanPhotosTruncated,
     });
   } catch (error: unknown) {

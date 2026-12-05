@@ -22,18 +22,72 @@ export function photoBlocked(zones: string | null | undefined, room: string): bo
 /** Photo kinds. "before"/"after" are the cleaner's work photos;
  * "client" is a photo the client attached to an issue (complaint).
  * Client photos are evidence: the cleaner must never see or delete
- * them (api/cleaner.ts), and retention skips disputed visits. */
+ * them (api/cleaner.ts). The same 90-day maximum applies to every visit. */
 export const isClientPhotoKind = (kind: string): boolean => kind === "client";
 export const isCleanerPhotoKind = (kind: string): boolean => kind === "before" || kind === "after";
 
-/** Retention (Privacy policy): report photos of paid, undisputed
- * visits are deleted 90 days after the report was sent. 90 days is
- * past the Stripe chargeback window's practical need for the photos
- * of a completed, undisputed visit, while disputed/refunded/unpaid
- * visits keep their evidence indefinitely (the retention pass in
- * api/auto-charge.ts skips them). */
+/** Photos expire after 90 days for every visit, regardless of payment,
+ * cancellation, refund or complaint. Published work photos use their first
+ * corresponding publication; unpublished and client issue photos use upload.
+ * A later upload always gets its own full 90 days. */
 export const PHOTO_RETENTION_DAYS = 90;
 export const PHOTO_RETENTION_MS = PHOTO_RETENTION_DAYS * 24 * 3600 * 1000;
+
+const timestamp = (value: string | null | undefined): number | null => {
+  const parsed = value ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+export type PhotoPublication = string | { sent_at: string; photo_ids: string[]; report_sent_at?: string };
+
+/** The first publication containing this photo, never a later republication.
+ * The row date is a compatibility fallback for incomplete historical journals.
+ * Client issue attachments are never part of the published work-photo report. */
+export function photoPublicationSentAt(
+  createdAt: string | null | undefined,
+  kind: string | null | undefined,
+  reportSentAt: string | null | undefined,
+  publications: readonly PhotoPublication[],
+  photoId?: string,
+): string | null {
+  if (kind === "client") return null;
+  const uploaded = timestamp(createdAt);
+  const inWindow = (value: string): boolean => {
+    const sent = timestamp(value);
+    return sent !== null && (uploaded === null || (sent >= uploaded && sent < uploaded + PHOTO_RETENTION_MS));
+  };
+  const eligible = publications.filter((publication) =>
+    inWindow(typeof publication === "string" ? publication : publication.sent_at)
+    && (typeof publication === "string" || !photoId || publication.photo_ids.includes(photoId)),
+  ).map((publication) => Date.parse(typeof publication === "string" ? publication : publication.sent_at));
+  const fallback = timestamp(reportSentAt);
+  // An explicit membership list proves which photos were in that report;
+  // the generic visit timestamp cannot turn an excluded upload into a member.
+  const excludedFromFallback = photoId && publications.some((publication) =>
+    typeof publication !== "string" && (timestamp(publication.sent_at) === fallback || timestamp(publication.report_sent_at) === fallback) && !publication.photo_ids.includes(photoId));
+  if (!excludedFromFallback && fallback !== null && inWindow(reportSentAt!)) eligible.push(fallback);
+  return eligible.length ? new Date(Math.min(...eligible)).toISOString() : null;
+}
+
+export function photoRetentionExpiresAt(
+  createdAt: string | null | undefined,
+  reportSentAt: string | null | undefined,
+): number | null {
+  const anchors = [timestamp(createdAt), timestamp(reportSentAt)].filter((t): t is number => t !== null);
+  return anchors.length ? Math.max(...anchors) + PHOTO_RETENTION_MS : null;
+}
+
+/** Never mint a link beyond retention. Unknown dates fail closed for access;
+ * deletion callers also require a known expiry before removing any bytes. */
+export function photoDownloadTtl(
+  createdAt: string | null | undefined,
+  reportSentAt: string | null | undefined,
+  maxTtlSeconds: number,
+  nowMs = Date.now(),
+): number {
+  const expires = photoRetentionExpiresAt(createdAt, reportSentAt);
+  return expires === null ? 0 : Math.max(0, Math.min(maxTtlSeconds, Math.floor((expires - nowMs) / 1000)));
+}
 
 /** Signed download URLs handed to the cleaner view last 24 hours: a
  * cleaning day runs long and the page stays open with the screen on,

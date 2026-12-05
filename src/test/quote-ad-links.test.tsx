@@ -33,8 +33,8 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("Standard ad links", () => {
   it.each([
-    [oneTimePath, "One-time", "One-time cleaning: $219"],
-    [recurringPath, "Every other week", "First visit (Standard): $189"],
+    [oneTimePath, "One-time", "$219"],
+    [recurringPath, "Every other week", "First visit: $189"],
   ])("starts %s with its advertised plan despite older drafts", (path, label, price) => {
     const oldDraft = JSON.stringify({ savedAt: Date.now(), service: "deep", frequency: "onetime", zip: "30024", step: 2 });
     for (const key of ["gh_quote_draft_v1", "gh_quote_draft_v1:standard:onetime", "gh_quote_draft_v1:standard:every2weeks"]) {
@@ -89,14 +89,14 @@ describe("Standard ad links", () => {
     expect(currentLocation.state.quoteDraftKey).not.toBe(firstKey);
     expect(screen.getByLabelText(/ZIP code/)).toHaveValue("");
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Browser Back" }));
     expect(currentLocation.state.quoteDraftKey).toBe(firstKey);
     expect(screen.getByLabelText(/ZIP code/)).toHaveValue("30518");
     expect(screen.getByLabelText("Bedrooms")).toHaveValue("4");
     expect(screen.getByText("Standard · Every other week · Per visit")).toBeInTheDocument();
-    expect(screen.getByText("First visit (Standard): $239")).toBeInTheDocument();
+    expect(screen.getByText("First visit: $239")).toBeInTheDocument();
   });
 
   it("starts an ordinary quote with one visible one-time choice above the price", () => {
@@ -108,7 +108,7 @@ describe("Standard ad links", () => {
     expect(choice.closest("details")).toBeNull();
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
     expect(screen.getByText("Standard · One-time · Per visit")).toBeInTheDocument();
-    const price = screen.getByText("One-time cleaning: $219");
+    const price = screen.getByText("$219");
     expect(choice.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     showServiceChoices();
     expect(screen.getAllByRole("group", { name: "How often" })).toHaveLength(1);
@@ -120,7 +120,7 @@ describe("Standard ad links", () => {
     openQuote("/quote?service=recurring");
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
     expect(screen.getByText("Standard · Every other week · Per visit")).toBeInTheDocument();
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("First visit: $189")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Every other week" })).toBeChecked();
   });
 
@@ -129,7 +129,7 @@ describe("Standard ad links", () => {
     openQuote("/quote");
     const recurring = frequency === "every2weeks";
     expect(screen.getByRole("radio", { name: recurring ? "Every other week" : "One-time" })).toBeChecked();
-    expect(screen.getByText(recurring ? "First visit (Standard): $189" : "One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText(recurring ? "First visit: $189" : "$219")).toBeInTheDocument();
   });
 
   it.each([["deep", "$329"], ["moveinout", "$369"]])("offers no inapplicable frequency control for %s", (service, price) => {
@@ -137,11 +137,11 @@ describe("Standard ad links", () => {
     fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
     expect(screen.queryByRole("group", { name: "How often" })).not.toBeInTheDocument();
     expect(screen.queryByRole("radio", { name: "Every other week" })).not.toBeInTheDocument();
-    expect(screen.getByText(`One-time cleaning: ${price}`)).toBeInTheDocument();
+    expect(screen.getByText(`${price}`)).toBeInTheDocument();
     showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Standard Regular upkeep/ }));
     expect(screen.getByRole("group", { name: "How often" })).toBeVisible();
     expect(screen.getByRole("radio", { name: "Every other week" })).toBeChecked();
-    expect(screen.getByText("First visit (Standard): $189")).toBeInTheDocument();
+    expect(screen.getByText("First visit: $189")).toBeInTheDocument();
   });
 });

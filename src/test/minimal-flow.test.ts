@@ -26,7 +26,7 @@ const TODAY_NY = nyDate(0);
 const CLEANER_TOKEN = "legacy-cleaner-token-1234567890";
 
 type Row = Record<string, unknown>;
-type Ev = { visit_id: string | null; event: string; detail?: Record<string, unknown> };
+type Ev = { visit_id: string | null; event: string; detail?: Record<string, unknown>; created_at: string };
 
 function res() {
   return {
@@ -171,7 +171,7 @@ describe("minimal flow", () => {
       if (u.includes("/rest/v1/gh_events")) {
         if (method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as { visit_id?: string | null; event?: string; detail?: Record<string, unknown> };
-          events.push({ visit_id: body.visit_id ?? null, event: body.event ?? "", detail: body.detail });
+          events.push({ visit_id: body.visit_id ?? null, event: body.event ?? "", detail: body.detail, created_at: new Date().toISOString() });
           return supRes([{ id: events.length }]);
         }
         let out = [...events];
@@ -184,6 +184,15 @@ describe("minimal flow", () => {
         const ev = eq("event");
         if (vid) out = out.filter((e) => e.visit_id === vid);
         if (ev) out = out.filter((e) => e.event === ev);
+        const eventSet = qs.get("event");
+        if (eventSet?.startsWith("in.(") && eventSet.endsWith(")")) {
+          const allowed = new Set(eventSet.slice(4, -1).split(","));
+          out = out.filter((e) => allowed.has(e.event));
+        }
+        if (qs.get("order")?.startsWith("created_at.asc")) out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+        const offset = Number(qs.get("offset") ?? 0);
+        const limit = Number(qs.get("limit") ?? out.length);
+        out = out.slice(offset, offset + limit);
         return supRes(out);
       }
       if (u.includes("/rest/v1/gh_photos")) {
@@ -249,17 +258,19 @@ describe("minimal flow", () => {
 
   const confirmRow = () => {
     rows[0]["status"] = "confirmed";
-    events.push({ visit_id: VISIT_ID, event: "visit_confirmed" });
+    events.push({ visit_id: VISIT_ID, event: "visit_confirmed", created_at: new Date().toISOString() });
     rows[0]["cleaner_token_hash"] = hashToken(CLEANER_TOKEN);
     rows[0]["cleaner_token_expires"] = new Date(Date.now() + 86400000).toISOString();
   };
 
   const completePhotos = () => {
+    // gh_photos.created_at is NOT NULL DEFAULT now() in the real database.
+    const created_at = new Date(Date.now() - 60_000).toISOString();
     photos = [
-      { id: "p0", visit_id: VISIT_ID, room: "Kitchen", kind: "before", storage_path: "visits/x/kitchen/b.jpg" },
-      { id: "p1", visit_id: VISIT_ID, room: "Kitchen", kind: "after", storage_path: "visits/x/kitchen/a.jpg" },
-      { id: "p3", visit_id: VISIT_ID, room: "Bathrooms", kind: "before", storage_path: "visits/x/bath/b.jpg" },
-      { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg" },
+      { id: "p0", visit_id: VISIT_ID, room: "Kitchen", kind: "before", storage_path: "visits/x/kitchen/b.jpg", created_at },
+      { id: "p1", visit_id: VISIT_ID, room: "Kitchen", kind: "after", storage_path: "visits/x/kitchen/a.jpg", created_at },
+      { id: "p3", visit_id: VISIT_ID, room: "Bathrooms", kind: "before", storage_path: "visits/x/bath/b.jpg", created_at },
+      { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg", created_at },
     ];
     rows[0]["report_status"] = "draft";
     rows[0]["checklist"] = checklist;

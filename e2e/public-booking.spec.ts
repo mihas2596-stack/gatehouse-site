@@ -56,8 +56,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
     test.use({ viewport });
 
     for (const [frequency, initialLabel, chosenLabel, chosenPrice] of [
-      ["onetime", "One-time", "Every other week", "First visit (Standard): $189"],
-      ["every2weeks", "Every other week", "One-time", "One-time cleaning: $219"],
+      ["onetime", "One-time", "Every other week", "First visit: $189"],
+      ["every2weeks", "Every other week", "One-time", "$219"],
     ] as const) {
       test(`Standard ${frequency} ad preserves a manual choice through refresh and browser Back`, async ({ page, baseURL }) => {
         await isolateBooking(page, baseURL!);
@@ -104,13 +104,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       const oneTime = page.getByRole("radio", { name: "One-time", exact: true });
       await expect(oneTime).toBeChecked();
       await page.getByLabel(/ZIP code/).fill("30518");
-      const price = page.getByText("One-time cleaning: $219", { exact: true });
+      const price = page.getByText("$219", { exact: true });
       await expect(price).toBeVisible();
       expect((await choice.boundingBox())!.y).toBeLessThan((await price.boundingBox())!.y);
       await oneTime.focus();
       await page.keyboard.press("ArrowRight");
       await expect(page.getByRole("radio", { name: "Every other week", exact: true })).toBeChecked();
-      await expect(page.getByText("First visit (Standard): $189", { exact: true })).toBeVisible();
+      await expect(page.getByText("First visit: $189", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: "Choose a date" }).click();
       await page.getByLabel("Your name *", { exact: true }).fill("Example Client");
       await page.reload();
@@ -119,7 +119,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByRole("radio", { name: "Every other week", exact: true })).toBeChecked();
       await page.goto("/about");
       await page.goBack();
-      await expect(page.getByText("First visit (Standard): $189", { exact: true })).toBeVisible();
+      await expect(page.getByText("First visit: $189", { exact: true })).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width + 1);
     });
 
@@ -162,7 +162,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.locator("#zip-msg")).toContainText(/don't serve this ZIP/);
       await expect(page.getByRole("button", { name: "Choose a date" })).toHaveCount(0);
       await zip.fill("30518");
-      await expect(page.getByText("One-time cleaning: $219", { exact: true })).toBeVisible();
+      await expect(page.getByText("$219", { exact: true })).toBeVisible();
       await expect(page.getByLabel("Bedrooms")).toHaveValue("3");
       await expect(page.getByLabel("Full bathrooms")).toHaveValue("2");
       await page.getByText(/Change cleaning type/i).click();
@@ -174,15 +174,15 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(oven).not.toBeChecked();
       await page.getByLabel("Half bathrooms").selectOption("1");
       await oven.check();
-      await expect(page.getByText("One-time cleaning: $254", { exact: true })).toBeVisible();
+      await expect(page.getByText("$254", { exact: true })).toBeVisible();
       await page.getByRole("radio", { name: "Every other week", exact: true }).click();
       await expect(oven).not.toBeChecked();
-      await expect(page.getByText("First visit (Standard): $189", { exact: true })).toBeVisible();
-      await expect(page.getByText(/Future visits \(Standard\): \$189 every other week/)).toBeVisible();
+      await expect(page.getByText("First visit: $189", { exact: true })).toBeVisible();
+      await expect(page.getByText(/Then \$189 per visit/)).toBeVisible();
       for (const [name, price] of [[/^Deep A deeper reset/i, "$329"], [/^Move-in.*For an empty home/i, "$369"]] as const) {
         await page.getByRole("radio", { name }).click();
         await expect(page.getByRole("group", { name: "How often" })).toHaveCount(0);
-        await expect(page.getByText(`One-time cleaning: ${price}`, { exact: true })).toBeVisible();
+        await expect(page.getByText(`${price}`, { exact: true })).toBeVisible();
         await expect(page.getByText(/Included in your price: inside the oven, fridge, and cabinets/i)).toBeVisible();
         for (const included of [/Inside oven/i, /Inside fridge/i, /Inside cabinets/i]) {
           await expect(page.getByRole("checkbox", { name: included })).toHaveCount(0);
@@ -203,7 +203,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByLabel("Your name *")).toHaveValue("Example Client");
       await page.getByRole("button", { name: "Back to price" }).click();
       await expect(zip).toHaveValue("30518");
-      await expect(page.getByText("One-time cleaning: $254", { exact: true })).toBeVisible();
+      await expect(page.getByText("$254", { exact: true })).toBeVisible();
       await next.click();
       await expect(page.getByLabel("Street address *")).toHaveValue("123 Example St");
       await expect(page.getByLabel("Preferred date *")).toHaveValue("2099-12-01");

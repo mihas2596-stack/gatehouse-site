@@ -303,6 +303,8 @@ describe("M5c cleanupOrphanPhotos", () => {
   function installCleanupMock(opts: {
     registered?: string[];
     visits?: Record<string, { issue_open: boolean; issue_ever: boolean } | null>;
+    failExactPhotoLookup?: boolean;
+    ghostAgeHours?: number;
   } = {}) {
     const deleted: string[] = [];
     const journal: Array<Record<string, unknown>> = [];
@@ -320,7 +322,7 @@ describe("M5c cleanupOrphanPhotos", () => {
       ],
       [`visits/${OTHER_VISIT}/`]: [{ name: "kitchen", id: null }],
       [`visits/${OTHER_VISIT}/kitchen/`]: [
-        { name: "ghost.jpg", id: "o4", updated_at: hoursAgo(30), metadata: { size: 100 } },
+        { name: "ghost.jpg", id: "o4", updated_at: hoursAgo(opts.ghostAgeHours ?? 30), metadata: { size: 100 } },
       ],
       [`visits/${DISPUTED_VISIT}/`]: [{ name: "kitchen", id: null }],
       [`visits/${DISPUTED_VISIT}/kitchen/`]: [
@@ -354,6 +356,7 @@ describe("M5c cleanupOrphanPhotos", () => {
         if (u.includes("select=storage_path")) {
           return okRes([...registered].map((storage_path) => ({ storage_path })));
         }
+        if (opts.failExactPhotoLookup) return okRes({}, 503);
         const m = /storage_path=eq\.([^&]+)/.exec(u);
         if (m) return okRes(registered.has(decodeURIComponent(m[1])) ? [{ id: "x" }] : []);
         return okRes([]);
@@ -363,6 +366,7 @@ describe("M5c cleanupOrphanPhotos", () => {
         const v = m ? visits[decodeURIComponent(m[1])] : undefined;
         return okRes(v ? [{ id: decodeURIComponent(m![1]), ...v }] : []);
       }
+      if (u.includes("/rest/v1/gh_events") && method === "GET") return okRes([]);
       if (u.includes("/rest/v1/gh_events") && method === "POST") {
         journal.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
         return okRes([{ id: journal.length }], 201);
@@ -380,25 +384,38 @@ describe("M5c cleanupOrphanPhotos", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
-  it("deletes only the old unregistered object of a clean visit", async () => {
+  it("deletes abandoned unregistered objects regardless of issue status", async () => {
     const { deleted, journal } = installCleanupMock();
     const result = await cleanupOrphanPhotos();
-    expect(deleted).toEqual([`visits/${VISIT_ID}/kitchen/old.jpg`]);
-    expect(result.deleted).toBe(1);
+    expect(deleted).toEqual([`visits/${VISIT_ID}/kitchen/old.jpg`, `visits/${DISPUTED_VISIT}/kitchen/evidence.jpg`]);
+    expect(result.deleted).toBe(2);
     // Three old unregistered candidates were examined (old, ghost,
-    // evidence); only the clean visit's object was deleted.
+    // evidence); the known visits are eligible regardless of issue status.
     expect(result.checked).toBe(3);
-    expect(result.skipped).toBe(2);
+    expect(result.skipped).toBe(1);
     expect(journal.some((e) => e["event"] === "orphan_photo_deleted")).toBe(true);
   });
 
-  it("keeps disputed evidence, young objects, registered rows and ghost visits", async () => {
+  it("keeps young objects, registered rows and unknown visits within 90 days", async () => {
     const { deleted } = installCleanupMock();
     await cleanupOrphanPhotos();
-    expect(deleted).not.toContain(`visits/${DISPUTED_VISIT}/kitchen/evidence.jpg`);
+    expect(deleted).toContain(`visits/${DISPUTED_VISIT}/kitchen/evidence.jpg`);
     expect(deleted).not.toContain(`visits/${VISIT_ID}/kitchen/young.jpg`);
     expect(deleted).not.toContain(`visits/${VISIT_ID}/kitchen/kept.jpg`);
     expect(deleted).not.toContain(`visits/${OTHER_VISIT}/kitchen/ghost.jpg`);
+  });
+
+  it("does not mistake a failed exact registration read for an orphan", async () => {
+    const { deleted } = installCleanupMock({ failExactPhotoLookup: true });
+    const result = await cleanupOrphanPhotos();
+    expect(deleted).toEqual([]);
+    expect(result.failed).toBe(3);
+  });
+
+  it("deletes an unregistered object's bytes after 90 days even if its visit is gone", async () => {
+    const { deleted } = installCleanupMock({ ghostAgeHours: 90 * 24 });
+    await cleanupOrphanPhotos();
+    expect(deleted).toContain(`visits/${OTHER_VISIT}/kitchen/ghost.jpg`);
   });
 
   // The on-demand admin handler for this run is gone: the module is a
@@ -413,13 +430,14 @@ describe("DA-05: listing pages past 100 objects, never skips a run at the 500 ca
   // A Storage-list mock that honours the real endpoint's contract:
   // sortBy name asc, limit + offset paging. The old mock returned
   // the whole level at once, which hid the missing pagination.
-  function installPagedCleanupMock(fileCount: number, registeredPaths: string[]) {
+  function installPagedCleanupMock(fileCount: number, registeredPaths: string[], opts: { youngCount?: number; failingCount?: number } = {}) {
     const deleted: string[] = [];
+    const journal: Array<Record<string, unknown>> = [];
     const files: Record<string, ListEntry[]> = {
       "visits/": [{ name: VISIT_ID, id: null }],
       [`visits/${VISIT_ID}/`]: [{ name: "kitchen", id: null }],
       [`visits/${VISIT_ID}/kitchen/`]: Array.from({ length: fileCount }, (_, i) => ({
-        name: `f${String(i).padStart(3, "0")}.jpg`, id: `f-${i}`, updated_at: hoursAgo(30), metadata: { size: 100 },
+        name: `f${String(i).padStart(3, "0")}.jpg`, id: `f-${i}`, updated_at: hoursAgo(i < (opts.youngCount ?? 0) ? 1 : 30), metadata: { size: 100 },
       })),
     };
     const registered = new Set(registeredPaths);
@@ -438,6 +456,8 @@ describe("DA-05: listing pages past 100 objects, never skips a run at the 500 ca
       }
       if (u.includes("/storage/v1/object/report-photos") && method === "DELETE") {
         const body = JSON.parse(String(init?.body ?? "{}")) as { prefixes?: string[] };
+        const n = Number(/f(\d+)\.jpg$/.exec(body.prefixes?.[0] ?? "")?.[1]);
+        if (n < (opts.failingCount ?? 0)) return okRes({}, 503);
         for (const p of body.prefixes ?? []) deleted.push(p);
         return okRes({});
       }
@@ -452,8 +472,10 @@ describe("DA-05: listing pages past 100 objects, never skips a run at the 500 ca
       if (u.includes("/rest/v1/gh_visits")) {
         return okRes([{ id: VISIT_ID, issue_open: false, issue_ever: false }]);
       }
+      if (u.includes("/rest/v1/gh_events") && method === "GET") return okRes(journal.filter((e) => e.event === "photo_orphan_cursor").slice(-1));
       if (u.includes("/rest/v1/gh_events") && method === "POST") {
-        return okRes([{ id: 1 }], 201);
+        const entry = JSON.parse(String(init?.body ?? "{}")); journal.push(entry);
+        return okRes([{ id: journal.length }], 201);
       }
       return okRes(null, 404);
     }));
@@ -491,4 +513,15 @@ describe("DA-05: listing pages past 100 objects, never skips a run at the 500 ca
     expect(result.deleted).toBe(50);
     expect(deleted).toHaveLength(50);
   });
+  it.each(["young", "failed"])("the next bounded pass reaches an old orphan behind 500 %s objects", async (mode) => {
+    const { deleted } = installPagedCleanupMock(501, [], mode === "young" ? { youngCount: 500 } : { failingCount: 500 });
+    const first = await cleanupOrphanPhotos();
+    expect(first.deleted).toBe(0);
+    expect(first.truncated).toBe(true);
+    const second = await cleanupOrphanPhotos();
+    expect(second.deleted).toBe(1);
+    expect(second.truncated).toBe(false);
+    expect(deleted).toEqual([`visits/${VISIT_ID}/kitchen/f500.jpg`]);
+  });
+
 });

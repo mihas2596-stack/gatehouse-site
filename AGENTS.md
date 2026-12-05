@@ -8,3 +8,7 @@
 - The quote form omits optional square footage, extra room checkboxes and SMS opt-in. The customer can describe relevant details in visit notes.
 - Half bathrooms (owner decision 13.11.2026, supersedes the 11.11 omission): a "Half bathrooms" selector (0–2) sits next to "Full bathrooms" on step 1. It never changes the price — tier and price use only bedrooms + full bathrooms — and the count flows to the cleaner checklist as "Half bathroom" rooms (no tub/shower items).
 - City pages keep a visit summary and local information. About keeps the owner introduction and service expectations.
+
+## December 5, 2026 owner decision on photo retention
+
+Gatehouse keeps report photos for 90 days after the report is sent. For unpublished photos and photos attached to a complaint, count from upload. The same deadline applies to every visit, including unpaid, refunded, cancelled and disputed visits. The owner chose a single deadline so clients know when photos of their homes leave the platform. A complaint still blocks automatic payment.
