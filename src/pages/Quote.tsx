@@ -33,6 +33,7 @@ import {
 } from "@/config/calculator";
 
 import { SERVICE_ZIPS, earliestServiceDate, validServiceDate } from "@/config/service-area";
+import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 
 const resolveService = (param: string | null): CalcServiceKey => {
   const p = (param ?? "").toLowerCase();
@@ -46,7 +47,7 @@ const TERMS_CONSENT_TEXT =
   "I agree to the Terms, including binding arbitration (Section 16), and acknowledge the Privacy Policy.";
 const PHOTO_CONSENT_MAIN =
   "I agree to photos of the cleaned rooms for my private cleaning report.";
-const PHOTO_CONSENT_SUB = "Kept for 90 days. Never published without separate written permission. You can mark rooms you'd rather we skip in photos on your visit page before the visit.";
+const PHOTO_CONSENT_SUB = `${PHOTO_RETENTION_SUMMARY} ${PHOTO_PUBLICATION_PERMISSION} Before your visit, mark any rooms you don't want photographed on your visit page.`;
 const PHOTO_CONSENT_TEXT = `${PHOTO_CONSENT_MAIN} ${PHOTO_CONSENT_SUB}`;
 
 type QuoteDraft = {
@@ -719,17 +720,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         description="See your cleaning price online before sharing your contact details, then request a visit."
         url="https://gatehousehomecleaning.com/quote"
       />
-      <section className="py-4 md:py-6 bg-warm-gradient">
+      <section className={`${step === 1 ? "py-3 sm:py-4" : "py-4"} md:py-6 bg-warm-gradient`}>
         <div className="container max-w-3xl text-center">
-          <h1 id="quote-step-1-heading" tabIndex={-1} className="font-heading text-3xl md:text-[44px] font-bold mb-3 scroll-mt-24 outline-none">
+          <h1 id="quote-step-1-heading" tabIndex={-1} className={`font-heading text-3xl md:text-[44px] font-bold ${step === 1 ? "mb-2 sm:mb-3" : "mb-3"} scroll-mt-24 outline-none`}>
             {step === 1 ? "See your cleaning price" : "Request a visit"}
           </h1>
-          <p className="text-muted-foreground text-lg">
+          <p className={`text-muted-foreground ${step === 1 ? "text-base sm:text-lg" : "text-lg"}`}>
             {step === 1
               ? "No email or card needed to see your price."
               : "Choose your preferred date. We’ll confirm availability by email."}
           </p>
-          <div className="mt-5 max-w-md mx-auto">
+          <div className={`${step === 1 ? "mt-3 sm:mt-5" : "mt-5"} max-w-md mx-auto`}>
             <p className="text-center text-sm font-semibold" aria-current="step">
               Step {step} of 2 · {step === 1 ? "Your home & price" : "Your visit"}
             </p>
@@ -751,7 +752,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
       <section className="pt-2 pb-12 md:pt-4 md:pb-16">
         <div className="container max-w-3xl">
-          <div className="bg-card rounded-2xl p-6 sm:p-8 md:p-10 shadow-warm-lg">
+          <div className={`bg-card rounded-2xl ${step === 1 ? "p-4" : "p-6"} sm:p-8 md:p-10 shadow-warm-lg`}>
             {testMode && (
               <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
                 Test booking: prices on this page are reduced for a payment test.
@@ -765,8 +766,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
             {step === 1 && (<>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              <div className="md:col-span-2">
+            <div className="grid grid-cols-2 gap-3 sm:gap-5">
+              <div className="col-span-2">
                 <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code (service area check)</label>
                 <input
                   id="q-zip"
@@ -794,33 +795,33 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </p>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label htmlFor="q-bed" className="block text-sm font-medium mb-1.5">Bedrooms</label>
-                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={selectClass}>
+                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
                   {BEDROOM_CHOICES.map((n) => (
-                    <option key={n} value={n}>{n} {n === 1 ? "bedroom" : "bedrooms"}</option>
+                    <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label htmlFor="q-fullba" className="block text-sm font-medium mb-1.5">Full bathrooms</label>
-                <select id="q-fullba" value={fullBaths} onChange={(e) => setFullBaths(Number(e.target.value))} className={selectClass}>
+                <select id="q-fullba" value={fullBaths} onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
                   {FULL_BATH_CHOICES.map((n) => (
-                    <option key={n} value={n}>{n} {n === 1 ? "full bathroom" : "full bathrooms"}</option>
+                    <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
               </div>
 
             </div>
             {service === "standard" && (
-              <fieldset className="mt-5 min-w-0">
-                <legend className="mb-2 text-base font-semibold">How often</legend>
-                <div className="grid grid-cols-2 gap-3">
+              <fieldset className="mt-3 min-w-0 sm:mt-5">
+                <legend className="mb-1.5 text-base font-semibold sm:mb-2">How often</legend>
+                <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-2 sm:grid-cols-2 sm:gap-3">
                   {FREQUENCY_OPTIONS.map(({ key, label }) => (
                     <label
                       key={key}
-                      className={`flex cursor-pointer items-center gap-2 rounded-lg border-2 px-4 py-3 min-h-[48px] font-semibold focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 ${
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border-2 px-2 py-2 min-h-[48px] text-base font-semibold focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 sm:px-4 sm:py-3 ${
                         frequency === key
                           ? "border-primary bg-peach/40 text-foreground"
                           : "border-border bg-background text-muted-foreground hover:border-primary/40"
@@ -838,15 +839,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     </label>
                   ))}
                 </div>
-                {isRecurring && (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.
-                  </p>
-                )}
               </fieldset>
             )}
             {/* Result */}
-            {!zipOutOfArea && <div className="mt-4 rounded-xl border border-border bg-background p-4 text-center sm:p-6" aria-live="polite">
+            {!zipOutOfArea && <div className="mt-3 rounded-xl border border-border bg-background p-3 text-center sm:mt-4 sm:p-6" role="region" aria-label="Your price" aria-live="polite">
               {!zipInArea ? (
                 <p className="text-base text-foreground">Enter your ZIP code to see your price.</p>
               ) : tier === null ? (
@@ -856,29 +852,28 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </>
               ) : (
                 <>
-                  <p className="mb-2 text-[1.125rem] font-semibold text-foreground">Your price</p>
-                  <p className="mb-2 text-sm text-foreground">{serviceAndFrequency} · Per visit</p>
+                  <p className="mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · Per visit</p>
                   {service !== "standard" ? (
                     // Deep and move-in/out: one total, oven/fridge/cabinets included.
                     <>
                       <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                        One-time cleaning: {fmt$(oneTimeTotal ?? 0)}
+                        {fmt$(oneTimeTotal ?? 0)}
                       </p>
                     </>
                   ) : breakdown ? (
                     <div className="flex flex-col items-center gap-1">
                       {isRecurring ? (
                         <>
-                          <p className="font-heading text-[1.75rem] font-bold leading-tight text-primary sm:text-[2rem]">
-                            First visit (Standard): {fmt$(breakdown.first_total)}
+                          <p className="font-heading text-2xl font-bold leading-tight text-primary sm:text-[2rem]">
+                            First visit: {fmt$(breakdown.first_total)}
                           </p>
-                          <p className="mt-2 text-[1.125rem] font-semibold leading-relaxed text-foreground sm:text-[1.25rem]">
-                            Future visits (Standard): {fmt$(breakdown.recurring_total)} every other week
+                          <p className="text-lg font-semibold text-foreground sm:mt-2 sm:text-xl">
+                            Then {fmt$(breakdown.recurring_total)} per visit
                           </p>
                         </>
                       ) : (
                         <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                          One-time cleaning: {fmt$(breakdown.first_total)}
+                          {fmt$(breakdown.first_total)}
                         </p>
                       )}
                     </div>
@@ -897,19 +892,20 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               {extrasResetNotice && isRecurring && <p className="mt-2 text-sm" role="status">Your one-time add-ons were removed. Choose any add-ons you want on every visit.</p>}
               {showPrice && capNote}
 
-              {showPrice && <p className="mt-4 border-t border-border pt-3 text-[1.125rem] font-bold text-sage-foreground sm:text-[1.25rem]">Due today: $0</p>}
-              {showPrice && <p className="text-sm text-muted-foreground mt-2">Your price is locked in when you send your request.</p>}
-              {zipInArea && <p className="mt-2 text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>}
+              {showPrice && <p className="mt-2 border-t border-border pt-2 text-lg font-bold text-sage-foreground sm:mt-4 sm:pt-3 sm:text-xl">Due today: $0</p>}
               {zipInArea && <Button
                 type="button"
                 variant="hero"
                 size="xl"
                 onClick={goToStep2}
-                className="mt-5"
+                className="mt-2 w-full sm:mt-5 sm:w-auto"
               >
                 {isLargeHome ? "Continue to custom quote" : "Choose a date"}
               </Button>}
+              {showPrice && <p className="text-sm text-muted-foreground mt-3">Your price is locked in when you send your request.</p>}
+              {zipInArea && <p className="mt-2 text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>}
             </div>}
+            {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
             <details className="mt-5 rounded-lg border border-border px-4">
               <summary className="cursor-pointer py-3 font-semibold">
                 Change cleaning type <span className="block text-sm font-normal text-muted-foreground">{SERVICE_LABEL_CALC[service]} · {SERVICE_OPTIONS.find(option => option.key === service)?.tagline}</span>

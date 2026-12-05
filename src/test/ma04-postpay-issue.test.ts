@@ -56,6 +56,7 @@ let dbEvents: Ev[];
 let dbPhotos: Row[];
 let failPatch = false;
 let failEventPost = false;
+let failPhotoUpload = false;
 
 function matchCond(row: Row, field: string, op: string, val: string): boolean {
   const v = row[field];
@@ -63,6 +64,7 @@ function matchCond(row: Row, field: string, op: string, val: string): boolean {
   if (op === "eq") return String(v ?? "") === dec;
   if (op === "neq") return v !== null && v !== undefined && String(v) !== dec;
   if (op === "is") return dec === "null" ? v === null || v === undefined : v !== null && v !== undefined;
+  if (op === "gt") return String(v ?? "") > dec;
   if (op === "lt") return String(v ?? "") < dec;
   if (op === "in") return dec.replace(/^\(|\)$/g, "").split(",").includes(String(v ?? ""));
   return false;
@@ -114,12 +116,14 @@ beforeEach(() => {
   dbPhotos = [];
   failPatch = false;
   failEventPost = false;
+  failPhotoUpload = false;
   bt = signBooking("link-secret", { bid: BID, email: CUSTOMER.email, name: CUSTOMER.name }).token;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { body?: unknown; method?: string; headers?: Record<string, string> }) => {
     const u = String(url);
     const method = (init?.method ?? "GET").toUpperCase();
     // Signed-upload flow for a client photo (storagePut).
     if (u.includes("/object/upload/sign/")) {
+      if (failPhotoUpload) return { ok: false, status: 500, json: async () => ({}) };
       if (method === "POST") return { ok: true, status: 200, json: async () => ({ url: "/object/upload/sign/x" }), text: async () => "{}" };
       return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
     }
@@ -246,7 +250,7 @@ describe("MA-04/MA-05: post-payment complaint sets the row flags", () => {
     expect(dbPhotos).toHaveLength(1);
   });
 
-  it("a photo is stored with kind client (retention-protected by the flags)", async () => {
+  it("a photo is stored with kind client and email links to its private owner view", async () => {
     const issue = await postIssue({ reason: "found a crack", room: "Kitchen", photo: JPEG_B64 });
     expect(issue.code).toBe(200);
     expect(issue.body["issue_photo_count"]).toBe(1);
@@ -254,6 +258,11 @@ describe("MA-04/MA-05: post-payment complaint sets the row flags", () => {
     expect(dbPhotos[0]["kind"]).toBe("client");
     expect(dbPhotos[0]["visit_id"]).toBe(ROW_ID);
     expect(dbEvents.some((e) => e.event === "client_photo_stored")).toBe(true);
+    expect(issue.body.photo_save_failed).toBe(false);
+    const ownerMail = JSON.parse(String(resendCalls[0]));
+    expect(ownerMail.attachments).toBeUndefined();
+    expect(ownerMail.text).toContain("private owner view");
+    expect(ownerMail.text).toContain("/owner");
   });
 });
 
@@ -351,5 +360,33 @@ describe("MA-04: owner list shows the post-payment complaint", () => {
     expect(v2?.["issue_reason"]).toBe("later words");
     expect(v2?.["issue_room"]).toBe("Kitchen");
     expect(v2?.["issue_opened_at"]).toBe(ownerEvents.find((event) => event.visit_id === V2 && event.event === "postpay_issue")?.created_at);
+  });
+});
+
+
+describe("complaint photos stay in the private cabinet", () => {
+  it.each(["paid", "report_sent"])("first and follow-up %s messages contain no photo attachment", async (status) => {
+    dbRows[0].status = status;
+    currentMeta.gh_state = status;
+    expect((await postIssue({ reason: "A mark remains", room: "Kitchen", photo: JPEG_B64 })).code).toBe(200);
+    expect((await postIssue({ reason: "Another photo", room: "Kitchen", photo: JPEG_B64 })).code).toBe(200);
+    expect(resendCalls.length).toBeGreaterThanOrEqual(3);
+    for (const raw of resendCalls) {
+      const mail = JSON.parse(String(raw));
+      expect(mail.attachments).toBeUndefined();
+      expect(String(raw)).not.toContain(JPEG_B64);
+    }
+  });
+
+  it("keeps a complaint recorded when photo upload fails and reports the missing photo", async () => {
+    failPhotoUpload = true;
+    const result = await postIssue({ reason: "A crack remains", room: "Kitchen", photo: JPEG_B64 });
+    expect(result.code).toBe(200);
+    expect(result.body.photo_save_failed).toBe(true);
+    expect(dbRows[0].issue_open).toBe(true);
+    expect(dbPhotos).toEqual([]);
+    const mail = JSON.parse(String(resendCalls[0]));
+    expect(mail.attachments).toBeUndefined();
+    expect(mail.text).toContain("saving it was not confirmed");
   });
 });

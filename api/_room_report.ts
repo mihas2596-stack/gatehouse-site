@@ -17,7 +17,7 @@ export type Checklist = {
   submitted_at?: string;
   concerns?: CleanerConcern[];
   correction?: { room: string; task: string };
-  delivery?: { at: string; sealed: string; first_at?: string };
+  delivery?: { at: string; sealed: string; first_at?: string; photo_ids?: string[] };
   previous_report?: { rooms: ChecklistRoom[]; paths: string[] };
 };
 

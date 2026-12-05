@@ -501,10 +501,10 @@ describe("MB-31/MB-33/K1-UI: /report Refresh, photo hint, deadline wording", () 
     await waitFor(() => expect(reportGets).toBe(2));
   });
 
-  it("the issue form says photos are compressed (up to 15 MB), not dropped at 1 MB", async () => {
+  it("the issue form explains the 15 MB limit and 90-day access, not a 1 MB limit", async () => {
     openReport();
     fireEvent.click(await screen.findByRole("button", { name: "Report an issue" }));
-    expect(await screen.findByText(/compressed on your phone before sending \(up to 15 MB each\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Up to 15 MB per photo.*90 days after upload/)).toBeInTheDocument();
     expect(screen.queryByText(/Photos up to 1 MB each/)).not.toBeInTheDocument();
   });
 });

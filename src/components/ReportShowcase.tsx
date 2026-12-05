@@ -7,18 +7,17 @@ type DemoState = "idle" | "approved" | "issue";
 
 type DemoCheck = { label: string; done: boolean; note?: string };
 
-// One room carries a real Gatehouse photo to show the room → photo →
-// status → note shape of a real report; the other rooms honestly say
-// where their photos appear in a real report. Nothing here is a real
-// visit: the whole block is marked Sample/Demo throughout.
+// Reuse only the already published bedroom photo. Its floor/baseboard
+// detail is a crop of the same image, not another room or another clean.
+// The checklist and reason are illustrative, not records of that visit.
 const reportRooms: { name: string; photo?: { src: string; alt: string; caption: string }; checks: DemoCheck[] }[] = [
   {
     name: "Bedroom",
-    photo: { src: bedroomPhoto, alt: "Freshly cleaned bedroom — real photo from a Gatehouse clean", caption: "Real photo from a Gatehouse clean (sample)." },
+    photo: { src: bedroomPhoto, alt: "Bedroom floor and baseboard — detail from the homepage photo", caption: "Floor and baseboard detail from our homepage photo." },
     checks: [
       { label: "Surfaces dusted", done: true },
       { label: "Bed neatly made", done: true },
-      { label: "Trash removed", done: false, note: "Sample note: left as shown in this example." },
+      { label: "Trash removed", done: false, note: "There was no wastebasket in this room." },
     ],
   },
   {
@@ -44,14 +43,15 @@ function RoomCard({ name, photo, checks }: { name: string; photo?: { src: string
     <div className="rounded-lg border border-border/70 bg-background p-3">
       <div className="min-w-0">
           <p className="text-base font-semibold text-sage-foreground">{name}</p>
-          {photo ? (
+          {photo && (
             <figure className="mt-2">
-              <img src={photo.src} alt={photo.alt} loading="lazy" className="h-40 w-full rounded-lg object-cover object-[center_30%]" />
-              <figcaption className="mt-1 text-xs text-muted-foreground">{photo.caption}</figcaption>
+              <div className="aspect-[4/3] overflow-hidden rounded-lg">
+                <img src={photo.src} alt={photo.alt} loading="lazy" className="h-full w-full origin-[100%_70%] scale-[1.6] object-cover object-right" />
+              </div>
+              <figcaption className="mt-2 text-sm leading-relaxed text-muted-foreground">{photo.caption}</figcaption>
             </figure>
-          ) : (
-            <p className="mt-1 text-sm text-muted-foreground">Sample checklist shown — your report shows each room’s result and after photos where you allow them.</p>
           )}
+          <p className="mt-4 text-sm font-semibold">Example checklist</p>
           <ul className="mt-2 space-y-1">
             {checks.map((check) => (
               <li key={check.label} className="text-sm leading-snug text-foreground">
@@ -89,7 +89,7 @@ const ReportShowcase = () => {
             See a sample report
           </h2>
           <p className="mt-3 text-center text-base leading-relaxed text-foreground">
-            This is the shape of the report you get after every visit — rooms, photos, and a checklist marked Done or Not done, with a note for anything not done.
+            See how each room’s result, after photos and checklist appear in your report.
           </p>
 
           <div className="mt-6 rounded-xl border border-border bg-card p-4">
@@ -106,7 +106,7 @@ const ReportShowcase = () => {
                 <RoomCard key={room.name} name={room.name} photo={room.photo} checks={room.checks} />
               ))}
             </div>
-            <p className="mt-3 text-sm text-muted-foreground">In a real report, every item is marked ✓ Done or ○ Not done, with a note for anything not done.</p>
+            <p className="mt-3 text-sm text-muted-foreground">Items marked Not done include a reason, so you can decide whether to report an issue.</p>
 
             {state === "idle" && (
                   <div className="pt-4">
@@ -178,9 +178,6 @@ const ReportShowcase = () => {
               </Button>
             )}
           </div>
-          <p className="mt-2 text-center text-sm text-muted-foreground">
-            Sample report shown for illustration.
-          </p>
         </div>
       </div>
     </section>

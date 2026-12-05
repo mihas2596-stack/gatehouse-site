@@ -1,4 +1,5 @@
 import SEO from "@/components/SEO";
+import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 
 const Privacy = () => {
   return (
@@ -19,7 +20,7 @@ const Privacy = () => {
         </h1>
         <p className="mb-4">Gatehouse Home Cleaning offers optional automated service texts to customers and contractors who opt in. Frequency varies with bookings. Message and data rates may apply. Reply STOP to unsubscribe or HELP for assistance. Consent is optional for booking or working with us. We share mobile numbers and consent information with messaging providers for delivery and opt-out handling. We do not share mobile opt-in information with third parties for their marketing.</p>
 
-        <p className="mb-6 font-semibold">Last updated November 6, 2026</p>
+        <p className="mb-6 font-semibold">Last updated December 5, 2026</p>
 
         <p className="mb-6">
           This Privacy Notice for Gatehouse Home Cleaning ("we," "us," or "our"), describes how and why we might access, collect, store, use, and/or share ("process") your personal information when you use our services ("Services"), including when you:
@@ -172,6 +173,7 @@ const Privacy = () => {
         </h2>
         <p className="mb-8">
           We will only keep your personal information for as long as it is necessary for the purposes set out in this Privacy Notice, unless a longer retention period is required by law.
+          {" "}The photo retention periods are described in <a href="#privacy-15" className="text-primary underline">Section 15</a>.
         </p>
 
         <h2 id="privacy-6" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
@@ -225,11 +227,11 @@ const Privacy = () => {
           <li>E. Biometric information — NO</li>
           <li>F. Internet or network activity — YES</li>
           <li>G. Geolocation data — YES</li>
-          <li>H. Audio, electronic, sensory information — YES (photos of cleaned rooms for your photo report; kept 90 days, never published without your separate written permission)</li>
+          <li>H. Audio, electronic, sensory information — YES (photos for your cleaning report and photos you upload with an issue; 90-day photo policy in Section 15; never published without your separate written permission)</li>
           <li>I. Professional or employment-related information — NO</li>
           <li>J. Education information — NO</li>
           <li>K. Inferences drawn from personal information — NO</li>
-          <li>L. Sensitive personal information — YES (limited to your visit: photos of your cleaned rooms, kept 90 days — see section 15 — and entry codes, see section 17)</li>
+          <li>L. Sensitive personal information — YES (limited to your visit: photos of your home, with the 90-day photo policy in Section 15, and entry codes, see Section 17)</li>
         </ul>
         <p className="mb-4">
           To exercise your rights, email us at{" "}
@@ -288,10 +290,12 @@ const Privacy = () => {
 
         <h2 id="privacy-15" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
           15. PHOTOS OF YOUR HOME</h2>
-        <p className="mb-8">
+        <p className="mb-4">
           After each visit the cleaner takes photos of the cleaned rooms for your photo report. We use them only to show
-          you the work and to handle questions about the visit. Photos in your private report are kept for 90 days after the report is sent. Unpublished photos are kept for up to 90 days after upload. We do not publish them without
-          your written permission.
+          you the work and to handle questions about the visit. {PHOTO_RETENTION_SUMMARY}
+        </p>
+        <p className="mb-8">
+          {PHOTO_PUBLICATION_PERMISSION} Our cleanup only removes files from our platform. Copies someone has already downloaded or received by email are not affected.
         </p>
 
         <h2 id="privacy-16" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">

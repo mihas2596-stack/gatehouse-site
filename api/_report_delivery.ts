@@ -34,7 +34,7 @@ async function deliver(visitId: string, snapshot: Snapshot, providerKey: string)
       "Idempotency-Key": "report/" + visitId + "/" + (snapshot.first_at ?? snapshot.at) }, signal: AbortSignal.timeout(15000) });
 }
 
-export async function sendReportEmail(visitId: string, checklist: Checklist | null, at: string, providerKey: string, body: string, pending?: Snapshot) {
+export async function sendReportEmail(visitId: string, checklist: Checklist | null, at: string, providerKey: string, body: string, pending?: Snapshot, photoIds?: string[]) {
   if (!visitId || !checklist?.rooms.some((r) => r.result)) {
     return fetch("https://api.resend.com/emails", { method: "POST", body,
       headers: { Authorization: "Bearer " + providerKey, "Content-Type": "application/json" }, signal: AbortSignal.timeout(15000) });
@@ -42,8 +42,8 @@ export async function sendReportEmail(visitId: string, checklist: Checklist | nu
   // A rolled-back owner publication can still have reached the provider.
   // Reserve the new database claim against the original body and key.
   const snapshot = pending
-    ? { at, first_at: pending.first_at ?? pending.at, sealed: pending.sealed }
-    : { at, sealed: seal(visitId, body) };
+    ? { at, first_at: pending.first_at ?? pending.at, sealed: pending.sealed, ...(pending.photo_ids ? { photo_ids: pending.photo_ids } : {}) }
+    : { at, sealed: seal(visitId, body), ...(photoIds ? { photo_ids: photoIds } : {}) };
   const saved = await dbUpdateCount("gh_visits", `id=eq.${visitId}&report_status=eq.sent&report_sent_at=eq.${encodeURIComponent(at)}`,
     { checklist: { ...checklist, delivery: snapshot } });
   if (saved !== 1) throw new Error("Report delivery could not be reserved");

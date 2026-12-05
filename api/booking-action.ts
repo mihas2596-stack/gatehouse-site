@@ -1,3 +1,5 @@
+import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
+import { loadPhotoPublications } from "./_photo_retention.js";
 import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_delivery.js";
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -1896,7 +1898,7 @@ export default async function handler(req: Req, res: Res) {
           error: "visit_protected",
           reason,
           visit_id: protectedVisit.id,
-          message: "This visit is paid or has a complaint history, so its report, photos and journal are kept as evidence and cannot be deleted.",
+          message: "This visit is paid or has a complaint history, so its visit record and journal cannot be deleted. Photos still follow the 90-day retention policy.",
         });
       }
       // G3: the row can lag the money — a payment the webhook journaled
@@ -1915,7 +1917,7 @@ export default async function handler(req: Req, res: Res) {
           error: "visit_protected",
           reason: "payment_record",
           visit_id: visitIds[0] ?? null,
-          message: "This visit has a payment record in its journal, so its report, photos and journal are kept as evidence and cannot be deleted.",
+          message: "This visit has a payment record in its journal, so its visit record and journal cannot be deleted. Photos still follow the 90-day retention policy.",
         });
       }
       // Report photos first: remove the bucket objects, then the rows.
@@ -3240,6 +3242,7 @@ export default async function handler(req: Req, res: Res) {
       // (Declared here, outside the visitRow block, because the
       // hash is computed after it.)
       let dbPhotoPaths: string[] | null = null;
+      let dbPhotoIds: string[] = [];
       // A failed owner send restores the previous publication time. An
       // envelope for a different time belongs to that unfinished attempt.
       const storedDelivery = visitRow?.checklist?.delivery;
@@ -3331,6 +3334,11 @@ export default async function handler(req: Req, res: Res) {
             }
             const repaired = await logEventStrict(visitRow.id, bookingId, "owner", "report_sent", {
               version: repairVersion, email_sent: true, photos: 0, journal_repaired: true,
+              ...(visitRow.checklist?.delivery?.photo_ids && visitRow.checklist.delivery.at === visitRow.report_sent_at ? {
+                photo_ids: visitRow.checklist.delivery.photo_ids,
+                report_sent_at: visitRow.report_sent_at,
+                photo_report_sent_at: visitRow.checklist.delivery.first_at ?? visitRow.checklist.delivery.at,
+              } : {}),
             });
             if (!repaired) {
               return json(502, { ok: false, error: "journal_failed" });
@@ -3355,7 +3363,11 @@ export default async function handler(req: Req, res: Res) {
               if (!actual?.report_bounced && actual?.report_email_id === replay.id) return json(200, { ok: true, already_sent: true, email_sent: true });
               return json(409, { ok: false, error: "report_state_changed" });
             }
-            await logEvent(visitRow.id, bookingId, "owner", "report_sent", { email_sent: true, retry: true, version: parseInt(meta["gh_report_version"] || "1", 10) });
+            await logEvent(visitRow.id, bookingId, "owner", "report_sent", {
+              email_sent: true, retry: true, version: parseInt(meta["gh_report_version"] || "1", 10),
+              ...(original.photo_ids ? { photo_ids: original.photo_ids, report_sent_at: firstConfirmedAt,
+                photo_report_sent_at: original.first_at ?? original.at } : {}),
+            });
             await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
               "metadata[gh_report_sent_at]": firstConfirmedAt, "metadata[gh_report_email_id]": replay.id, "metadata[gh_report_bounced]": "",
             });
@@ -3374,12 +3386,16 @@ export default async function handler(req: Req, res: Res) {
           // Also for an already-sent report: the photo set must be
           // rebuilt from storage so the double-send guard hashes the
           // same stable paths and can recognize a duplicate publish.
-          const photoRead = await dbSelectStrict<{ room: string; storage_path: string; note: string | null; kind: string }>(
+          const photoRead = await dbSelectStrict<{ id: string; room: string; storage_path: string; note: string | null; kind: string; created_at?: string }>(
             "gh_photos",
             `visit_id=eq.${visitRow.id}&order=created_at.asc&limit=60`,
           );
           if (!photoRead.ok) return json(502, { ok: false, error: "db_unavailable" });
-          const dbPhotos = photoRead.rows.filter((p) => p.kind !== "client" && !roomPhotosBlocked(visitRow.checklist, visitRow.no_photo_zones, p.room));
+          const publications = await loadPhotoPublications(visitRow.id);
+          if (!publications.ok) return json(502, { ok: false, error: "db_unavailable" });
+          const dbPhotos = photoRead.rows.filter((p) => p.kind !== "client" &&
+            !roomPhotosBlocked(visitRow.checklist, visitRow.no_photo_zones, p.room) &&
+            photoDownloadTtl(p.created_at, photoPublicationSentAt(p.created_at, p.kind, visitRow.report_sent_at, publications.publications, p.id), 1) > 0);
           const rooms = visitRow.checklist?.rooms ?? [];
           const modern = rooms.some((r) => r.result);
           if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
@@ -3389,17 +3405,23 @@ export default async function handler(req: Req, res: Res) {
             return json(409, { ok: false, error: "report_has_no_photos" });
           }
           dbPhotoPaths = dbPhotos.map((p) => p.storage_path);
-          const signed: { url: string; room?: string; note?: string }[] = [];
-          for (const dp of dbPhotos) {
-            const url = await storageSignDownload(dp.storage_path, 95 * 24 * 3600);
-            if (url) signed.push({ url, room: dp.room, ...(dp.note ? { note: dp.note } : {}) });
+          dbPhotoIds = dbPhotos.map((p) => p.id);
+          // Verify signing before publication, without creating a long-lived
+          // URL or storing it in metadata/email. Preserve the existing failure
+          // gate so an unavailable report cannot start its payment clock.
+          let signedCount = 0;
+          for (const photo of dbPhotos) {
+            const ttl = photoDownloadTtl(photo.created_at,
+              photoPublicationSentAt(photo.created_at, photo.kind, visitRow.report_sent_at, publications.publications, photo.id), 60);
+            if (ttl > 0 && await storageSignDownload(photo.storage_path, ttl)) signedCount++;
           }
-          if (dbPhotos.length && signed.length === 0) {
-            return json(502, { ok: false, error: "photo_signing_failed" });
-          }
-          finalPhotos = signed;
+          if (dbPhotos.length && signedCount === 0) return json(502, { ok: false, error: "photo_signing_failed" });
+          // DB reports store paths and mint short-lived URLs only when viewed.
+          // No photo URL is needed in the link-only report email or metadata.
+          finalPhotos = [];
         }
       }
+      const reportPhotoCount = dbPhotoPaths?.length ?? finalPhotos.length;
       const photosJson = JSON.stringify(finalPhotos);
       // DB-sourced photos (the visit pipeline) are NOT stored in Stripe
       // metadata: signed URLs are long, and 4+ photos overflow the
@@ -3628,7 +3650,7 @@ export default async function handler(req: Req, res: Res) {
                 subject: "Your cleaning report is ready",
                 text: renderedReportEmail.text,
                 html: renderedReportEmail.html,
-              }), pendingDelivery);
+              }), pendingDelivery, dbPhotoIds);
             emailSent = resp.ok;
             if (resp.ok) {
               // Capture the Resend message id so a later confirmed bounce
@@ -3770,11 +3792,15 @@ export default async function handler(req: Req, res: Res) {
         } catch {
           /* best-effort: the journal event below still records the re-arm */
         }
+        const photoManifest = pendingDelivery ? pendingDelivery.photo_ids : dbPhotoIds;
+        const photoPublication = photoManifest ? { photo_ids: photoManifest,
+          photo_report_sent_at: pendingDelivery ? pendingDelivery.first_at ?? pendingDelivery.at : sentAt } : {};
         await logEvent(visitRow.id, bookingId, "system", "reminders_rearmed", {
-          version, report_sent_at: sentAt,
+          version, report_sent_at: sentAt, ...photoPublication,
         });
         const journaled = await logEventStrict(visitRow.id, bookingId, "owner", "report_sent", {
-          version, email_sent: true, photos: finalPhotos.length, reminders_rearmed: true,
+          version, report_sent_at: sentAt, ...photoPublication,
+          email_sent: true, photos: reportPhotoCount, reminders_rearmed: true,
         });
         if (!journaled) {
           logErr("send_report", "email sent but report_sent journal failed — retry repairs it");
@@ -3813,13 +3839,13 @@ export default async function handler(req: Req, res: Res) {
           await logEvent(visitRow.id, bookingId, "system", "entry_revoked");
         }
       }
-      log("send_report", { booking: bookingId, version, photos: finalPhotos.length, emailSent });
+      log("send_report", { booking: bookingId, version, photos: reportPhotoCount, emailSent });
       return json(200, {
         ok: true,
         state: "report_sent",
         report_version: version,
         report_sent_at: sentAt,
-        photos: finalPhotos.length,
+        photos: reportPhotoCount,
         email_sent: emailSent,
         ...(emailSent ? {} : { warning: "report_email_not_sent_clock_blocked" }),
       });

@@ -63,6 +63,8 @@ describe("minimal flow (part 2)", () => {
   let cleaners: Row[];
   let stripeMeta: Record<string, string>;
   let resendOk: boolean;
+  let signingOk: boolean;
+  let signedTtls: number[];
   let resendBodies: { to: string[]; subject: string }[];
 
   const supRes = (data: unknown, ok = true, status = 200) => ({
@@ -101,6 +103,8 @@ describe("minimal flow (part 2)", () => {
         return supRes({ id: "email-1" }, resendOk, resendOk ? 200 : 500);
       }
       if (u.includes("/storage/v1/object/sign/")) {
+        signedTtls.push(JSON.parse(String(init?.body ?? "{}")).expiresIn);
+        if (!signingOk) return supRes({}, false, 500);
         const tail = u.split("/object/sign/")[1] ?? "x.jpg";
         return supRes({ signedURL: `/object/sign/${tail}?token=test-token` });
       }
@@ -228,6 +232,8 @@ describe("minimal flow (part 2)", () => {
     cleaners = [];
     stripeMeta = { gh_booking_id: BID, gh_state: "card_ready", gh_first_price_cents: "14900", gh_recurring_price_cents: "12900" };
     resendOk = true;
+    signingOk = true;
+    signedTtls = [];
     resendBodies = [];
     installFetch();
   });
@@ -254,8 +260,8 @@ describe("minimal flow (part 2)", () => {
 
   const completePhotos = () => {
     photos = [
-      { id: "p1", visit_id: VISIT_ID, room: "Kitchen", kind: "after", storage_path: "visits/x/kitchen/a.jpg" },
-      { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg" },
+      { id: "p1", visit_id: VISIT_ID, room: "Kitchen", kind: "after", storage_path: "visits/x/kitchen/a.jpg", created_at: new Date().toISOString() },
+      { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg", created_at: new Date().toISOString() },
     ];
     rows[0]["report_status"] = "draft";
   };
@@ -310,8 +316,8 @@ describe("minimal flow (part 2)", () => {
       rows[0]["report_status"] = "sent";
       rows[0]["status"] = "report_sent";
       photos = [
-        { id: "p1", visit_id: VISIT_ID, room: "Kitchen", kind: "after", storage_path: "visits/x/kitchen/a.jpg" },
-        { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg" },
+        { id: "p1", visit_id: VISIT_ID, room: "Kitchen", kind: "after", storage_path: "visits/x/kitchen/a.jpg", created_at: new Date().toISOString() },
+        { id: "p2", visit_id: VISIT_ID, room: "Bathrooms", kind: "after", storage_path: "visits/x/bath/a.jpg", created_at: new Date().toISOString() },
       ];
       // The guard hashes the stable storage paths (the same input
       // the cleaner's auto-publish hashes) — not the signed URLs,
@@ -333,6 +339,18 @@ describe("minimal flow (part 2)", () => {
       expect(r.body["email_sent"]).toBe(false);
     });
 
+    it("a signing outage blocks publication before email and payment anchor changes", async () => {
+      setupSent("1");
+      signingOk = false;
+      const beforeSentAt = stripeMeta["gh_report_sent_at"];
+      const r = await call({ action: "send_report", booking_id: BID });
+      expect(r.code).toBe(502);
+      expect(r.body.error).toBe("photo_signing_failed");
+      expect(resendBodies).toEqual([]);
+      expect(stripeMeta["gh_report_sent_at"]).toBe(beforeSentAt);
+      expect(stripeMeta["gh_report_version"]).toBe("1");
+    });
+
     it("the same photo set is re-sent when the previous send bounced", async () => {
       setupSent("1");
       const before = resendBodies.length;
@@ -341,6 +359,9 @@ describe("minimal flow (part 2)", () => {
       expect(resendBodies.length).toBeGreaterThan(before);
       expect(stripeMeta["gh_report_version"]).toBe("2");
       expect(stripeMeta["gh_report_bounced"]).toBe("");
+      expect(signedTtls.length).toBeGreaterThan(0);
+      expect(signedTtls.every((ttl) => ttl > 0 && ttl <= 60)).toBe(true);
+      expect(stripeMeta["gh_rp_0"]).toBe("");
     });
   });
 

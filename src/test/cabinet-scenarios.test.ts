@@ -332,10 +332,10 @@ function baseCustomer(over: Partial<Record<string, string>> = {}): Cust {
 
 function basePhotos(): Row[] {
   return [
-    { id: "ph0", visit_id: ROW_ID, room: "Kitchen", kind: "before", storage_path: "r/kitchen-before.jpg" },
-    { id: "ph1", visit_id: ROW_ID, room: "Kitchen", kind: "after", storage_path: "r/kitchen-after.jpg" },
-    { id: "ph3", visit_id: ROW_ID, room: "Bathrooms", kind: "before", storage_path: "r/bath-before.jpg" },
-    { id: "ph2", visit_id: ROW_ID, room: "Bathrooms", kind: "after", storage_path: "r/bath-after.jpg" },
+    { id: "ph0", visit_id: ROW_ID, room: "Kitchen", kind: "before", created_at: new Date().toISOString(), storage_path: "r/kitchen-before.jpg" },
+    { id: "ph1", visit_id: ROW_ID, room: "Kitchen", kind: "after", created_at: new Date().toISOString(), storage_path: "r/kitchen-after.jpg" },
+    { id: "ph3", visit_id: ROW_ID, room: "Bathrooms", kind: "before", created_at: new Date().toISOString(), storage_path: "r/bath-before.jpg" },
+    { id: "ph2", visit_id: ROW_ID, room: "Bathrooms", kind: "after", created_at: new Date().toISOString(), storage_path: "r/bath-after.jpg" },
   ];
 }
 
@@ -791,10 +791,15 @@ describe("visit guide and report delivery", () => {
     expect(rows[0].report_bounced).toBe(true);
     expect(rows[0].report_status).toBe("submitted");
     expect(acceptedEmails.size).toBe(1);
+    const delivery = (rows[0].checklist as { delivery: { at: string; photo_ids: string[] } }).delivery;
+    const originalIds = photos.map((photo) => photo.id);
+    expect(delivery.photo_ids).toEqual(originalIds);
     const retry = await BA({ action: "send_report", booking_id: BID });
     expect(retry.body).toMatchObject({ ok: true, email_sent: true });
     expect(acceptedEmails.size).toBe(1);
     expect(rows[0].report_bounced).toBe(false);
+    const publication = evts.find((event) => event.event === "report_sent");
+    expect(publication?.detail).toMatchObject({ photo_ids: originalIds, photo_report_sent_at: delivery.at });
     const confirmedAt = rows[0].report_sent_at;
     expect((await BA({ action: "send_report", booking_id: BID })).body.already_sent).toBe(true);
     expect(rows[0].report_sent_at).toBe(confirmedAt);
@@ -807,11 +812,16 @@ describe("visit guide and report delivery", () => {
     const first = await CL({ ct, action: "submit", checklist: checklist() });
     expect(first.code).toBe(200);
     expect(first.body.email_sent).toBe(false);
+    const snapshot = (rows[0].checklist as { delivery: { at: string; photo_ids: string[] } }).delivery;
+    expect(snapshot.photo_ids).toEqual(photos.map((photo) => photo.id));
     expect(rows[0].report_bounced).toBe(true);
     expect(acceptedEmails.size).toBe(1);
     const recovered = await BA({ action: "send_report", booking_id: BID });
     expect(recovered.body, JSON.stringify(recovered.body)).toMatchObject({ ok: true, email_sent: true });
     expect(rows[0].report_bounced).toBe(false);
+    expect(evts.find((event) => event.event === "report_sent" && (event.detail as Row)?.retry === true)?.detail).toMatchObject({
+      photo_ids: snapshot.photo_ids, photo_report_sent_at: snapshot.at,
+    });
     const firstConfirmed = rows[0].report_sent_at;
     const again = await BA({ action: "send_report", booking_id: BID });
     expect(again.body.already_sent).toBe(true);

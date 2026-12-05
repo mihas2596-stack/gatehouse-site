@@ -78,9 +78,9 @@ describe("quote steps", () => {
     expect((screen.getByLabelText(/Inside cabinets/) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText(/Pets/) as HTMLInputElement).checked).toBe(false);
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Inside oven/));
-    expect(screen.getByText("One-time cleaning: $254")).toBeInTheDocument();
+    expect(screen.getByText("$254")).toBeInTheDocument();
   });
 
   it.each([["Deep", "$345"], ["Move-in", "$385"]])("itemizes paid window extras on %s quotes", (name, total) => {
@@ -90,7 +90,7 @@ describe("quote steps", () => {
     fireEvent.click(screen.getByRole("radio", { name: new RegExp("^" + name) }));
     fireEvent.click(screen.getByRole("button", { name: /Add extras/ }));
     fireEvent.change(screen.getByRole("spinbutton", { name: /Interior windows/ }), { target: { value: "2" } });
-    expect(screen.getByText("One-time cleaning: " + total)).toBeVisible();
+    expect(screen.getByText(total)).toBeVisible();
     expect(screen.getByRole("list", { name: "Selected add-ons" })).toHaveTextContent("2 interior windows +$16 (this visit)");
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     expect(screen.getByRole("list", { name: "Selected add-ons" })).toHaveTextContent("2 interior windows +$16 (this visit)");
@@ -100,12 +100,12 @@ describe("quote steps", () => {
     openQuote();
     expect(screen.getByRole("heading", { name: "See your cleaning price" })).toBeInTheDocument();
     expect(screen.getByText("No email or card needed to see your price.")).toBeInTheDocument();
-    expect(screen.queryByText("Your price")).not.toBeInTheDocument();
+    expect(screen.queryByText("$219")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("Your price")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Your price" })).toBeInTheDocument();
     expect(screen.queryByText(/professionally cleaned in the last/i)).not.toBeInTheDocument();
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
-    expect(screen.queryByText(/Future visits/)).not.toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
+    expect(screen.queryByText(/^Then \$/)).not.toBeInTheDocument();
     expect(screen.getByText("Due today: $0")).toBeInTheDocument();
 
     showServiceChoices();

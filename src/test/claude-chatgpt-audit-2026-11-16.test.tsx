@@ -60,7 +60,7 @@ describe("quote: test-price cap notice (ChatGPT #1)", () => {
     openQuote();
     // Defaults are 3br/2ba one-time: $219 -> $2.19, capped to $1.50.
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $1.50")).toBeInTheDocument();
+    expect(screen.getByText("$1.50")).toBeInTheDocument();
     expect(screen.getByText("Test price cap applied. Selected extras are included in the total shown.")).toBeInTheDocument();
   });
 
@@ -72,13 +72,13 @@ describe("quote: test-price cap notice (ChatGPT #1)", () => {
     fireEvent.click(screen.getByRole("radio", { name: "One-time" }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     // $149 -> $1.49: under the cap, so no notice.
-    expect(screen.getByText("One-time cleaning: $1.49")).toBeInTheDocument();
+    expect(screen.getByText("$1.49")).toBeInTheDocument();
     expect(screen.queryByText(/Test price cap applied/)).not.toBeInTheDocument();
     expandAddons();
     fireEvent.click(screen.getByLabelText(/Inside oven/));
     // $149 + $35 = $184 -> $1.84, capped to $1.50: the add-on line still
     // shows +$0.35, and the notice explains why the total stays $1.50.
-    expect(screen.getByText("One-time cleaning: $1.50")).toBeInTheDocument();
+    expect(screen.getByText("$1.50")).toBeInTheDocument();
     expect(screen.getByText("Test price cap applied. Selected extras are included in the total shown.")).toBeInTheDocument();
   });
 
@@ -111,10 +111,10 @@ describe("quote: cap notice stays off on ordinary prices", () => {
   it("adds the add-on at its real price and shows no cap notice", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
     expandAddons();
     fireEvent.click(screen.getByLabelText(/Inside oven/));
-    expect(screen.getByText("One-time cleaning: $254")).toBeInTheDocument();
+    expect(screen.getByText("$254")).toBeInTheDocument();
     expect(screen.queryByText(/Test price cap applied/)).not.toBeInTheDocument();
   });
 });
@@ -126,7 +126,7 @@ describe("quote: quote price summary (ChatGPT #3)", () => {
     openQuote();
     fireEvent.click(screen.getByRole("radio", { name: "Every other week" }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("Future visits (Standard): $1.50 every other week")).toBeInTheDocument();
+    expect(screen.getByText("Then $1.50 per visit")).toBeInTheDocument();
     expect(screen.getByText("Due today: $0")).toBeInTheDocument();
   });
 
@@ -137,20 +137,20 @@ describe("quote: quote price summary (ChatGPT #3)", () => {
     showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: "One-time" }));
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $1.49")).toBeInTheDocument();
+    expect(screen.getByText("$1.49")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "2" } });
-    expect(screen.getByText("One-time cleaning: $1.49")).toBeInTheDocument();
+    expect(screen.getByText("$1.49")).toBeInTheDocument();
   });
 
   it("shows no summary for an unsupported ZIP, and the custom-quote hint for a 6-bedroom home", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "99999" } });
-    expect(screen.queryByText(/^Future visits \(Standard\)/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/^One-time cleaning:/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Then \$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^\$\d/)).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: "6" } });
     expect(screen.getByText(/Request a custom quote/)).toBeInTheDocument();
-    expect(screen.queryByText(/^Future visits \(Standard\)/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Then \$/)).not.toBeInTheDocument();
   });
 });
 
@@ -360,7 +360,7 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
     showServiceChoices();
     expect(screen.getByRole("radio", { name: /Deep/ })).toHaveAttribute("aria-checked", "true");
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $329")).toBeInTheDocument();
+    expect(screen.getByText("$329")).toBeInTheDocument();
   });
 
   it("a one-time clean from Services shows the one-time total for that home", () => {
@@ -368,7 +368,7 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
     showServiceChoices();
     expect(screen.getByRole("radio", { name: "One-time" })).toBeChecked();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
   });
 
   it("a recurring clean from Services shows the per-visit total with its frequency", () => {
@@ -376,7 +376,7 @@ describe("V5: frequency is explicit and Services preselection flows into the tot
     showServiceChoices();
     expect(screen.getByRole("radio", { name: "Every other week" })).toBeChecked();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("Future visits (Standard): $189 every other week")).toBeInTheDocument();
+    expect(screen.getByText("Then $189 per visit")).toBeInTheDocument();
   });
 });
 

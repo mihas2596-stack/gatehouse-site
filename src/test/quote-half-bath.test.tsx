@@ -40,12 +40,12 @@ describe("half bathrooms", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
     showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "1" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
-    expect(screen.getByText("One-time cleaning: $219")).toBeInTheDocument();
+    expect(screen.getByText("$219")).toBeInTheDocument();
     // And the step-2 summary names the half baths without repricing.
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     expect(screen.getByText(/2 half bathrooms · ZIP 30024/)).toBeInTheDocument();

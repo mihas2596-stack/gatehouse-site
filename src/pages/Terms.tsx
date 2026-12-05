@@ -1,4 +1,5 @@
 import SEO from "@/components/SEO";
+import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 
 const Terms = () => {
   return (
@@ -21,7 +22,7 @@ const Terms = () => {
         <p className="mb-6 font-semibold">
           Effective Date: May 15, 2026
           <br />
-          Last Updated: December 2, 2026
+          Last Updated: December 5, 2026
         </p>
 
         <p className="mb-8">
@@ -257,6 +258,9 @@ const Terms = () => {
             Privacy Policy
           </a>
           , which is incorporated into these Terms by reference. By using the Services, you consent to the collection and use of your personal information as described in the Privacy Policy.
+        </p>
+        <p className="mb-8">
+          {PHOTO_RETENTION_SUMMARY} {PHOTO_PUBLICATION_PERMISSION}
         </p>
 
         <h2 id="terms-15" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">15. Electronic Communications</h2>

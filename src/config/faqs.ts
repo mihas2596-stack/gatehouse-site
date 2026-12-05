@@ -1,4 +1,5 @@
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
+import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 // All site FAQs live here so /faq and any JSON-LD stay in sync.
 // Groups render as sections on /faq: Booking, Payment, Access, Quality.
 export type FaqGroup = "Booking" | "Payment" | "Access" | "Quality";
@@ -64,7 +65,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What happens with the photos in my report?",
     group: "Quality",
-    a: "Photos are taken only for your private report — rooms, not people; faces, documents and screens are avoided. Only you (through your private link) and the Gatehouse team can see them. They're kept for 90 days, then deleted, and never published without your separate written permission. You can mark rooms as not-to-photograph on your visit page before the visit.",
+    a: `Photos are for your private report — rooms, not people; faces, documents and screens are avoided. Only you and the Gatehouse team can see them. ${PHOTO_RETENTION_SUMMARY} ${PHOTO_PUBLICATION_PERMISSION} Before your visit, mark any rooms you don't want photographed on your visit page.`,
   },
   {
     q: "Do you bring your own supplies and equipment?",

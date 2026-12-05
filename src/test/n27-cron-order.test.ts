@@ -90,8 +90,8 @@ describe("DB pass pagination", () => {
     // 120 rows at 50/page: offsets 0, 50, 100 (the last page is short).
     expect(offsets).toEqual([0, 50, 100]);
     // Three single-page state searches ran (report_sent for the main
-    // pass, paid for the receipt-retry and retention passes) and each
+    // pass, paid for the receipt-retry pass; photo retention now lists all customers) and each
     // found nothing — no list fallback, no next_page walk.
-    expect(searchPages).toEqual(["(first)", "(first)", "(first)"]);
+    expect(searchPages).toEqual(["(first)", "(first)"]);
   });
 });

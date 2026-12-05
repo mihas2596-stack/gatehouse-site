@@ -141,7 +141,7 @@ describe("shared issue form on /visit (idea 3)", () => {
     expect(options).not.toContain("Bedroom");
     expect(options).not.toContain("Living areas");
     expect(screen.getByLabelText(/Add a photo/)).toBeInTheDocument();
-    expect(screen.getByText(/compressed on your phone before sending/)).toBeInTheDocument();
+    expect(screen.getByText(/Issue photos are available for 90 days after upload/)).toBeInTheDocument();
   });
 
   it("an oversized photo is compressed and attached, the message still goes through", async () => {

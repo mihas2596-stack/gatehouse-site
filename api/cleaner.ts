@@ -47,7 +47,8 @@ export { isFutureVisitDate };
 // registered are listed from Storage and counted against the cap.
 import { countUnregisteredObjects, storageListObjects, ORPHAN_LIST_MAX } from "./_storage-cleanup.js";
 import { cleanerLinkSecretCandidates, verifyCleanerLinkV2 } from "./_cleaner_link.js";
-import { isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS } from "./_photo_policy.js";
+import { isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS, photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
+import { loadPhotoPublications } from "./_photo_retention.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
 import { emailReviewDeadline, reportEmail } from "./_email_copy.js";
@@ -80,6 +81,7 @@ type VisitRow = {
   no_photo_zones: string | null;
   checklist: Checklist;
   report_status: string;
+  report_sent_at?: string | null;
   report_bounced?: boolean | null;
   issue_open?: boolean | null;
   issue_ever?: boolean | null;
@@ -548,17 +550,26 @@ async function view(visit: VisitRow, restricted = false) {
   // issue photos (kind: "client") are the client's evidence — the UI
   // filtered them, but the signed URLs were still handed to whoever
   // holds the cleaner link.
-  const photos = (await strictSelect<PhotoRow>(
+  const storedPhotos = (await strictSelect<PhotoRow>(
     "gh_photos",
     `visit_id=eq.${visit.id}&order=created_at.asc&limit=200`,
   )).filter((p) => isCleanerPhotoKind(p.kind) && !roomPhotosBlocked(visit.checklist, visit.no_photo_zones, p.room));
+  const publications = storedPhotos.length ? await loadPhotoPublications(visit.id) : { ok: true, publications: [] };
+  if (!publications.ok) degraded = true;
+  const ttl = (p: PhotoRow) => photoDownloadTtl(p.created_at,
+    photoPublicationSentAt(p.created_at, p.kind, visit.report_sent_at, publications.publications, p.id), CLEANER_PHOTO_URL_TTL_SECONDS);
+  const photos = publications.ok ? storedPhotos.filter((p) => ttl(p) > 0) : [];
   const withUrls = await Promise.all(
     photos.map(async (p) => {
-      const url = await storageSignDownload(p.storage_path, CLEANER_PHOTO_URL_TTL_SECONDS);
+      const seconds = ttl(p);
+      if (seconds <= 0) return null;
+      const url = await storageSignDownload(p.storage_path, seconds);
       // Cabinets audit (fix 6): the grid loads a small variant; the
       // full size is requested only for zoom. A failed transform sign
       // falls back to the full URL.
-      const thumb = url ? await storageSignDownload(p.storage_path, CLEANER_PHOTO_URL_TTL_SECONDS, { width: 480 }) : null;
+      const thumbSeconds = ttl(p);
+      if (thumbSeconds <= 0) return null;
+      const thumb = url && thumbSeconds > 0 ? await storageSignDownload(p.storage_path, thumbSeconds, { width: 480 }) : null;
       return {
         id: p.id,
         room: p.room,
@@ -706,7 +717,7 @@ async function view(visit: VisitRow, restricted = false) {
     // M2: the revision the next checklist save must echo back, or a
     // 409 tells it the row moved first.
     checklist_revision: visit.updated_at ?? null,
-    photos: withUrls,
+    photos: withUrls.filter((p) => p !== null),
     report_status: visit.report_status,
     // A "sent" row whose client email bounced must not render as
     // "published" to the cleaner: the client never got the report.
@@ -929,7 +940,7 @@ async function publishReportToClient(
           subject: "Your cleaning report is ready",
           text: renderedReportEmail.text,
           html: renderedReportEmail.html,
-        }));
+        }), undefined, photos.map((photo) => photo.id));
       emailSent = resp.ok;
       if (resp.ok) {
         try {
@@ -984,10 +995,11 @@ async function publishReportToClient(
     /* best-effort: the journal event below still records the re-arm */
   }
   await logEvent(visit.id, visit.booking_id, "system", "reminders_rearmed", {
-    version, report_sent_at: sentAt,
+    version, report_sent_at: sentAt, photo_ids: photos.map((photo) => photo.id),
   });
   await logEvent(visit.id, visit.booking_id, "cleaner", "report_sent", {
-    version, email_sent: emailSent, photos: photos.length, auto: true, reminders_rearmed: true,
+    version, report_sent_at: sentAt, photo_ids: photos.map((photo) => photo.id),
+    email_sent: emailSent, photos: photos.length, auto: true, reminders_rearmed: true,
   });
   return { status: "published", email_sent: emailSent, version, sent_at: sentAt };
 }
@@ -1009,6 +1021,7 @@ async function sendOwnerEmail(visitId: string, subject: string, text: string): P
 }
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader("Cache-Control", "private, no-store");
   const requestId = Math.random().toString(36).slice(2);
   const json = (status: number, body: Record<string, unknown>) =>
     res.status(status).json({ requestId, ...body });
@@ -1431,7 +1444,11 @@ export default async function handler(req: Req, res: Res) {
       }
       const photoRead = await dbSelectStrict<PhotoRow>("gh_photos", `visit_id=eq.${visit.id}&order=created_at.asc&limit=200`);
       if (!photoRead.ok) return json(502, { ok: false, error: "db_unavailable" });
-      const photos = photoRead.rows.filter((p) => isCleanerPhotoKind(p.kind) && !roomPhotosBlocked(checklist, visit.no_photo_zones, p.room));
+      const publications = await loadPhotoPublications(visit.id);
+      if (!publications.ok) return json(502, { ok: false, error: "db_unavailable" });
+      const photos = photoRead.rows.filter((p) => isCleanerPhotoKind(p.kind) &&
+        !roomPhotosBlocked(checklist, visit.no_photo_zones, p.room) &&
+        photoDownloadTtl(p.created_at, photoPublicationSentAt(p.created_at, p.kind, visit.report_sent_at, publications.publications, p.id), 1) > 0);
       const missing = missingRooms(checklist, photos, visit.no_photo_zones);
       if (missing.length > 0) {
         return json(400, { ok: false, error: "rooms_incomplete", missing });

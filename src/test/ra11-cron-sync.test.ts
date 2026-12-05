@@ -348,7 +348,7 @@ describe("RA11 cron sync recovery", () => {
   });
 });
 
-describe("DA-04: 90-day photo retention deletes only PAID visits", () => {
+describe("90-day photo retention applies to every visit", () => {
   const old = new Date(Date.now() - 100 * 24 * 3600 * 1000).toISOString();
   const recent = new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString();
   const photo = (id: string, status: string, sentAt: string | null, issueEver = false) => ({
@@ -356,7 +356,7 @@ describe("DA-04: 90-day photo retention deletes only PAID visits", () => {
     gh_visits: { booking_id: `b-${id}`, report_sent_at: sentAt, issue_open: false, issue_ever: issueEver, status },
   });
 
-  it("deletes the old photo of a clean paid visit, and nothing else", async () => {
+  it("deletes old photos across payment and issue statuses, retaining recent photos", async () => {
     photos = [
       photo("paid-old", "paid", old),
       photo("refunded-old", "refunded", old),
@@ -368,32 +368,32 @@ describe("DA-04: 90-day photo retention deletes only PAID visits", () => {
     const r = response();
     await autoChargeHandler({ method: "GET", headers: { authorization: AUTH } }, r as never);
     expect(r.code).toBe(200);
-    expect(r.body["photo_retention_deleted"]).toBe(1);
+    expect(r.body["photo_retention_deleted"]).toBe(5);
     expect(r.body["photo_retention_failed"]).toBe(0);
-    expect(storageDeleted).toEqual(["visits/v-paid-old/Kitchen/old.jpg"]);
+    expect(storageDeleted).toHaveLength(5);
     expect(photos.map((p) => p["id"]).sort()).toEqual(
-      ["cancelled-old", "paid-disputed", "paid-recent", "refunded-old", "unpaid-old"],
+      ["paid-recent"],
     );
   });
 
-  it("a refunded visit keeps its photos even 100 days after the report", async () => {
+  it("a refunded visit loses expired photos 100 days after the report", async () => {
     photos = [photo("refunded-old", "refunded", old)];
     const r = response();
     await autoChargeHandler({ method: "GET", headers: { authorization: AUTH } }, r as never);
     expect(r.code).toBe(200);
-    expect(r.body["photo_retention_deleted"]).toBe(0);
+    expect(r.body["photo_retention_deleted"]).toBe(1);
     expect(r.body["photo_retention_failed"]).toBe(0);
-    expect(storageDeleted).toEqual([]);
-    expect(photos).toHaveLength(1);
+    expect(storageDeleted).toHaveLength(1);
+    expect(photos).toHaveLength(0);
   });
 
-  it("an unpaid (report_sent, never paid) visit keeps its photos", async () => {
+  it("an unpaid (report_sent, never paid) visit loses expired photos", async () => {
     photos = [photo("unpaid-old", "report_sent", old)];
     const r = response();
     await autoChargeHandler({ method: "GET", headers: { authorization: AUTH } }, r as never);
     expect(r.code).toBe(200);
-    expect(r.body["photo_retention_deleted"]).toBe(0);
-    expect(storageDeleted).toEqual([]);
-    expect(photos).toHaveLength(1);
+    expect(r.body["photo_retention_deleted"]).toBe(1);
+    expect(storageDeleted).toHaveLength(1);
+    expect(photos).toHaveLength(0);
   });
 });

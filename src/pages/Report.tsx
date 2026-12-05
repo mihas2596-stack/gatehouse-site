@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm } from "@/components/IssueForm";
+import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
+import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
 import { resolveLinkToken } from "@/lib/tokenStrip";
@@ -45,6 +47,8 @@ type ReportData = {
   // partial load — the page says so honestly (see reportPhotos).
   photos_partial?: boolean;
   photos_unavailable?: number;
+  photos_expired?: boolean;
+  photo_save_failed?: boolean;
   amount?: string | null;
   amount_cents?: number | null;
   report_sent_at?: string | null;
@@ -120,6 +124,7 @@ const Report = () => {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [issuePhotoWarning, setIssuePhotoWarning] = useState("");
   // S13: Approve refused with card_confirmation_required — several
   // cards on file, none confirmed for this booking. The link below
   // leads to the existing confirm_card flow (/save-card).
@@ -260,6 +265,7 @@ const Report = () => {
     }
     setBusy(true);
     setActionError("");
+    setIssuePhotoWarning("");
     setNeedsCardChoice(false);
     try {
       const postReport = async (): Promise<ReportData> => {
@@ -325,6 +331,7 @@ const Report = () => {
       } else if (j && j.state && j.state !== "invalid_link") {
         if (action === "issue" && j.ok !== false && !j.error && (!j.already || j.followup_recorded || j.issue_replayed)) issueRequest.current = null;
         setData(j);
+        if (action === "issue" && j.photo_save_failed) setIssuePhotoWarning(ISSUE_PHOTO_SAVE_FAILED);
         if (j.already === true && j.followup_recorded === true) {
           // A follow-up on an already-open issue was recorded by the
           // server (journal + owner email) — confirm it and clear the
@@ -395,8 +402,10 @@ const Report = () => {
   if (data?.amount) summaryRows.push(["This visit", priceWithFrequency(data.amount, booking.frequency)]);
   else if (booking.first) summaryRows.push(["This visit", priceWithFrequency(booking.first, booking.frequency)]);
 
-  // A sent report with no photos and no checklist is not ready to approve.
+  // Missing content blocks approval; deliberate photo expiry does not
+  // turn an already-sent legacy report back into an unfinished report.
   const reportEmpty =
+    !data?.photos_expired &&
     (data?.photo_items?.length ?? 0) === 0 &&
     (data?.photos?.length ?? 0) === 0 &&
     (data?.checklist?.rooms?.length ?? 0) === 0;
@@ -472,7 +481,7 @@ const Report = () => {
   );
   const reportPhotos = (
     <>
-      {data && ((data.photo_items?.length ?? 0) > 0 || ((data.checklist?.rooms.length ?? 0) > 0 && !data.photos?.length)) ? (
+      {data && (data.photos_expired || (data.photo_items?.length ?? 0) > 0 || ((data.checklist?.rooms.length ?? 0) > 0 && !data.photos?.length)) ? (
         <div className="mb-6">
           {partialNote ? (
             <p className="text-sm text-muted-foreground mb-4 text-left">{partialNote}</p>
@@ -481,6 +490,7 @@ const Report = () => {
             photoItems={data.photo_items ?? []}
             checklist={data.checklist}
             excludedRooms={data.no_photo_zones ?? []}
+            photosExpired={data.photos_expired}
             renderPhoto={(p: PhotoItem, _i, ctx) => (
               <figure>
                 {p.unavailable || !p.url ? (
@@ -551,19 +561,14 @@ const Report = () => {
         </div>
       ) : (
         <p className="text-foreground mb-6 text-center">
-          The photos for this visit are attached to the email we sent you.
+          No photos are available in this report. Email hello@gatehousehomecleaning.com if you expected to see photos.
         </p>
       )}
       {sameCleanerRequest}
       {hasAfterPhotos && !hasBeforePhotos && !data?.checklist?.rooms.some((r) => r.result) && (
         <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
       )}
-      <p className="text-xs text-muted-foreground mb-6 text-left">
-        About these photos: they exist only for your private report. We photograph rooms, not
-        people — faces, documents and screens are avoided. Only you and the Gatehouse team can
-        open this page. Photos are kept for 90 days, then deleted, and never published without
-        your separate written permission.
-      </p>
+      <PhotoPrivacyNote />
     </>
   );
 
@@ -602,6 +607,8 @@ const Report = () => {
             <p className="text-sm text-muted-foreground">This is how the client page looks. Nothing you do here changes the visit: Approve, Report an issue and card actions are turned off in preview.</p>
           </div>
         )}
+
+        {issuePhotoWarning && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">{issuePhotoWarning}</p>}
 
         {!loading && data?.state === "invalid_link" && (
           <div className="text-center">
@@ -783,10 +790,10 @@ const Report = () => {
                 ) : null}
                 {typeof data.issue_photo_count === "number" ? (
                   <> {data.issue_photo_count === 0
-                    ? "No photos attached to your message."
+                    ? "No photos are currently available with your message."
                     : data.issue_photo_count === 1
-                      ? "1 photo attached to your message."
-                      : `${data.issue_photo_count} photos attached to your message.`}</>
+                      ? "1 photo is available with your message."
+                      : `${data.issue_photo_count} photos are available with your message.`}</>
                 ) : null}
               </p>
               {data.issue_decision?.decision === "reclean" && (data.reclean_date || data.resolution?.reclean_date) ? (
@@ -950,7 +957,7 @@ const Report = () => {
                 : "This visit is paid. Your receipt is on its way to your email."}
             </p>
             {summary}
-            {(data.photo_items && data.photo_items.length > 0) || (data.checklist && data.checklist.rooms.length > 0) ? (
+            {data.photos_expired || (data.photo_items && data.photo_items.length > 0) || (data.checklist && data.checklist.rooms.length > 0) ? (
               <div className="mb-6 text-left">
                 {partialNote ? (
                   <p className="text-sm text-muted-foreground mb-4 text-left">{partialNote}</p>
@@ -959,6 +966,7 @@ const Report = () => {
                   photoItems={data.photo_items ?? []}
                   checklist={data.checklist}
                   excludedRooms={data.no_photo_zones ?? []}
+                  photosExpired={data.photos_expired}
                   renderPhoto={(p: PhotoItem, _i, ctx) => (
                     <figure>
                       {p.unavailable || !p.url ? (
@@ -992,6 +1000,7 @@ const Report = () => {
               <p className="text-sm text-muted-foreground mb-6 text-left">After photos only — no before photos were taken for this visit.</p>
             )}
             {sameCleanerRequest}
+            <PhotoPrivacyNote />
             {data.postpay_issue ? (
               <p className="text-base text-foreground mb-6">
                 Your issue has been received. We&apos;ll review it and reply by email

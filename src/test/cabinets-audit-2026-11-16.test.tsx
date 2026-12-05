@@ -75,7 +75,7 @@ describe("client dispute status (cabinets audit fix 1)", () => {
     // The client's words appear once, in the top block — not repeated
     // in the amber status line below the card details.
     expect(screen.getAllByText(/You told us:/)).toHaveLength(1);
-    expect(screen.getByText("No photos attached to your message.")).toBeInTheDocument();
+    expect(screen.getByText("No photos are currently available with your message.")).toBeInTheDocument();
     expect(screen.getByText(/We'll confirm by email and reply within one business day\./)).toBeInTheDocument();
     expect(screen.getByText(/hello@gatehousehomecleaning\.com/)).toBeInTheDocument();
     // The card is on file while the dispute is open — never "to be
@@ -89,8 +89,8 @@ describe("client dispute status (cabinets audit fix 1)", () => {
   it("counts attached complaint photos when there are any", async () => {
     issuePhotoCount = 2;
     openVisit();
-    expect(await screen.findByText("2 photos attached to your message.")).toBeInTheDocument();
-    expect(screen.queryByText(/No photos attached/)).not.toBeInTheDocument();
+    expect(await screen.findByText("2 photos are available with your message.")).toBeInTheDocument();
+    expect(screen.queryByText(/No photos are currently available/)).not.toBeInTheDocument();
   });
 
   it("lightbox navigates with Previous/Next, counts frames, and numbers identical stages", async () => {

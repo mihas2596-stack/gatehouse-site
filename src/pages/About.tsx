@@ -73,7 +73,7 @@ const About = () => {
               Clear price online before you book, a photo report after every clean, and every date confirmed with you. Cancellation rules are listed in our FAQ and Terms.
             </p>
             <p className="text-foreground/80 leading-relaxed mt-3">
-              The bedroom photo shown on our homepage is from a Gatehouse clean. Other illustrative images are labeled. Your private report photos are never published without separate permission.
+              The bedroom photo shown on our homepage is from a Gatehouse clean. Other illustrative images are labeled. Your private report photos are never published without your separate written permission.
             </p>
           </div>
 

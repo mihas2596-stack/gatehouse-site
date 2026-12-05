@@ -54,6 +54,7 @@ function applyFilters<T extends Record<string, unknown>>(list: T[], u: URL): T[]
     if (v.startsWith("eq.")) out = out.filter((r) => String(r[k] ?? "") === decodeURIComponent(v.slice(3)));
     if (v.startsWith("neq.")) out = out.filter((r) => r[k] !== null && r[k] !== undefined && String(r[k]) !== decodeURIComponent(v.slice(4)));
     if (v === "is.null") out = out.filter((r) => r[k] === null || r[k] === undefined);
+    if (v.startsWith("gt.")) out = out.filter((r) => r[k] != null && String(r[k]) > decodeURIComponent(v.slice(3)));
     if (v.startsWith("in.(") && v.endsWith(")")) {
       const set = new Set(v.slice(4, -1).split(","));
       out = out.filter((r) => set.has(String(r[k] ?? "")));
@@ -195,7 +196,13 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
         evts.push(inserted);
         return res(201, [inserted]);
       }
-      if (table === "gh_photos") photos.push(body);
+      if (table === "gh_photos") {
+        // Match gh_photos defaults: retention checks the upload timestamp
+        // on every subsequent read, including the count-recovery path.
+        const inserted = { id: `photo-${photos.length + 1}`, created_at: new Date().toISOString(), ...body };
+        photos.push(inserted);
+        return res(201, [inserted]);
+      }
       return res(201, [body]);
     }
     if (method === "PATCH") {
@@ -551,6 +558,7 @@ describe("RA07 issue vs charge barrier", () => {
     expect(issue.code).toBe(200);
     // Old code: the snapshot was null, the increment never ran, the
     // response carried null and the page showed no attachment line.
+    expect(photoCountReadFailed).toBe(true);
     expect(issue.body["issue_photo_count"]).toBe(1);
   });
 });

@@ -210,11 +210,13 @@ export function ReportContent({
   photoItems,
   checklist,
   excludedRooms,
+  photosExpired = false,
   renderPhoto,
 }: {
   photoItems: ReportPhotoItem[];
   checklist?: ReportChecklistData | null;
   excludedRooms?: string[];
+  photosExpired?: boolean;
   renderPhoto: (p: ReportPhotoItem, i: number, ctx: ReportPhotoNavContext) => ReactNode;
 }) {
   const grouped = (photoItems ?? []).reduce<Record<string, ReportPhotoItem[]>>((acc, p) => {
@@ -244,7 +246,12 @@ export function ReportContent({
   flat.forEach((f, i) => flatIndex.set(f.p, i));
   return (
     <>
-      {rooms.length === 0 && (
+      {photosExpired && (
+        <p className="text-sm text-muted-foreground mb-3">
+          {rooms.length > 0 ? "Some report photos are" : "Report photos are"} no longer available because their 90-day access period has ended.
+        </p>
+      )}
+      {rooms.length === 0 && !photosExpired && (
         <p className="text-sm text-muted-foreground mb-3">No photos are included in this report.</p>
       )}
       {excluded.length > 0 && (
