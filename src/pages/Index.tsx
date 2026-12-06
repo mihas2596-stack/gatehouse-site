@@ -92,13 +92,14 @@ const Index = () => {
             <p className="mt-3 text-base text-muted-foreground">No email or card needed to see your price.</p>
             <a ref={sampleLinkRef} href="#sample-report" aria-expanded={sampleOpen} aria-controls="home-sample-report" onClick={() => setSampleOpen(true)} className="mt-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">See a sample photo report</a>
           </div>
-          <figure>
+          <figure id="work-photo" className="scroll-mt-24">
             <img
               src={heroImage}
               alt="Freshly cleaned bedroom — real photo from a Gatehouse clean"
               loading="eager"
               className="aspect-[16/10] w-full rounded-2xl object-cover object-[center_35%] shadow-warm"
             />
+            <figcaption className="mt-2 text-sm text-muted-foreground">A bedroom after a Gatehouse cleaning.</figcaption>
           </figure>
         </div>
       </div>

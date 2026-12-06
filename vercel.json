@@ -68,12 +68,12 @@
     },
     {
       "source": "/reviews",
-      "destination": "/quote",
+      "destination": "/about#customer-reviews",
       "permanent": true
     },
     {
       "source": "/gallery",
-      "destination": "/quote",
+      "destination": "/#work-photo",
       "permanent": true
     },
     {
