@@ -53,7 +53,7 @@ const About = () => {
                 Why every other week
               </h2>
               <p className="text-foreground/80 leading-relaxed">
-                A home cleaned every other week never builds up weeks of grime, so each visit is shorter and costs less than a one-time clean.
+                Every-other-week cleaning helps keep dust and grime from building up between visits. You can also book a one-time clean.
               </p>
             </div>
           </div>
@@ -72,9 +72,17 @@ const About = () => {
             <p className="text-foreground/80 leading-relaxed">
               Clear price online before you book, a photo report after every clean, and every date confirmed with you. Cancellation rules are listed in our FAQ and Terms.
             </p>
-            <p className="text-foreground/80 leading-relaxed mt-3">
-              The bedroom photo shown on our homepage is from a Gatehouse clean. Other illustrative images are labeled. Your private report photos are never published without your separate written permission.
-            </p>
+            <div id="customer-reviews" className="mt-8 scroll-mt-24">
+              <h3 className="font-heading text-xl font-bold">Customer reviews and photos</h3>
+              <p className="mt-2 leading-relaxed text-foreground/80">
+                We haven’t published any customer reviews here yet. You can see a bedroom we cleaned and explore a sample of the report you’ll get after your visit.
+              </p>
+              <div className="flex flex-wrap justify-center gap-x-6">
+                <Link to="/#work-photo" className="inline-flex min-h-[44px] items-center font-semibold text-primary underline">See the bedroom photo</Link>
+                <Link to="/#sample-report" className="inline-flex min-h-[44px] items-center font-semibold text-primary underline">View a sample photo report</Link>
+              </div>
+              <p className="mt-2 leading-relaxed text-foreground/80">Your private report photos are never published without your separate written permission.</p>
+            </div>
           </div>
 
         </div>

@@ -64,8 +64,8 @@ const App = () => (
             <Route path="/availability" element={<Navigate to="/quote" replace />} />
             <Route path="/about" element={<About />} />
             <Route path="/founding" element={<Navigate to="/quote" replace />} />
-            <Route path="/reviews" element={<Navigate to="/quote" replace />} />
-            <Route path="/gallery" element={<Navigate to="/quote" replace />} />
+            <Route path="/reviews" element={<Navigate to="/about#customer-reviews" replace />} />
+            <Route path="/gallery" element={<Navigate to="/#work-photo" replace />} />
             <Route path="/areas" element={<Areas />} />
             <Route path="/areas/:city" element={<CityPage />} />
             <Route path="/contact" element={<Contact />} />
