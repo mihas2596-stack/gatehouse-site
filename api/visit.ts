@@ -1,3 +1,4 @@
+import { parseArrivalWindow } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { clientVisitLink } from "./_booking_links.js";
@@ -28,7 +29,7 @@ import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
 import { issueStateFrom, everWaivedDecision, timerBlockReason } from "./_payment_basis.js";
 import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustomerByRowId } from "./_stripe_customer.js";
 import { listCustomerCards } from "./card-status.js";
-import { activeVisitConfirmation, isVisitDateDeclined, visitDateStartNYMs } from "./_visit_date.js";
+import { activeVisitConfirmation, atlantaArrivalMs, isVisitDateDeclined, visitDateStartNYMs } from "./_visit_date.js";
 import {
   ENTRY_METHODS, clientEntryView, deleteAccess, loadAccess, saveAccess, saveAccessNote,
   type ClientEntryView, type EntryMethod,
@@ -609,22 +610,12 @@ export function deriveVisitState(meta: Record<string, string>, requestedDate = "
   return "card_needed";
 }
 
-// Arrival-window start hours (Atlanta time), matching formatArrivalWindow
-// in src/lib/utils.ts and the Quote windows. "flexible" has no fixed start,
-// so it falls back to midday like an unknown window.
-const WINDOW_START_HOUR: Record<string, number> = { morning: 7, midday: 11, afternoon: 14 };
-
+// Old records without a definite arrival range historically used noon.
 export function visitWindowStartHour(window: string | undefined | null): number {
-  return WINDOW_START_HOUR[window ?? ""] ?? 12;
+  const [hour, minute] = (parseArrivalWindow(window)?.start ?? "12:00").split(":").map(Number);
+  return hour + minute / 60;
 }
 
-// The visit moment used for the 48h rule: the confirmed date when there
-// is one, otherwise the requested date, at the START of the arrival
-// window in Atlanta time. Terms §6 gives free cancellation "up to 48
-// hours before your visit" — the visit starts when the window opens, not
-// at midday. A window the code does not know (flexible / not yet
-// confirmed) keeps the old midday reading so the threshold never moves
-// on a guess.
 export function visitMomentMs(meta: Record<string, string>, requestedDate: string, windowOverride = ""): number {
   const d = meta["gh_confirmed_date"] || requestedDate || "";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return NaN;
@@ -636,23 +627,8 @@ export function visitMomentMs(meta: Record<string, string>, requestedDate: strin
   const [y, m, day] = d.split("-").map(Number);
   if (m < 1 || m > 12 || day < 1) return NaN;
   if (day > new Date(Date.UTC(y, m, 0)).getUTCDate()) return NaN;
-  const hour = visitWindowStartHour(windowOverride || meta["gh_confirmed_window"]);
-  // P12: the window-start wall-clock reading in America/New_York for
-  // THIS date. A fixed -04:00 offset is wrong in winter (EST is -05:00)
-  // and shifts the 48h cancel threshold by an hour, charging $25 too
-  // early. Convert the wall-clock reading via Intl: the offset between
-  // a UTC guess and its New York wall-clock reading is the zone offset
-  // that day.
-  const guess = Date.UTC(y, m - 1, day, hour, 0, 0);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", hour12: false,
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(new Date(guess));
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? NaN);
-  const wallAsUTC = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
-  if (!Number.isFinite(wallAsUTC)) return NaN;
-  return guess + (guess - wallAsUTC);
+  const start = visitWindowStartHour(windowOverride || meta["gh_confirmed_window"]);
+  return atlantaArrivalMs(d, Math.round(start * 60));
 }
 
 export function cancelFeeCents(meta: Record<string, string>, requestedDate: string, nowMs: number, windowOverride = ""): number {

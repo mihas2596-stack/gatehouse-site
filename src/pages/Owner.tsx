@@ -1,3 +1,4 @@
+import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
 import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
@@ -171,6 +172,7 @@ const formatCardBrand = (brand: string): string => {
 const humanActionError = (error: unknown): string => {
   const code = typeof error === "string" ? error : "";
   switch (code) {
+    case "confirmed_window_required": return "Choose a valid arrival start and end time for this date in Atlanta.";
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
     case "report_delivery_in_progress": return "Email delivery is in progress. Refresh the visit in a minute.";
@@ -357,7 +359,8 @@ const Owner = () => {
   tokenRef.current = token;
   const [verifyingLogin, setVerifyingLogin] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
-  const [showTokenForm, setShowTokenForm] = useState(false);
+  const previewLogin = Boolean(import.meta.env.GATEHOUSE_PREVIEW);
+  const [showTokenForm, setShowTokenForm] = useState(previewLogin);
   const [linkStatus, setLinkStatus] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const [visits, setVisits] = useState<Visit[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
@@ -424,7 +427,8 @@ const Owner = () => {
   useEffect(() => { nextOffsetRef.current = nextOffset; }, [nextOffset]);
   const [filter, setFilter] = useState<OwnerFilter>("attention");
   const [confirmDate, setConfirmDate] = useState("");
-  const [confirmWindow, setConfirmWindow] = useState("");
+  const [windowTimes, setWindowTimes] = useState({ start: "", end: "" });
+  const confirmWindow = confirmedWindowValue(windowTimes);
   const [acting, setActing] = useState("");
   // B3 (extension audit): the owner panel used native window.confirm
   // for every dangerous action — in the user's real Chrome that blocks
@@ -801,7 +805,7 @@ const Owner = () => {
     // defaults to the proposed date — the owner no longer re-types it
     // from the banner above (re-typing invited a wrong-date confirm).
     setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? ""));
-    setConfirmWindow(v.window ?? "");
+    setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" });
     try {
       const j: OwnerDetail = loaded ?? await fetch(`/api/owner?view=detail&visit_id=${v.id}`, { headers: headers() }).then(r => r.json());
       if (!isCurrentVisit(v.id, visitEpoch)) return;
@@ -1401,9 +1405,9 @@ const Owner = () => {
         <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
         <div className="max-w-sm mx-auto text-center">
           <h1 className="font-heading text-3xl font-bold mb-4">Owner view</h1>
-          <p className="text-sm text-muted-foreground mb-4">{requestedVisitId ? "Sign in by email to open this request." : "Get a login link by email — no key needed."}</p>
+          <p className="text-sm text-muted-foreground mb-4">{previewLogin && showTokenForm ? "Sign in with the admin token for this Vercel Preview." : requestedVisitId ? "Sign in by email to open this request." : "Get a login link by email — no key needed."}</p>
           {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
-          <Button
+          {(!previewLogin || !showTokenForm) && <Button
             variant="hero"
             className="w-full"
             disabled={linkStatus === "sending"}
@@ -1422,7 +1426,7 @@ const Owner = () => {
             }}
           >
             {linkStatus === "sending" ? "Sending sign-in link…" : "Send login link to my email"}
-          </Button>
+          </Button>}
           {linkStatus === "sent" && <p className="text-sm mt-3" role="status">Check the owner inbox for a login link. If you requested one in the last 5 minutes, use that email and reopen your request.</p>}
           {linkStatus === "failed" && <p className="text-sm text-destructive mt-3" role="alert">We couldn’t send the sign-in link. Use your admin token or try email again.</p>}
           {!showTokenForm ? (
@@ -1430,7 +1434,14 @@ const Owner = () => {
               Use admin token instead
             </button>
           ) : (
-            <div className="mt-4">
+            <form className="mt-4" onSubmit={(event) => {
+              event.preventDefault();
+              const candidate = tokenInput.trim();
+              if (!candidate) return;
+              try { sessionStorage.setItem("gh_admin_token", candidate); } catch { /* In-memory sign-in still works. */ }
+              setToken(candidate);
+              setTokenInput("");
+            }}>
               <input
                 type="password"
                 className="w-full border border-border rounded-lg px-3 py-2 mb-3 bg-background"
@@ -1442,17 +1453,15 @@ const Owner = () => {
               <Button
                 variant="outline"
                 className="w-full"
-                onClick={() => {
-                  sessionStorage.setItem("gh_admin_token", tokenInput.trim());
-                  setToken(tokenInput.trim());
-                }}
+                type="submit"
+                disabled={!tokenInput.trim()}
               >
                 Open with admin token
               </Button>
               <button type="button" className="text-sm underline text-muted-foreground mt-3" onClick={() => setShowTokenForm(false)}>
-                Back to email login
+                {previewLogin ? "Use email sign-in" : "Back to email login"}
               </button>
-            </div>
+            </form>
           )}
         </div>
       </div>
@@ -2545,7 +2554,7 @@ const Owner = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
-                      <Button variant="outline" size="sm" onClick={() => { setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? "")); setConfirmWindow(v.window ?? ""); setScheduleEditing(true); }}>
+                      <Button variant="outline" size="sm" onClick={() => { setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? "")); setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" }); setScheduleEditing(true); }}>
                         Change
                       </Button>
                     </div>
@@ -2601,7 +2610,16 @@ const Owner = () => {
                     )}
                     <div className="flex flex-wrap gap-2">
                       <input type="date" aria-label="Confirmed visit date" className="border border-border rounded-lg px-3 py-2 bg-background text-sm" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />
-                      <input type="text" aria-label="Atlanta arrival window" className="border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Window, e.g. 8–10 AM" value={confirmWindow} onChange={(e) => setConfirmWindow(e.target.value)} />
+                      <fieldset className="flex flex-wrap gap-2">
+                        <legend className="text-sm font-medium">Arrival window (Atlanta time)</legend>
+                        <label className="text-sm">From
+                          <input type="time" aria-label="Arrival start" value={windowTimes.start} onChange={(e) => setWindowTimes({ ...windowTimes, start: e.target.value })} className="block rounded-lg border border-border bg-background px-3 py-2" />
+                        </label>
+                        <label className="text-sm">To
+                          <input type="time" aria-label="Arrival end" value={windowTimes.end} onChange={(e) => setWindowTimes({ ...windowTimes, end: e.target.value })} className="block rounded-lg border border-border bg-background px-3 py-2" />
+                        </label>
+                        {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="w-full text-sm text-destructive">Choose an end time after the start time.</p>}
+                      </fieldset>
                       {!assigned ? (
                         <Button variant="hero" disabled={acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);

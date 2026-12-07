@@ -35,6 +35,18 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const open = () => render(<HelmetProvider><Owner /></HelmetProvider>);
 
 describe("owner login and visit switching", () => {
+  it("opens Preview directly with its admin token even if session storage is unavailable", async () => {
+    vi.stubEnv("GATEHOUSE_PREVIEW", "true");
+    try {
+      open();
+      const input = await screen.findByLabelText("Admin token");
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Storage unavailable"); });
+      fireEvent.change(input, { target: { value: "fixture-admin-token" } });
+      fireEvent.click(screen.getByRole("button", { name: "Open with admin token" }));
+      expect(await screen.findByRole("button", { name: "All visits (2)" })).toBeInTheDocument();
+      expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/owner-auth")).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it.each(["email service rejection", "network interruption"])(
     "opens token sign-in when email fails due to %s", async (failure) => {
       const normal = vi.mocked(fetch).getMockImplementation()!;
