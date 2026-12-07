@@ -4,6 +4,7 @@ import path from "path";
 
 // https://vitejs.dev/config/
 export default defineConfig(({ isSsrBuild }) => ({
+  define: { "import.meta.env.GATEHOUSE_PREVIEW": JSON.stringify(process.env.VERCEL_ENV === "preview") },
   build: isSsrBuild ? {} : {
     rollupOptions: { input: { public: "index.html", cabinet: "cabinet.html" } },
   },

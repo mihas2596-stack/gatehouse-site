@@ -62,6 +62,16 @@ describe("C24: cancelFeeCents and the 48h threshold", () => {
     expect(cancelFeeCents(ready(VISIT, "morning"), "", now)).toBe(2500);
   });
 
+  it("charges from the agreed clock range even on a legacy visit", () => {
+    const now = Date.parse("2027-01-13T18:00:00Z"); // 1 PM Atlanta, 49 hours before 2 PM
+    for (const window of ["2–5 PM", "2:00 PM - 5:00 PM (Atlanta time)", "14:00–17:00", "afternoon"]) {
+      expect(cancelFeeCents(ready(VISIT, window), "", now)).toBe(0);
+    }
+    expect(cancelFeeCents(ready(VISIT, "8–10 AM"), "", Date.parse("2027-01-13T14:00:00Z"))).toBe(2500);
+    const window = "11:30 AM–2:00 PM ET";
+    expect(cancelFeeCents(ready(VISIT, window), "", Date.parse("2027-01-13T16:30:00Z"))).toBe(0);
+    expect(cancelFeeCents(ready(VISIT, window), "", Date.parse("2027-01-13T16:31:00Z"))).toBe(2500);
+  });
   it("midday and afternoon visits use their own window starts", () => {
     // 47.5h before the 11 AM / 2 PM starts, but 52.5h before midday.
     expect(cancelFeeCents(ready(VISIT, "midday"), "", Date.parse("2027-01-13T16:30:00Z"))).toBe(2500);
