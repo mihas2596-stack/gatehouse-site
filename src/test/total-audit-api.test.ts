@@ -81,6 +81,19 @@ describe("additional audit acceptance criteria — intended behavior",()=>{
  it("saving a card cannot claim success when its authoritative event failed to persist",async()=>{failEventWrites=true;const r=await cardPost();expect(r.body.ok).toBe(false);});
  it("verified Checkout cannot claim success if the booking card event was not stored",async()=>{failEventWrites=true;const r=response();await cardHandler({method:"GET",headers:{},query:{bt:token(),session_id:"cs_test_audit"}},r as never);expect(r.code).toBe(503);expect(r.body.verified).toBe(false);expect(emails).toHaveLength(0);});
  it("verified Checkout records the exact SetupIntent card before reporting saved",async()=>{const r=response();await cardHandler({method:"GET",headers:{},query:{bt:token(),session_id:"cs_test_audit"}},r as never);expect(r.code).toBe(200);expect(r.body.verified).toBe(true);expect(events.some(e=>e.event==="card_confirmed"&&(e.detail as Record<string,unknown>).payment_method_id==="pm_audit")).toBe(true);});
+ it("records the presented re-clean terms on a new booking", async () => {
+   const r = response();
+   await quoteHandler(quoteRequest({ terms_version: "2026-12-08" }), r as never);
+   expect(r.code).toBe(200);
+   expect(events).toContainEqual(expect.objectContaining({ event: "visit_created", detail: expect.objectContaining({ terms_version: "2026-12-08" }) }));
+ });
+ it("returns a retryable failure when the new booking terms could not be recorded", async () => {
+   failEventWrites = true;
+   const r = response();
+   await quoteHandler(quoteRequest({ terms_version: "2026-12-08" }), r as never);
+   expect(r.code).toBe(503);
+   expect(emails).toHaveLength(0);
+ });
  it("a card-saved email addresses the current booking's submitted name",async()=>{await cardPost();expect(String(emails.find(e=>String(e.subject).startsWith("Card saved"))?.text)).toContain("Hi Current");});
  it("late card saves do not promise a response time already past", async () => {
   vi.setSystemTime(new Date("2026-12-07T23:45:00Z"));

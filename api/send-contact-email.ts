@@ -1,9 +1,10 @@
+import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
 import { z } from "zod";
 import { buildWorkRooms } from "./_work_scope.js";
-import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent } from "./_db.js";
+import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent, logEventStrict } from "./_db.js";
 import { ownerNotificationEmail, ownerPanelUrl, ownerRequestEmailBody } from "./_owner_email.js";
 import { emailDate, emailArrivalWindow, emailDocument, paymentEmailCopy } from "./_email_copy.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
@@ -493,6 +494,7 @@ const ContactSchema = z.object({
   }).optional(),
   source: z.enum(["quote", "contact"]).default("contact"),
   terms_consent: z.boolean().optional(),
+  terms_version: z.literal(RECLEAN_TERMS_VERSION).optional(),
   reviewed_price_cents: z.number().int().nonnegative().optional(),
   photo_consent: z.boolean().optional(),
   sms_consent: z.boolean().optional(),
@@ -1028,18 +1030,28 @@ export default async function handler(req: Req, res: Res) {
                 if (!saved) return json(503, { ok: false, error: "contact_save_failed" });
               }
             }
-            if (createdByThisCall) {
+            let needsCreatedEvent = createdByThisCall;
+            if (!createdByThisCall && parsed.data.terms_version) {
+              // Retry a partially saved request without changing the terms of an existing booking.
+              const prior = await dbSelectStrict<{ id: number }>("gh_events",
+                `visit_id=eq.${encodeURIComponent(visitRow.id)}&event=eq.visit_created&limit=1`);
+              if (!prior.ok) return json(503, { ok: false, error: "booking_save_failed" });
+              needsCreatedEvent = prior.rows.length === 0;
+            }
+            if (needsCreatedEvent) {
               // Single pricing record for the booking (§5/§7): the server
               // breakdown's first_service is what every surface must show
               // ("First visit: Deep clean" vs plain Standard), not the
               // form's service label alone.
-              await logEvent(visitRow.id, bookingId, "system", "visit_created", {
+              const recorded = await logEventStrict(visitRow.id, bookingId, "system", "visit_created", {
                 service: service ?? null,
                 frequency: requestFrequency,
                 first_service: server ? server.first_service : null,
+                ...(parsed.data.terms_version ? { terms_version: parsed.data.terms_version } : {}),
                 first_total: server ? server.first_total : null,
                 recurring_total: server ? server.recurring_total : null,
               });
+              if (!recorded && parsed.data.terms_version) return json(503, { ok: false, error: "booking_save_failed" });
             }
             // Customer comments live in the journal, separate from access
             // instructions — the old build stuffed the whole composed

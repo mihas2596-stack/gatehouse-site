@@ -1,3 +1,4 @@
+import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
 import { requestJson } from "@/lib/requestJson";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { SMS_CLIENT, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
@@ -588,6 +589,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         source: "quote",
         attribution: campaignAttribution(),
         terms_consent: booking.termsConsent,
+        terms_version: RECLEAN_TERMS_VERSION,
         photo_consent: booking.photoConsent,
         sms_consent: import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && smsConsent,
         sms_version: SMS_VERSION,
@@ -815,6 +817,43 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>
 
             </div>
+            <details className="mt-3 rounded-lg border border-border px-3 sm:px-4">
+              <summary className="min-h-11 cursor-pointer py-2.5 text-base font-semibold">
+                <span>{SERVICE_LABEL_CALC[service]}</span> <span className="ml-2 text-sm font-medium text-primary underline">Change cleaning type</span>
+              </summary>
+              <div className="grid gap-4 pb-3">
+              <div className="md:col-span-2">
+                <p id="service-label" className="block text-sm font-medium mb-2">Type of cleaning</p>
+                <div role="radiogroup" aria-labelledby="service-label" className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
+                  {SERVICE_OPTIONS.map((t) => {
+                    const Icon = t.key === "standard" ? Home : t.key === "deep" ? Search : Package;
+                    return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={service === t.key}
+                      onClick={() => pickService(t.key)}
+                      className={`px-4 py-3 rounded-lg border-2 min-h-[44px] font-semibold transition-all text-left ${
+                        service === t.key
+                          ? "border-primary bg-peach/40 text-foreground"
+                          : "border-border bg-background text-muted-foreground hover:border-primary/40"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Icon className={`w-4 h-4 shrink-0 ${service === t.key ? "text-primary" : "text-muted-foreground"}`} />
+                        <span className="whitespace-nowrap">{t.label}</span>
+                      </div>
+                      <p className="text-sm font-normal text-muted-foreground mt-1">{t.tagline}</p>
+                    </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <Link to="/whats-included" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center text-primary underline">See the full room-by-room list</Link>
+              </div>
+            </details>
             {service === "standard" && (
               <fieldset className="mt-3 min-w-0 sm:mt-5">
                 <legend className="mb-1.5 text-base font-semibold sm:mb-2">How often</legend>
@@ -907,43 +946,6 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               {zipInArea && <p className="mt-2 text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>}
             </div>}
             {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
-            <details className="mt-5 rounded-lg border border-border px-4">
-              <summary className="cursor-pointer py-3 font-semibold">
-                Change cleaning type <span className="block text-sm font-normal text-muted-foreground">{SERVICE_LABEL_CALC[service]} · {SERVICE_OPTIONS.find(option => option.key === service)?.tagline}</span>
-              </summary>
-              <div className="grid gap-4 pb-3">
-              <div className="md:col-span-2">
-                <p id="service-label" className="block text-sm font-medium mb-2">Type of cleaning</p>
-                <div role="radiogroup" aria-labelledby="service-label" className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))]">
-                  {SERVICE_OPTIONS.map((t) => {
-                    const Icon = t.key === "standard" ? Home : t.key === "deep" ? Search : Package;
-                    return (
-                    <button
-                      key={t.key}
-                      type="button"
-                      role="radio"
-                      aria-checked={service === t.key}
-                      onClick={() => pickService(t.key)}
-                      className={`px-4 py-3 rounded-lg border-2 min-h-[44px] font-semibold transition-all text-left ${
-                        service === t.key
-                          ? "border-primary bg-peach/40 text-foreground"
-                          : "border-border bg-background text-muted-foreground hover:border-primary/40"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <Icon className={`w-4 h-4 shrink-0 ${service === t.key ? "text-primary" : "text-muted-foreground"}`} />
-                        <span className="whitespace-nowrap">{t.label}</span>
-                      </div>
-                      <p className="text-sm font-normal text-muted-foreground mt-1">{t.tagline}</p>
-                    </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <Link to="/whats-included" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center text-primary underline">See the full room-by-room list</Link>
-              </div>
-            </details>
             {includedAddons.length > 0 && (
               <p className="mt-2 text-sm">Included in your price: inside the oven, fridge, and cabinets.</p>
             )}

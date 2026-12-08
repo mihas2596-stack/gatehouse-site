@@ -54,12 +54,12 @@ describe("MB-26 — Terms §7 points damage claims at §10.2 (48h)", () => {
   });
 });
 
-describe("O-079 — Terms §7 separates the 24-hour report window from the 72-hour free fix", () => {
+describe("O-079 — Terms §7 separates the 24-hour report window from the business-day re-clean deadline", () => {
   it("§7 names both windows without merging them", () => {
     render(<MemoryRouter><Terms /></MemoryRouter>);
     expect(screen.getByText(/Report it within 24 hours after your photo report is sent/)).toBeInTheDocument();
     expect(screen.getByText(/that blocks the automatic charge/)).toBeInTheDocument();
-    expect(screen.getByText(/We fix missed checklist items free within 72 hours after you report the issue/)).toBeInTheDocument();
+    expect(screen.getByText(/re-clean that area for free within 1–3 business days after you report it/)).toBeInTheDocument();
   });
 });
 

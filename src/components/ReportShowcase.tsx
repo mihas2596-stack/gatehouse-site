@@ -1,3 +1,4 @@
+import { RECLEAN_PROMISE } from "@/config/reclean";
 import { useState } from "react";
 import { CheckCircle2, Circle, ThumbsUp, Flag, RotateCcw, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -113,7 +114,7 @@ const ReportShowcase = () => {
                     <p className="mb-3 text-center text-sm font-medium text-muted-foreground">
                       Try the demo actions below — they send nothing.
                     </p>
-                    <div className="flex gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <Button
                         size="lg"
                         className="min-h-[48px] flex-1 rounded-full"
@@ -155,7 +156,7 @@ const ReportShowcase = () => {
                       Demo only — no payment was taken.
                     </p>
                     <p className="mt-0.5 text-sm leading-snug text-muted-foreground">
-                      In a real report, flagging an issue blocks the automatic charge for that visit. Missed checklist items are re-cleaned free within 72 hours after you report them. After the fix, you approve the report again to pay — the automatic charge never resumes on its own.
+                      In a real report, flagging an issue blocks the automatic charge for that visit. {RECLEAN_PROMISE} After the fix, you approve the report again to pay — the automatic charge never resumes on its own.
                     </p>
                     <button
                       type="button"

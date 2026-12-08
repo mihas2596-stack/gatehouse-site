@@ -1,3 +1,4 @@
+import { RECLEAN_PROMISE } from "./reclean";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 // All site FAQs live here so /faq and any JSON-LD stay in sync.
@@ -44,7 +45,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What if I'm not happy with the cleaning?",
     group: "Quality",
-    a: "Missed something on the checklist? Report it within 24 hours after your photo report is sent: tap Report an issue on your photo report page. This immediately blocks automatic payment. We fix it free within 72 hours after you report it. You can also email hello@gatehousehomecleaning.com; we review email manually. Use the report button to pause payment immediately. While your issue is open, the automatic charge is blocked for this visit. After we fix it, you approve the report again to pay — the automatic charge never resumes on its own.",
+    a: `Missed something on the checklist? Report it within 24 hours after your photo report is sent: tap Report an issue on your photo report page. This immediately blocks automatic payment. ${RECLEAN_PROMISE} You can also email hello@gatehousehomecleaning.com; we review email manually. Use the report button to pause payment immediately. While your issue is open, the automatic charge is blocked for this visit. After we fix it, you approve the report again to pay — the automatic charge never resumes on its own.`,
   },
   {
     q: "Who will be cleaning my home?",

@@ -187,7 +187,11 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByText("$219", { exact: true })).toBeVisible();
       await expect(page.getByLabel("Bedrooms")).toHaveValue("3");
       await expect(page.getByLabel("Full bathrooms")).toHaveValue("2");
-      await page.getByText(/Change cleaning type/i).click();
+      const servicePicker = page.getByText(/Change cleaning type/i);
+      const priceBox = page.getByRole("region", { name: "Your price" });
+      await expect(servicePicker).toBeVisible();
+      expect((await servicePicker.boundingBox())!.y).toBeLessThan((await priceBox.boundingBox())!.y);
+      await servicePicker.click();
       await expect(page.getByRole("radio", { name: /^Standard Regular upkeep/i })).toBeChecked();
       await expect(page.getByRole("radio", { name: "One-time", exact: true })).toBeChecked();
       await expect(page.getByRole("link", { name: /full room-by-room/i })).toHaveAttribute("href", "/whats-included");
@@ -254,7 +258,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       }
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ zip: "30518", half_baths: "1", service_key: "standard",
-        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true });
+        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-08" });
       expect(requests[0]).not.toHaveProperty("entry_method");
       expect(await countLeads(page)).toBe(1);
       expect(checkoutTokens).toHaveLength(0);
