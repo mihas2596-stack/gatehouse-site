@@ -291,19 +291,19 @@ describe("P10: another booking's receipt flag does not suppress this booking's r
 
 describe("P12: the 48h cancel threshold uses the real New York midday", () => {
   it("winter midday is 17:00Z (EST), summer midday is 16:00Z (EDT)", () => {
-    expect(visitMomentMs({}, "2027-01-15")).toBe(Date.parse("2027-01-15T17:00:00Z"));
-    expect(visitMomentMs({}, "2026-07-15")).toBe(Date.parse("2026-07-15T16:00:00Z"));
+    expect(visitMomentMs({}, "2027-01-15", "12–2 PM")).toBe(Date.parse("2027-01-15T17:00:00Z"));
+    expect(visitMomentMs({}, "2026-07-15", "12–2 PM")).toBe(Date.parse("2026-07-15T16:00:00Z"));
   });
 
   it("DST transition days keep midday local, not a fixed offset", () => {
     // 2026-03-08: spring forward (EDT from 2am) -> midday is 16:00Z.
-    expect(visitMomentMs({}, "2026-03-08")).toBe(Date.parse("2026-03-08T16:00:00Z"));
+    expect(visitMomentMs({}, "2026-03-08", "12–2 PM")).toBe(Date.parse("2026-03-08T16:00:00Z"));
     // 2026-11-01: fall back (EST from 2am) -> midday is 17:00Z.
-    expect(visitMomentMs({}, "2026-11-01")).toBe(Date.parse("2026-11-01T17:00:00Z"));
+    expect(visitMomentMs({}, "2026-11-01", "12–2 PM")).toBe(Date.parse("2026-11-01T17:00:00Z"));
   });
 
   it("a confirmed date in metadata wins over the requested date", () => {
-    expect(visitMomentMs({ gh_confirmed_date: "2027-01-15" }, "2026-07-15"))
+    expect(visitMomentMs({ gh_confirmed_date: "2027-01-15", gh_confirmed_window: "12–2 PM" }, "2026-07-15"))
       .toBe(Date.parse("2027-01-15T17:00:00Z"));
   });
 });

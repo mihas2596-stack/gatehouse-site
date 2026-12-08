@@ -3,7 +3,7 @@ import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/
 
 const Terms = () => {
   return (
-    <div className="page-shell">
+    <div className="page-shell [&_a]:[overflow-wrap:anywhere]">
       <SEO
         title="Terms of Service | Gatehouse Home Cleaning"
         description="Booking, payment, cancellation and service-concern terms for Gatehouse Home Cleaning in North Atlanta, Georgia."

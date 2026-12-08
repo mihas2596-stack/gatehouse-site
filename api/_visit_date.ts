@@ -131,3 +131,28 @@ export function autoChargeDeadlineMs(
   if (!Number.isFinite(visitStart)) return sentDeadline;
   return Math.max(visitStart, sentDeadline);
 }
+
+// Convert a local arrival time to an instant, including Eastern daylight-saving changes.
+export function atlantaArrivalMs(date: string, minutes: number): number {
+  if (!Number.isFinite(visitDateStartNYMs(date)) || !Number.isInteger(minutes) || minutes < 0 || minutes >= 1440) return NaN;
+  const [y, m, day] = date.split("-").map(Number);
+  const wall = Date.UTC(y, m - 1, day, 0, minutes);
+  const format = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  });
+  let guess = wall;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const parts = format.formatToParts(new Date(guess));
+    const get = (key: string) => Number(parts.find((p) => p.type === key)?.value);
+    const local = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"));
+    if (local === wall) {
+      // The repeated 1 AM hour in November does not identify a single instant.
+      const label = format.format(guess);
+      if (format.format(guess - 3600000) === label || format.format(guess + 3600000) === label) return NaN;
+      return guess;
+    }
+    guess += wall - local;
+  }
+  return NaN;
+}

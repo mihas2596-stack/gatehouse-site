@@ -434,6 +434,15 @@ describe("full cabinet chain", () => {
     expect(resendSubjects).toHaveLength(0);
   });
 
+  it.each(["confirm", "assign_confirm"])("rejects an unresolved arrival range for %s", async (action) => {
+    rows = [baseRow()]; customers = [baseCustomer()];
+    for (const window of ["TBD", "flexible", "2 PM–1 PM", "8:99 AM–10 AM"]) {
+      const result = await BA({ action, booking_id: BID, cleaner_id: CLEANER_ID, confirmed_date: VISIT_DATE, confirmed_window: window });
+      expect(result.body.error).toBe("confirmed_window_required");
+    }
+    expect(rows[0].status).toBe("requested");
+  });
+
   it("request -> approve -> assign & confirm -> cleaner finish -> publish -> client approve -> paid, no double charge", async () => {
     rows = [baseRow()];
     evts = [];
@@ -989,7 +998,8 @@ describe("mobile visit through the real handlers", () => {
       const schedule = owner.locator("#block-schedule");
       await schedule.getByLabel("Cleaner", { exact: true }).selectOption(CLEANER_ID);
       await schedule.getByLabel("Confirmed visit date").fill(VISIT_DATE);
-      await schedule.getByLabel("Atlanta arrival window").fill("midday");
+      await schedule.getByLabel("Arrival start").fill("11:00");
+      await schedule.getByLabel("Arrival end").fill("14:00");
       await owner.getByRole("button", { name: "Assign & confirm visit" }).click();
       const link = owner.getByLabel("Cleaner link (full URL)");
       await link.waitFor();

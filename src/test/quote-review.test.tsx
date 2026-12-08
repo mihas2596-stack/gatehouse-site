@@ -114,6 +114,19 @@ describe("booking price confirmation", () => {
     vi.unstubAllGlobals();
   });
 
+  it("does not repeat a past date as the requested date in the booking review", () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    openQuote();
+    fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30518" } });
+    fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
+    const date = screen.getByLabelText("Preferred date *");
+    fireEvent.change(date, { target: { value: "2001-01-01" } });
+    const review = screen.getByText("Requested date:", { exact: false });
+    expect(review).toHaveTextContent("Choose an available date above");
+    fireEvent.change(date, { target: { value: "2099-12-01" } });
+    expect(review).toHaveTextContent("2099");
+  });
+
   it("recalculates the summary while preserving details when the visitor edits the price", () => {
     Element.prototype.scrollIntoView = vi.fn();
     openQuote();

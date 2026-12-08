@@ -7,7 +7,7 @@
 // a morning visit is already inside 48h of the visit, even though midday
 // that day is still more than 48h away.
 import { describe, it, expect } from "vitest";
-import { visitMomentMs, cancelFeeCents, visitWindowStartHour } from "../../api/visit";
+import { visitMomentMs, cancelFeeCents, cancellationForVisit } from "../../api/visit";
 
 // Winter (EST, UTC-5): 2027-01-15 7 AM ET = 12:00Z, 11 AM ET = 16:00Z,
 // 2 PM ET = 19:00Z, midday = 17:00Z.
@@ -35,11 +35,10 @@ describe("C24: visitMomentMs uses the arrival-window start", () => {
       .toBe(Date.parse("2027-01-15T12:00:00Z"));
   });
 
-  it("an unknown or flexible window keeps the old midday reading", () => {
-    expect(visitMomentMs({}, VISIT)).toBe(Date.parse("2027-01-15T17:00:00Z"));
-    expect(visitMomentMs({}, VISIT, "flexible")).toBe(Date.parse("2027-01-15T17:00:00Z"));
-    expect(visitWindowStartHour("flexible")).toBe(12);
-    expect(visitWindowStartHour(undefined)).toBe(12);
+  it.each(["", "flexible", "2–5", "call the day before"])("leaves an unverifiable arrival time for owner review: %s", (window) => {
+    expect(visitMomentMs({}, VISIT, window)).toBeNaN();
+    expect(cancellationForVisit({ detail: { date: VISIT, window } }, {}, Date.parse("2027-01-14T20:00:00Z")))
+      .toMatchObject({ feeCents: 0, review: true });
   });
 });
 
@@ -62,6 +61,16 @@ describe("C24: cancelFeeCents and the 48h threshold", () => {
     expect(cancelFeeCents(ready(VISIT, "morning"), "", now)).toBe(2500);
   });
 
+  it("charges from the agreed clock range even on a legacy visit", () => {
+    const now = Date.parse("2027-01-13T18:00:00Z"); // 1 PM Atlanta, 49 hours before 2 PM
+    for (const window of ["2–5 PM", "2:00 PM - 5:00 PM (Atlanta time)", "14:00–17:00", "afternoon"]) {
+      expect(cancelFeeCents(ready(VISIT, window), "", now)).toBe(0);
+    }
+    expect(cancelFeeCents(ready(VISIT, "8–10 AM"), "", Date.parse("2027-01-13T14:00:00Z"))).toBe(2500);
+    const window = "11:30 AM–2:00 PM ET";
+    expect(cancelFeeCents(ready(VISIT, window), "", Date.parse("2027-01-13T16:30:00Z"))).toBe(0);
+    expect(cancelFeeCents(ready(VISIT, window), "", Date.parse("2027-01-13T16:31:00Z"))).toBe(2500);
+  });
   it("midday and afternoon visits use their own window starts", () => {
     // 47.5h before the 11 AM / 2 PM starts, but 52.5h before midday.
     expect(cancelFeeCents(ready(VISIT, "midday"), "", Date.parse("2027-01-13T16:30:00Z"))).toBe(2500);
@@ -70,8 +79,8 @@ describe("C24: cancelFeeCents and the 48h threshold", () => {
     expect(cancelFeeCents(ready(VISIT, "midday"), "", Date.parse("2027-01-13T16:00:00Z"))).toBe(0);
   });
 
-  it("a flexible window still uses midday (no window start to measure from)", () => {
-    // 52.5h before midday on the visit day: free, as before.
+  it("a flexible window has no automatic late fee", () => {
+    // No exact start was agreed.
     expect(cancelFeeCents(ready(VISIT, "flexible"), "", Date.parse("2027-01-13T12:30:00Z"))).toBe(0);
   });
 });

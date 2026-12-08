@@ -1,6 +1,6 @@
 import { requestJson } from "@/lib/requestJson";
 import { bookingFrequency, bookingFrequencyLabel } from "@/lib/bookingFrequency";
-import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
+import { pendingVisitUpdate } from "@/lib/pending-visit";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
@@ -614,9 +614,9 @@ const ThankYou = () => {
         </p>
       ) : (
         <p className="mb-8 text-base leading-relaxed">
-          {visitConfirmed ? "Save a card with Stripe for this confirmed visit." : `Save a card with Stripe to continue. ${PENDING_VISIT_EMAIL}`} For cleaning, payment is taken
-          when you approve the photo report, or at the next scheduled billing time after your 24-hour review window if you
-          haven&apos;t reported an issue.
+          Save your card with Stripe so you won’t need to enter it again after your cleaning.
+          Approve your photo report to pay, or report an issue to pause payment. If you take no action within 24 hours
+          of receiving the report, we’ll charge your card at the next scheduled billing time.
         </p>
       )}
 

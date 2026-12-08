@@ -1,3 +1,4 @@
+import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { clientVisitLink } from "./_booking_links.js";
@@ -28,7 +29,7 @@ import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
 import { issueStateFrom, everWaivedDecision, timerBlockReason } from "./_payment_basis.js";
 import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustomerByRowId } from "./_stripe_customer.js";
 import { listCustomerCards } from "./card-status.js";
-import { activeVisitConfirmation, isVisitDateDeclined, visitDateStartNYMs } from "./_visit_date.js";
+import { activeVisitConfirmation, atlantaArrivalMs, isVisitDateDeclined, visitDateStartNYMs } from "./_visit_date.js";
 import {
   ENTRY_METHODS, clientEntryView, deleteAccess, loadAccess, saveAccess, saveAccessNote,
   type ClientEntryView, type EntryMethod,
@@ -609,70 +610,26 @@ export function deriveVisitState(meta: Record<string, string>, requestedDate = "
   return "card_needed";
 }
 
-// Arrival-window start hours (Atlanta time), matching formatArrivalWindow
-// in src/lib/utils.ts and the Quote windows. "flexible" has no fixed start,
-// so it falls back to midday like an unknown window.
-const WINDOW_START_HOUR: Record<string, number> = { morning: 7, midday: 11, afternoon: 14 };
-
-export function visitWindowStartHour(window: string | undefined | null): number {
-  return WINDOW_START_HOUR[window ?? ""] ?? 12;
+export function visitMomentMs(meta: Record<string, string>, requestedDate: string, windowOverride = ""): number {
+  const date = meta["gh_confirmed_date"] || requestedDate;
+  const times = parseArrivalWindow(windowOverride || meta["gh_confirmed_window"]);
+  if (!times) return NaN;
+  const [hour, minute] = times.start.split(":").map(Number);
+  return atlantaArrivalMs(date, hour * 60 + minute);
 }
 
-// The visit moment used for the 48h rule: the confirmed date when there
-// is one, otherwise the requested date, at the START of the arrival
-// window in Atlanta time. Terms §6 gives free cancellation "up to 48
-// hours before your visit" — the visit starts when the window opens, not
-// at midday. A window the code does not know (flexible / not yet
-// confirmed) keeps the old midday reading so the threshold never moves
-// on a guess.
-export function visitMomentMs(meta: Record<string, string>, requestedDate: string, windowOverride = ""): number {
-  const d = meta["gh_confirmed_date"] || requestedDate || "";
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return NaN;
-  // G3 remainder: Date.UTC normalises out-of-range parts (month 13,
-  // day 40) into a real date, so a malformed date used to yield a fee
-  // measured from a phantom visit. Validate the calendar date first —
-  // an impossible date has no visit moment (NaN), and cancelFeeCents
-  // treats that as fee-due, never as free.
-  const [y, m, day] = d.split("-").map(Number);
-  if (m < 1 || m > 12 || day < 1) return NaN;
-  if (day > new Date(Date.UTC(y, m, 0)).getUTCDate()) return NaN;
-  const hour = visitWindowStartHour(windowOverride || meta["gh_confirmed_window"]);
-  // P12: the window-start wall-clock reading in America/New_York for
-  // THIS date. A fixed -04:00 offset is wrong in winter (EST is -05:00)
-  // and shifts the 48h cancel threshold by an hour, charging $25 too
-  // early. Convert the wall-clock reading via Intl: the offset between
-  // a UTC guess and its New York wall-clock reading is the zone offset
-  // that day.
-  const guess = Date.UTC(y, m - 1, day, hour, 0, 0);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", hour12: false,
-    year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-  }).formatToParts(new Date(guess));
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? NaN);
-  const wallAsUTC = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
-  if (!Number.isFinite(wallAsUTC)) return NaN;
-  return guess + (guess - wallAsUTC);
+function cancellationAssessment(meta: Record<string, string>, requestedDate: string, nowMs: number, windowOverride = "") {
+  const state = deriveVisitState(meta, requestedDate, nowMs);
+  const confirmed = Boolean(meta["gh_confirmed_date"] || meta["gh_booking_confirmed"] === "1");
+  if (!confirmed || ["cancelled", "paid", "date_declined"].includes(state)) return { feeCents: 0, review: false };
+  const visitMs = visitMomentMs(meta, requestedDate, windowOverride);
+  if (!Number.isFinite(visitMs)) return { feeCents: 0, review: true };
+  const late = state !== "date_passed" && visitMs - nowMs < 48 * 3600 * 1000;
+  return { feeCents: late ? LATE_CANCEL_FEE_CENTS : 0, review: false };
 }
 
 export function cancelFeeCents(meta: Record<string, string>, requestedDate: string, nowMs: number, windowOverride = ""): number {
-  const state = deriveVisitState(meta, requestedDate, nowMs);
-  if (state === "cancelled" || state === "paid" || state === "date_declined") return 0;
-  if (!meta["gh_confirmed_date"] && meta["gh_booking_confirmed"] !== "1") return 0;
-  const visitMs = visitMomentMs(meta, requestedDate, windowOverride);
-  // G4 L9 (fail closed): an unparseable confirmed visit date used to yield fee 0
-  // — a free cancellation for a visit whose date we cannot even read.
-  // A bad date must never produce a free cancellation: treat it as
-  // fee-due ($25) so the owner, not the client, decides whether the
-  // fee is waived. Checked BEFORE the date_passed branch below: a
-  // malformed date in a past year ("2026-13-40") sorts before today
-  // as a string and would otherwise read as a passed (free) visit.
-  // Terminal states above still cancel free.
-  if (!Number.isFinite(visitMs)) return LATE_CANCEL_FEE_CENTS;
-  // B6: cancelling a visit whose date already passed is free — there is
-  // no visit left to miss; the $25 fee is for a live visit inside 48h.
-  if (state === "date_passed") return 0;
-  return visitMs - nowMs >= 48 * 3600 * 1000 ? 0 : LATE_CANCEL_FEE_CENTS;
+  return cancellationAssessment(meta, requestedDate, nowMs, windowOverride).feeCents;
 }
 
 type ScheduleRow = { status?: unknown; visit_date?: unknown; window?: unknown };
@@ -686,14 +643,14 @@ function confirmedSchedule(confirmation: Confirmation | null, row: ScheduleRow) 
   return {
     gh_booking_confirmed: confirmation ? "1" : "",
     gh_confirmed_date: confirmation ? (typeof date === "string" && date ? date : rowDate) : "",
-    gh_confirmed_window: confirmation ? (typeof window === "string" && window ? window : rowWindow) : "",
+    gh_confirmed_window: confirmation ? (typeof window === "string" && window ? window : (!date || date === rowDate ? rowWindow : "")) : "",
   };
 }
 
 export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number) {
   const schedule = confirmedSchedule(confirmation, row);
   const meta = { ...schedule, gh_state: typeof row.status === "string" ? row.status : "" };
-  return { confirmed: Boolean(confirmation), feeCents: cancelFeeCents(meta, "", nowMs) };
+  return { confirmed: Boolean(confirmation), ...cancellationAssessment(meta, "", nowMs) };
 }
 
 function money(cents: number | null): string | null {
@@ -905,7 +862,7 @@ export default async function handler(req: Req, res: Res) {
     // B6: the token often carries no date (owner-minted links) — fall
     // back to the visit row so /visit shows the date instead of blank rows.
     const requestedDate = payload.date || row?.visit_date || "";
-    const currentCancelFee = () => cancelFeeCents(meta, row ? "" : requestedDate, Date.now());
+    const currentCancellation = () => cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
 
     // §3: the saved card's brand/last4 + whether THIS booking confirmed it.
     // A card on file without a card_confirmed event is a choice waiting
@@ -961,7 +918,7 @@ export default async function handler(req: Req, res: Res) {
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
-      const fee = currentCancelFee();
+      const { feeCents: fee } = currentCancellation();
       return {
         requestId,
         ok: true,
@@ -1141,7 +1098,7 @@ export default async function handler(req: Req, res: Res) {
         // the new one. Now a journal failure rolls the row back to
         // the previous date/window (verified) and returns an error;
         // only a failed rollback — DB down twice — is "unknown".
-        const journaled = await logEventStrict(row.id, payload.bid, "client", "visit_confirmed", { date, window: meta["gh_confirmed_window"] ?? "" });
+        const journaled = await logEventStrict(row.id, payload.bid, "client", "visit_confirmed", { date, ...arrivalWindowDetail(meta["gh_confirmed_window"] || row.window || "") });
         if (!journaled) {
           const rolledBack = await dbUpdateCount("gh_visits", `id=eq.${row.id}&status=eq.confirmed&visit_date=eq.${encodeURIComponent(date)}`, {
             status: row.status,
@@ -1261,7 +1218,7 @@ export default async function handler(req: Req, res: Res) {
         res.status(409).json({ requestId, ok: false, error: "visit_already_done" });
         return;
       }
-      const fee = currentCancelFee();
+      const { feeCents: fee, review } = currentCancellation();
       const expectedFee = body["expected_fee_cents"];
       if (expectedFee !== undefined && expectedFee !== 0 && expectedFee !== LATE_CANCEL_FEE_CENTS) {
         res.status(400).json({ requestId, ok: false, error: "invalid_expected_fee" });
@@ -1327,7 +1284,7 @@ export default async function handler(req: Req, res: Res) {
           return;
         }
         const journaled = await logEventStrict(row.id, payload.bid, "client", "visit_cancelled", {
-          scope, fee_cents: fee, confirmed_at_cancellation: Boolean(activeVisitConfirmation(events)),
+          scope, fee_cents: fee, ...(review ? { review_arrival_window: true } : {}), confirmed_at_cancellation: Boolean(activeVisitConfirmation(events)),
         });
         if (!journaled) {
           const rollback = await dbUpdateCount("gh_visits", `id=eq.${row.id}&status=eq.cancelled`, { status: previousStatus });
@@ -1374,7 +1331,7 @@ export default async function handler(req: Req, res: Res) {
             : `Gatehouse Home Cleaning\n`),
         true,
       );
-      await notify(`Cancelled (${scope}) — booking ${payload.bid}`, `Booking ${payload.bid} cancelled by the client. Scope: ${scope}. Fee recorded: ${fee} cents.`, false);
+      await notify(`Cancelled (${scope}) — booking ${payload.bid}`, `Booking ${payload.bid} cancelled by the client. Scope: ${scope}. Fee recorded: ${fee} cents.${review ? " Review the original confirmation. Its arrival time could not be verified, so no fee was recorded." : ""}`, false);
       res.status(200).json({ ...view(), fee_cents: fee, notification_email_sent: !notificationFailed, ...(accessDeleted ? {} : { entry_revoke_failed: true }) });
       return;
     }

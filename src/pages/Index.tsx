@@ -84,7 +84,7 @@ const Index = () => {
               A cleaner home.<br />More time for you.
             </h1>
             <p className="mt-5 max-w-lg mx-auto md:mx-0 text-lg leading-relaxed text-foreground">
-              One-time, recurring, and deep cleaning. Get a private photo report after your visit.
+              One-time, recurring, and deep cleaning. Review a private photo report before you’re charged for your cleaning.
             </p>
             <Button asChild variant="hero" size="lg" className="mt-6 rounded-full px-8">
               <Link to="/quote" data-main-cta>See My Price</Link>

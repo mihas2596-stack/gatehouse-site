@@ -196,7 +196,7 @@ describe("LB-33 — dead pricing branches are gone", () => {
 
 describe("LB-34 — visit-duration FAQ no longer states an unmeasured 2–4 hours", () => {
   it("the duration answer contains no hour claim", () => {
-    const duration = FAQS.find((f) => f.q === "How long does a visit take?");
+    const duration = FAQS.find((f) => f.q === "When will my cleaner arrive, and how long will the cleaning take?");
     expect(duration?.a).not.toContain("2–4 hours");
     expect(duration?.a).toContain("arrival window");
   });

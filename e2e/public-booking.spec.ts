@@ -15,6 +15,28 @@ for (const width of [320, 390, 768, 1440]) {
   });
 }
 
+test("owner sign-in clears the header and legal links stay readable on narrow screens", async ({ page }) => {
+  for (const width of [320, 390, 430, 820, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/owner");
+    const heading = page.getByRole("heading", { name: "Owner view" });
+    await expect(heading).toBeVisible();
+    const header = await page.locator("header").boundingBox();
+    const title = await heading.boundingBox();
+    expect(title!.y, `Owner heading at ${width}px`).toBeGreaterThanOrEqual(header!.y + header!.height);
+    for (const path of ["/terms", "/privacy"]) {
+      await page.goto(path);
+      await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+      const clipped = await page.locator("main a").evaluateAll(links => links.flatMap(link => {
+        const rects = Array.from(link.getClientRects());
+        return rects.some(rect => rect.right > document.documentElement.clientWidth + 1 || rect.left < -1)
+          ? [link.textContent?.trim()] : [];
+      }));
+      expect(clipped, `${path} at ${width}px`).toEqual([]);
+    }
+  }
+});
+
 const adPath = "/quote?service=standard&frequency=onetime";
 const visitToken = "fixture-visit";
 
