@@ -48,3 +48,77 @@ assert.equal(evidence.completedSetupSessions, 1, "Exactly one completed hosted s
 assert.equal(evidence.confirmedVisits, 0, "Requested date remains unconfirmed");
 assert.equal(evidence.savedCardEvents, 1, "Backend verified the card exactly once");
 await writeFile("dist/booking-sandbox-evidence.json", JSON.stringify(evidence));
+assert.equal(events.filter(e => ["owner_card_ready_email", "card_saved_email"].includes(e.event)).length, 0, "Unexpected card email receipt in original test");
+const { execFileSync } = await import("node:child_process");
+const { createServer } = await import("node:http");
+const { readFile } = await import("node:fs/promises");
+const { createRequire } = await import("node:module");
+const { build } = await import("esbuild");
+const { chromium } = await import("playwright");
+const safeEnv = { PATH: env.PATH, HOME: "/tmp", TMPDIR: "/tmp", LANG: "en_US.UTF-8" };
+execFileSync("npm", ["install", "--prefix", "/tmp/ghqa-browser", "--ignore-scripts", "--no-audit", "--no-fund", "@sparticuz/chromium@158.0.1"], {env: safeEnv, stdio: "ignore", timeout: 120000});
+const packaged = await import(createRequire(import.meta.url).resolve("@sparticuz/chromium", {paths: ["/tmp/ghqa-browser"]}));
+const binary = packaged.default;
+const executablePath = await binary.executablePath();
+await build({stdin:{contents:'export { default as card } from "./api/card-status.ts"; export { default as visit } from "./api/visit.ts";',resolveDir:process.cwd()},outfile:".qa-read-handlers.mjs",platform:"node",bundle:true,format:"esm",packages:"external",logLevel:"silent"});
+const handlers = await import("../.qa-read-handlers.mjs");
+const originalFetch=globalThis.fetch, originalLog=console.log.bind(console);
+delete env.RESEND_API_KEY;
+globalThis.fetch = (url, init) => {
+  const dest=new URL(url);
+  if (!["GET","HEAD"].includes(init?.method || "GET") || !["https://api.stripe.com",db].includes(dest.origin)) return Promise.reject(new Error("Read-only test"));
+  return originalFetch(url,init);
+};
+console.log=console.info=console.warn=console.error=()=>{};
+let phase="return page", browser, server;
+try {
+  server=createServer(async(req,res)=>{
+    try {
+      const u=new URL(req.url,"http://localhost");
+      if (req.method!=="GET") {res.writeHead(405).end();return;}
+      if (u.pathname.startsWith("/api/")) {
+        const handler=u.pathname==="/api/card-status"?handlers.card:u.pathname==="/api/visit"?handlers.visit:null;
+        if (!handler) {res.writeHead(404).end();return;}
+        const response={
+          setHeader:(...args)=>res.setHeader(...args),
+          status(code){res.statusCode=code;return this;},
+          json(value){res.setHeader("content-type","application/json");res.end(JSON.stringify(value));}
+        };
+        await handler({method:"GET",headers:{},query:Object.fromEntries(u.searchParams)},response);
+      } else if (["/save-card","/visit"].includes(u.pathname)) {
+        res.setHeader("content-type","text/html");res.end(await readFile("dist/cabinet.html"));
+      } else if (/^\/assets\/[a-z0-9_.-]+$/i.test(u.pathname)) {
+        res.setHeader("content-type",u.pathname.endsWith(".js")?"application/javascript":u.pathname.endsWith(".css")?"text/css":"application/octet-stream");
+        res.end(await readFile("dist"+u.pathname));
+      } else res.writeHead(404).end();
+    } catch {if(!res.writableEnded) res.writeHead(500).end();}
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const origin="http://127.0.0.1:"+server.address().port;
+  browser=await chromium.launch({executablePath,args:binary.args,env:{...safeEnv,LD_LIBRARY_PATH:env.LD_LIBRARY_PATH || ""},headless:true});
+  const page=await browser.newPage({viewport:{width:390,height:844},serviceWorkers:"block"});
+  await page.route("**/*",route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  const sess=sessions.data.find(s=>s.status==="complete");
+  const ret=new URL(sess.success_url.replace("{CHECKOUT_SESSION_ID}",sess.id));
+  assert.equal(ret.pathname,"/save-card");
+  await page.goto(origin+ret.pathname+ret.search);
+  for (const load of [1,2]) {
+    if(load===2){phase="refresh return page";await page.reload();}
+    await page.getByRole("heading",{name:"Cleaning request received"}).waitFor({timeout:20000});
+    await page.getByText("Card saved. $0 charged today.",{exact:true}).waitFor();
+    assert.ok((await page.locator("main").innerText()).includes("Your visit isn’t confirmed yet"));
+    assert.ok((await page.locator("main").innerText()).includes("$219"));
+  }
+  phase="private visit";
+  await page.getByRole("link",{name:"Your visit",exact:true}).click();
+  await page.getByText("Requested — not confirmed yet",{exact:true}).first().waitFor({timeout:20000});
+  phase="check duplicate events after refresh";
+  const after = await get("Journal", db + "/rest/v1/gh_events?select=event&visit_id=eq." + encodeURIComponent(visit.id), dbHeaders);
+  assert.equal(after.filter(e=>e.event==="card_confirmed").length,1);
+  originalLog("Verified mobile Stripe return, refresh, $0, $219, private visit and exactly one card event; no provider delivery receipts.");
+} catch {
+  throw new Error("Isolated browser check failed at "+phase);
+} finally {
+  if(browser) await browser.close();
+  if(server) server.close();
+}
