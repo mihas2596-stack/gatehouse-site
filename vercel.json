@@ -1,15 +1,5 @@
 {
-  "buildCommand": "npm run build",
-  "crons": [
-    {
-      "path": "/api/auto-charge",
-      "schedule": "0 10 * * *"
-    },
-    {
-      "path": "/api/auto-charge",
-      "schedule": "0 22 * * *"
-    }
-  ],
+  "buildCommand": "npm run build && npx --no-install esbuild scripts/full-visit-check.ts --bundle --platform=node --format=esm --packages=external --outfile=.full-visit-check.mjs && node .full-visit-check.mjs",
   "rewrites": [
     {
       "source": "/save-card",
@@ -41,7 +31,9 @@
     }
   ],
   "functions": {
-    "api/visit.ts": { "maxDuration": 60 },
+    "api/visit.ts": {
+      "maxDuration": 60
+    },
     "api/send-contact-email.ts": {
       "maxDuration": 40
     },
