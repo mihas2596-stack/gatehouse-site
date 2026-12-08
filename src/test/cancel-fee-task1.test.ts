@@ -328,6 +328,19 @@ describe("Task 1 (b): owner_cancel counts 48h to the window start, like the clie
     expect(r.body["fee_cents"]).toBe(0);
   });
 
+  it("records a legacy cancellation with an unreadable window for review and cannot collect a fee", async () => {
+    row = { ...row, visit_date: VISIT, window: "call before arrival" };
+    const response = await withNow("2027-01-14T18:00:00Z", () => call({
+      action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 0,
+    }));
+    expect(response.body).toMatchObject({ ok: true, fee_cents: 0 });
+    expect(events.find(event => event.event === "visit_cancelled")?.detail).toMatchObject({
+      fee_cents: 0, review_arrival_window: true,
+    });
+    expect((await call({ action: "charge_fee" })).body).toMatchObject({ ok: false, error: "no_fee_due" });
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("exactly 48h before the window start: $0", async () => {
     row = { ...row, visit_date: VISIT, window: "morning" };
     const r = await withNow("2027-01-13T12:00:00Z", () => call({ action: "owner_cancel", cancellation_requested_by: "client", expected_fee_cents: 2500 }));

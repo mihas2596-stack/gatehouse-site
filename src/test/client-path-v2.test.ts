@@ -185,7 +185,7 @@ describe("visit state + fee math", () => {
     expect(deriveVisitState({ gh_state: "cancelled" })).toBe("cancelled");
     const now = Date.now();
     expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: future(10) }, "", now)).toBe(0);
-    expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: future(1) }, "", now)).toBe(2500);
+    expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: future(1), gh_confirmed_window: "morning" }, "", now)).toBe(2500);
     expect(cancelFeeCents({ gh_state: "cancelled", gh_confirmed_date: future(1) }, "", now)).toBe(0);
   });
 
@@ -286,6 +286,7 @@ describe("/api/visit", () => {
 
   it("cancel inside 48h records the $25 fee and the scope", async () => {
     store[0].metadata["gh_confirmed_date"] = future(1);
+    store[0].metadata["gh_confirmed_window"] = "8–10 AM";
     const res = response();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await visitHandler(post(btFor("bid-v", future(1)), { action: "cancel", scope: "stop" }) as any, res as any);
@@ -299,6 +300,7 @@ describe("/api/visit", () => {
 
   it("S13/N24: cancel inside 48h with no card on file does not promise a saved-card charge", async () => {
     store[0].metadata["gh_confirmed_date"] = future(1);
+    store[0].metadata["gh_confirmed_window"] = "8–10 AM";
     delete store[0].metadata["gh_payment_method"];
     const res = response();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -317,6 +319,7 @@ describe("/api/visit", () => {
 
   it("S13/N24: cancel inside 48h with a card keeps the saved-card wording", async () => {
     store[0].metadata["gh_confirmed_date"] = future(1);
+    store[0].metadata["gh_confirmed_window"] = "8–10 AM";
     const res = response();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await visitHandler(post(btFor("bid-v", future(1)), { action: "cancel", scope: "once" }) as any, res as any);

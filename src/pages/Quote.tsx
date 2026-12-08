@@ -369,6 +369,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   };
   // The first requestable date is tomorrow in Atlanta.
   const minDate = earliestServiceDate();
+  const dateAvailable = validServiceDate(booking.date) && booking.date >= minDate;
 
   const handleBookingChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
@@ -1034,7 +1035,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     className="block w-full min-w-0 max-w-full box-border px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                   {bookingErrors.date && <p id="b-date-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.date}</p>}
-                  {validServiceDate(booking.date) && booking.date >= minDate && !bookingErrors.date && (
+                  {dateAvailable && !bookingErrors.date && (
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
                 </div>
@@ -1178,7 +1179,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 <p className="text-sm">{serviceAndFrequency}</p>
                 <p className="text-sm">{homeSummary} · ZIP {zip}</p>
                 {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-1 space-y-1 text-sm">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
-                <p className="mt-2 text-sm">Requested date: <strong>{booking.date ? fmtDate(booking.date) : "Choose a preferred date above"}</strong></p>
+                <p className="mt-2 text-sm">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : "Choose an available date above"}</strong></p>
                 <p className="mt-2 text-lg"><strong>Your price:</strong> {reviewPrice}</p>
                 {capNote}
                 <p className="mt-1 font-semibold">$0 charged today</p>

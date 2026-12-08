@@ -49,12 +49,12 @@ describe("G3: 48h fee boundary is exact at the window start", () => {
 });
 
 describe("cancelFeeCents with missing or invalid dates", () => {
-  it("an impossible confirmed calendar date retains the existing fee rule", () => {
+  it("an impossible confirmed calendar date cannot establish a late fee", () => {
     const now = Date.parse("2027-01-13T12:00:00Z");
     expect(visitMomentMs({}, "2026-13-40")).toBeNaN();
     expect(visitMomentMs({}, "2026-02-30")).toBeNaN();
-    expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: "2026-13-40" }, "", now)).toBe(2500);
-    expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: "2026-02-30" }, "", now)).toBe(2500);
+    expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: "2026-13-40" }, "", now)).toBe(0);
+    expect(cancelFeeCents({ gh_state: "card_ready", gh_confirmed_date: "2026-02-30" }, "", now)).toBe(0);
   });
 
   it.each(["", "2026-13-40", "not-a-date"])("an unconfirmed request stays free with requested date %j", (requestedDate) => {

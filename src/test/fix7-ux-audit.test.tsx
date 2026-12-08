@@ -128,8 +128,8 @@ describe("fix7 — UX audit fixes", () => {
   });
 
   it("FAQ data: no ungrounded visit-duration claim, and always-free rescheduling", () => {
-    const duration = FAQS.find((f) => f.q === "How long does a visit take?");
-    expect(duration?.a).toContain("A deep or move-in/out clean takes longer.");
+    const duration = FAQS.find((f) => f.q === "When will my cleaner arrive, and how long will the cleaning take?");
+    expect(duration?.a).toContain("your home’s size and the service you choose");
     expect(duration?.a).not.toContain("2–4 hours");
     const cancel = FAQS.find((f) => f.q === "How do I pause or cancel?");
     expect(cancel?.a).toContain("Rescheduling is always free.");

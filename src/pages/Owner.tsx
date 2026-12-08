@@ -1,4 +1,5 @@
 import { OwnerPasskey } from "@/components/OwnerPasskey";
+import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
 import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
@@ -172,6 +173,7 @@ const formatCardBrand = (brand: string): string => {
 const humanActionError = (error: unknown): string => {
   const code = typeof error === "string" ? error : "";
   switch (code) {
+    case "confirmed_window_required": return "Choose a valid arrival start and end time for this date in Atlanta.";
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
     case "report_delivery_in_progress": return "Email delivery is in progress. Refresh the visit in a minute.";
@@ -427,7 +429,8 @@ const Owner = () => {
   useEffect(() => { nextOffsetRef.current = nextOffset; }, [nextOffset]);
   const [filter, setFilter] = useState<OwnerFilter>("attention");
   const [confirmDate, setConfirmDate] = useState("");
-  const [confirmWindow, setConfirmWindow] = useState("");
+  const [windowTimes, setWindowTimes] = useState({ start: "", end: "" });
+  const confirmWindow = confirmedWindowValue(windowTimes);
   const [acting, setActing] = useState("");
   // B3 (extension audit): the owner panel used native window.confirm
   // for every dangerous action — in the user's real Chrome that blocks
@@ -810,7 +813,7 @@ const Owner = () => {
     // defaults to the proposed date — the owner no longer re-types it
     // from the banner above (re-typing invited a wrong-date confirm).
     setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? ""));
-    setConfirmWindow(v.window ?? "");
+    setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" });
     try {
       const j: OwnerDetail = loaded ?? await fetch(`/api/owner?view=detail&visit_id=${v.id}`, { headers: headers() }).then(r => r.json());
       if (!isCurrentVisit(v.id, visitEpoch)) return;
@@ -1394,7 +1397,7 @@ const Owner = () => {
 
   if (!token && verifyingLogin) {
     return (
-      <div className="min-h-screen bg-background px-4 py-16">
+      <div className="page-shell min-h-screen bg-background px-4 pb-16">
         <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
         <div className="max-w-sm mx-auto text-center">
           <h1 className="font-heading text-3xl font-bold mb-4">Owner view</h1>
@@ -1406,7 +1409,7 @@ const Owner = () => {
 
   if (!token) {
     return (
-      <div className="min-h-screen bg-background px-4 py-16">
+      <div className="page-shell min-h-screen bg-background px-4 pb-16">
         <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
         <div className="max-w-sm mx-auto text-center">
           <h1 className="font-heading text-3xl font-bold mb-4">Owner view</h1>
@@ -1442,7 +1445,7 @@ const Owner = () => {
 
   if (requestedVisitId && !selected) {
     return (
-      <main className="min-h-screen bg-background px-4 py-16">
+      <main className="page-shell min-h-screen bg-background px-4 pb-16">
         <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
         <div className="max-w-sm mx-auto">
           <h1 className="font-heading text-3xl font-bold mb-4">Cleaning request</h1>
@@ -2527,7 +2530,7 @@ const Owner = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
-                      <Button variant="outline" size="sm" onClick={() => { setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? "")); setConfirmWindow(v.window ?? ""); setScheduleEditing(true); }}>
+                      <Button variant="outline" size="sm" onClick={() => { setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? "")); setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" }); setScheduleEditing(true); }}>
                         Change
                       </Button>
                     </div>
@@ -2583,7 +2586,16 @@ const Owner = () => {
                     )}
                     <div className="flex flex-wrap gap-2">
                       <input type="date" aria-label="Confirmed visit date" className="border border-border rounded-lg px-3 py-2 bg-background text-sm" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />
-                      <input type="text" aria-label="Atlanta arrival window" className="border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Window, e.g. 8–10 AM" value={confirmWindow} onChange={(e) => setConfirmWindow(e.target.value)} />
+                      <fieldset className="flex flex-wrap gap-2">
+                        <legend className="text-sm font-medium">Arrival window (Atlanta time)</legend>
+                        <label className="text-sm">From
+                          <input type="time" aria-label="Arrival start" value={windowTimes.start} onChange={(e) => setWindowTimes({ ...windowTimes, start: e.target.value })} className="block rounded-lg border border-border bg-background px-3 py-2" />
+                        </label>
+                        <label className="text-sm">To
+                          <input type="time" aria-label="Arrival end" value={windowTimes.end} onChange={(e) => setWindowTimes({ ...windowTimes, end: e.target.value })} className="block rounded-lg border border-border bg-background px-3 py-2" />
+                        </label>
+                        {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="w-full text-sm text-destructive">Choose an end time after the start time.</p>}
+                      </fieldset>
                       {!assigned ? (
                         <Button variant="hero" disabled={acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
@@ -3006,6 +3018,11 @@ const Owner = () => {
                   it now lives in "More actions" above, so the invitation
                   is still one tap away when a next visit is actually
                   wanted, instead of sitting on every paid card. */}
+              {v.status === "cancelled" && events.some(e => e.event === "visit_cancelled" && e.detail?.review_arrival_window === true) && (
+                <p className="mb-4 rounded-lg border border-border p-4 text-sm">
+                  Review the original confirmation. Its arrival time could not be verified, so no cancellation fee was recorded.
+                </p>
+              )}
               {/* F. Activity — collapsed by default */}
               <details className="rounded-xl border border-border bg-card p-4 mb-4">
                 <summary className="font-semibold cursor-pointer">Activity</summary>

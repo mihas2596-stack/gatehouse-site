@@ -52,9 +52,10 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
     a: "Cleans are done by independent cleaning professionals, matched to your home by Gatehouse after a phone screening. Before your visit, your visit page shows your cleaner's name (and a photo when they've agreed to share one). If your cleaner ever changes, we tell you before the visit.",
   },
   {
-    q: "How long does a visit take?",
+    q: "When will my cleaner arrive, and how long will the cleaning take?",
     group: "Booking",
-    a: "We book your visit in an arrival window — morning (7–11 AM), midday (11 AM–2 PM) or afternoon (2–5 PM), Atlanta time. Your cleaner arrives within that window and works through the full room-by-room checklist for your home. A deep or move-in/out clean takes longer.",
+    a: "Your confirmation shows your cleaner’s arrival window in Atlanta time. The cleaning itself can take longer than that window. It depends on your home’s size and the service you choose.",
+    link: { href: "/contact", label: "Ask for a time estimate" },
   },
   {
     q: "What isn't included in a visit?",

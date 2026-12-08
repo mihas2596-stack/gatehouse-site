@@ -3,7 +3,7 @@ import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/
 
 const Privacy = () => {
   return (
-    <div className="page-shell">
+    <div className="page-shell [&_a]:[overflow-wrap:anywhere]">
       <SEO
         title="Privacy Policy | Gatehouse Home Cleaning"
         description="How Gatehouse Home Cleaning collects, uses and keeps your information, photos of your home and payment details."

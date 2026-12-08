@@ -1,3 +1,4 @@
+import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
 import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_delivery.js";
@@ -46,7 +47,7 @@ import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 import { emailDate, emailArrivalWindow, emailDocument, emailReviewDeadline, reportEmail } from "./_email_copy.js";
 import { ownerNotificationEmail, ownerRequestEmailBody } from "./_owner_email.js";
 import { paymentBasis, issueStateFrom, clientApprovedEvent, latestIssueDecision } from "./_payment_basis.js";
-import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
+import { activeVisitConfirmation, atlantaArrivalMs, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
 import { reconcileIntent, confirmIntent, getIntent, searchIntents, verifyIntentForObligation, type FoundIntent } from "./_payment_intent.js";
 import { chargeVisit } from "./_payment_obligation.js";
 import { listCustomerCards } from "./card-status.js";
@@ -1296,6 +1297,15 @@ async function sendConfirmationEmail(args: {
   }
 }
 
+function validArrivalWindow(date: string, value: string): boolean {
+  const range = parseArrivalWindow(value);
+  if (!range) return false;
+  return [range.start, range.end].every((clock) => {
+    const [hour, minute] = clock.split(":").map(Number);
+    return Number.isFinite(atlantaArrivalMs(date, hour * 60 + minute));
+  });
+}
+
 export default async function handler(req: Req, res: Res) {
   const origin = req.headers["origin"];
   if (origin && !isAllowedOrigin(origin, ALLOWED_ORIGINS)) {
@@ -1563,7 +1573,7 @@ export default async function handler(req: Req, res: Res) {
       const schedule = await loadCancellationJournal(visit.id);
       if (!schedule.ok) return json(503, { ok: false, error: "db_unreadable" });
       const requestedBy = parsed.data.cancellation_requested_by ?? "unspecified";
-      const { confirmed, feeCents: clientFee } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
+      const { confirmed, feeCents: clientFee, review } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
       const fee = requestedBy === "client" ? clientFee : 0;
       const expected = parsed.data.expected_fee_cents;
       if (fee > (expected ?? 0)) {
@@ -1611,7 +1621,7 @@ export default async function handler(req: Req, res: Res) {
         }
         return json(503, { ok: false, error: "cancellation_not_saved" });
       }
-      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, fee_cents: fee, confirmed_at_cancellation: confirmed });
+      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
       if (!journaled) {
         await dbUpdateCount("gh_visits", `id=eq.${visit.id}&status=eq.cancelled`, { status: rowStatus });
         return json(503, { ok: false, error: "cancellation_not_saved" });
@@ -2195,6 +2205,7 @@ export default async function handler(req: Req, res: Res) {
       if (!Number.isFinite(visitDateStartNYMs(date))) {
         return json(400, { ok: false, error: "invalid_date" });
       }
+      if (!validArrivalWindow(date, win)) return json(400, { ok: false, error: "confirmed_window_required" });
       const cleanerName = (row?.cleaner_name ?? meta["gh_cleaner_name"] ?? "").trim();
       if (!cleanerName) {
         return json(400, { ok: false, error: "cleaner_required" });
@@ -2339,7 +2350,7 @@ export default async function handler(req: Req, res: Res) {
         }
       }
       if (row) {
-        await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, window: win, ...(repair ? { repair: true } : {}) });
+        await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, ...arrivalWindowDetail(win), ...(repair ? { repair: true } : {}) });
         await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
       }
       log("confirm", { booking: bookingId, emailSent, already: false });
@@ -2373,6 +2384,7 @@ export default async function handler(req: Req, res: Res) {
       // calendar dates ("2026-02-30", "2026-13-40") — a real calendar
       // date is required (same rule as confirm).
       if (!Number.isFinite(visitDateStartNYMs(date))) return json(400, { ok: false, error: "invalid_date" });
+      if (!validArrivalWindow(date, win)) return json(400, { ok: false, error: "confirmed_window_required" });
       const roster = await findRosterCleaner(cleanerId);
       if (!roster) return json(404, { ok: false, error: "cleaner_not_found" });
       if (!roster.active) return json(409, { ok: false, error: "cleaner_inactive" });
@@ -2573,7 +2585,7 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
-      await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, window: win, ...(repair ? { repair: true } : {}) });
+      await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, ...arrivalWindowDetail(win), ...(repair ? { repair: true } : {}) });
       await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
       log("assign_confirm", { booking: bookingId, cleaner: name, emailSent, already: false });
       return json(200, {
