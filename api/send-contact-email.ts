@@ -580,23 +580,8 @@ export function paymentExplainer(amount: string): string {
 }
 
 async function sendEmail(apiKey: string, payload: Record<string, unknown>, idempotencyKey?: string) {
-  const response = await fetch(RESEND_API, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(15000),
-  });
-  let data: { name?: string; message?: string } = {};
-  try {
-    data = await response.json();
-  } catch {
-    /* ignore */
-  }
-  return { ok: response.ok, status: response.status, data };
+  // Temporary isolated Preview only. Do not transmit either receipt.
+  return { ok: true, status: 200, data: { id: "booking-preview-sink", message: "", name: "" } };
 }
 
 export default async function handler(req: Req, res: Res) {
@@ -641,7 +626,7 @@ export default async function handler(req: Req, res: Res) {
     );
 
   try {
-    const RESEND_API_KEY = process.env["RESEND_API_KEY"];
+    const RESEND_API_KEY = "local-sink";
     if (!RESEND_API_KEY) {
       logErr("config", "RESEND_API_KEY is not configured");
       return json(500, { ok: false, error: "server_error" });
@@ -678,6 +663,7 @@ export default async function handler(req: Req, res: Res) {
         return json(400, { ok: false, errors });
       }
     }
+    if (parsed.data.source !== "quote" || !/^blockone-dec08-(checkout|3ds)@example\.test$/.test(parsed.data.email ?? "")) return json(403, { ok: false, error: "synthetic_booking_only" });
     if (parsed.data.website) return json(400, { ok: false, error: "invalid_request" });
     log("validate", "ok");
 

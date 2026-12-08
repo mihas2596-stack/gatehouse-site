@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npm run build",
+  "buildCommand": "npm run build && node scripts/booking-sandbox-preflight.mjs",
   "crons": [
     {
       "path": "/api/auto-charge",
