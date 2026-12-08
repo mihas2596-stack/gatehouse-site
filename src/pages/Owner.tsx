@@ -1,3 +1,4 @@
+import { OwnerPasskey } from "@/components/OwnerPasskey";
 import VisitGuide from "@/components/VisitGuide";
 import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
@@ -356,8 +357,10 @@ const Owner = () => {
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const [verifyingLogin, setVerifyingLogin] = useState(false);
-  const [tokenInput, setTokenInput] = useState("");
-  const [showTokenForm, setShowTokenForm] = useState(false);
+  const rememberSession = useCallback((session: string) => {
+    try { localStorage.setItem("gh_owner_session", session); sessionStorage.removeItem("gh_owner_session"); sessionStorage.removeItem("gh_admin_token"); } catch { /* The current tab can still sign in. */ }
+    setToken(session);
+  }, []);
   const [linkStatus, setLinkStatus] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const [visits, setVisits] = useState<Visit[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
@@ -511,32 +514,36 @@ const Owner = () => {
   // session, stored in localStorage. The token is stripped from
   // the URL right away so it does not linger in the address bar.
   useEffect(() => {
-    const url = new URL(window.location.href);
-    const ol = new URLSearchParams(url.hash.slice(1)).get("ol") || url.searchParams.get("ol");
-    if (!ol) return;
-    url.hash = "";
-    url.searchParams.delete("ol");
-    window.history.replaceState(window.history.state, "", url);
-    // While the emailed link verifies, show a waiting state — never the
-    // login form, which reads as "login failed" on a slow connection.
-    setVerifyingLogin(true);
-    fetch("/api/owner-auth", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "verify", ol }),
-    })
-      .then((r) => r.json())
-      .then((j) => {
-        setVerifyingLogin(false);
-        if (j?.ok && typeof j.session === "string") {
-          try { localStorage.setItem("gh_owner_session", j.session); sessionStorage.removeItem("gh_owner_session"); } catch { /* storage unavailable */ }
-          setToken(j.session);
-        } else {
-          setError("This login link is invalid or expired — request a new one below.");
-        }
+    const verifyLink = () => {
+      const url = new URL(window.location.href);
+      const ol = new URLSearchParams(url.hash.slice(1)).get("ol") || url.searchParams.get("ol");
+      if (!ol) return;
+      url.hash = "";
+      url.searchParams.delete("ol");
+      window.history.replaceState(window.history.state, "", url);
+      // While the emailed link verifies, show a waiting state — never the
+      // login form, which reads as "login failed" on a slow connection.
+      setVerifyingLogin(true);
+      fetch("/api/owner-auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "verify", ol }),
       })
-      .catch(() => { setVerifyingLogin(false); setError("Couldn't verify this login link — request a new one below."); });
-  }, []);
+        .then((r) => r.json())
+        .then((j) => {
+          setVerifyingLogin(false);
+          if (j?.ok && typeof j.session === "string") {
+            rememberSession(j.session);
+          } else {
+            setError("This login link is invalid or expired — request a new one below.");
+          }
+        })
+        .catch(() => { setVerifyingLogin(false); setError("Couldn't verify this login link — request a new one below."); });
+    };
+    verifyLink();
+    window.addEventListener("hashchange", verifyLink);
+    return () => window.removeEventListener("hashchange", verifyLink);
+  }, [rememberSession]);
 
   const clearSession = useCallback(() => {
     try { localStorage.removeItem("gh_owner_session"); sessionStorage.removeItem("gh_owner_session"); sessionStorage.removeItem("gh_admin_token"); } catch { /* storage unavailable */ }
@@ -544,6 +551,8 @@ const Owner = () => {
     selectedIdRef.current = null;
     visitEpochRef.current++;
     setToken("");
+    setLinkStatus("idle");
+    setError("");
     setSelected(null);
     setRoster([]);
     setRosterLoaded(false);
@@ -572,7 +581,7 @@ const Owner = () => {
         if (j.error === "unauthorized") {
           clearSession();
         }
-        if (!silent) setError(j.error === "unauthorized" ? "Login expired or rejected — request a new login link or re-enter the admin token." : j.error === "db_not_configured" ? "Database isn't connected yet (SUPABASE env vars missing)." : "Couldn't load visits.");
+        if (!silent) setError(j.error === "unauthorized" ? "Please sign in again to open your visits." : j.error === "db_not_configured" ? "Database isn't connected yet (SUPABASE env vars missing)." : "Couldn't load visits.");
         return null;
       } else {
         setVisits(j.visits ?? []);
@@ -1401,8 +1410,9 @@ const Owner = () => {
         <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
         <div className="max-w-sm mx-auto text-center">
           <h1 className="font-heading text-3xl font-bold mb-4">Owner view</h1>
-          <p className="text-sm text-muted-foreground mb-4">{requestedVisitId ? "Sign in by email to open this request." : "Get a login link by email — no key needed."}</p>
+          <p className="text-sm text-muted-foreground mb-4">{requestedVisitId ? "Sign in to open this request." : "This browser remembers you for 30 days. For your first sign-in, use your owner email."}</p>
           {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
+          <OwnerPasskey onSignIn={rememberSession} />
           <Button
             variant="hero"
             className="w-full"
@@ -1416,44 +1426,14 @@ const Owner = () => {
                   setLinkStatus("sent");
                   return;
                 }
-              } catch { /* The token form is available when email sign-in fails. */ }
+              } catch { /* Show the retry message below. */ }
               setLinkStatus("failed");
-              setShowTokenForm(true);
             }}
           >
             {linkStatus === "sending" ? "Sending sign-in link…" : "Send login link to my email"}
           </Button>
           {linkStatus === "sent" && <p className="text-sm mt-3" role="status">Check the owner inbox for a login link. If you requested one in the last 5 minutes, use that email and reopen your request.</p>}
-          {linkStatus === "failed" && <p className="text-sm text-destructive mt-3" role="alert">We couldn’t send the sign-in link. Use your admin token or try email again.</p>}
-          {!showTokenForm ? (
-            <button type="button" className="text-sm underline text-muted-foreground mt-4" onClick={() => setShowTokenForm(true)}>
-              Use admin token instead
-            </button>
-          ) : (
-            <div className="mt-4">
-              <input
-                type="password"
-                className="w-full border border-border rounded-lg px-3 py-2 mb-3 bg-background"
-                value={tokenInput}
-                onChange={(e) => setTokenInput(e.target.value)}
-                aria-label="Admin token"
-                placeholder="ADMIN_TOKEN"
-              />
-              <Button
-                variant="outline"
-                className="w-full"
-                onClick={() => {
-                  sessionStorage.setItem("gh_admin_token", tokenInput.trim());
-                  setToken(tokenInput.trim());
-                }}
-              >
-                Open with admin token
-              </Button>
-              <button type="button" className="text-sm underline text-muted-foreground mt-3" onClick={() => setShowTokenForm(false)}>
-                Back to email login
-              </button>
-            </div>
-          )}
+          {linkStatus === "failed" && <p className="text-sm text-destructive mt-3" role="alert">We couldn’t send the sign-in link. Please try again in a few minutes.</p>}
         </div>
       </div>
     );
@@ -1546,6 +1526,8 @@ const Owner = () => {
             <RefreshCw className="w-4 h-4 mr-1" /> Refresh
           </Button>
         </div>
+        <OwnerPasskey key={token} session={token} onSignIn={rememberSession} />
+        <button type="button" className="text-sm underline" onClick={clearSession}>Sign out</button>
         {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
         {loading && visits.length > 0 && <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
         <div className={selected ? "lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-6 lg:items-start" : ""}>

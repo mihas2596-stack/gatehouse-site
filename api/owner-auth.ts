@@ -85,6 +85,10 @@ export default async function handler(req: Req, res: Res) {
   const RESEND_API_KEY = process.env["RESEND_API_KEY"] ?? "";
   const body = (req.body ?? {}) as Record<string, unknown>;
   const action = typeof body["action"] === "string" ? (body["action"] as string) : "send";
+  if (["register_begin", "register_finish", "signin_begin", "signin_finish"].includes(action)) {
+    const { ownerPasskey } = await import("./_owner_passkey.js");
+    return ownerPasskey(req, res, body, ADMIN_TOKEN);
+  }
   if (action === "verify") {
     if (!ADMIN_TOKEN) return json(500, { ok: false, error: "server_error" });
     const ol = typeof body["ol"] === "string" ? (body["ol"] as string) : "";
