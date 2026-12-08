@@ -170,9 +170,11 @@ const formatCardBrand = (brand: string): string => {
 // ones to plain language. Unknown codes fall back to a generic line
 // (the raw code is never shown: it means nothing to the owner and
 // reads as a crash).
-const humanActionError = (error: unknown): string => {
+const humanActionError = (error: unknown, recleanBy?: unknown): string => {
   const code = typeof error === "string" ? error : "";
   switch (code) {
+    case "invalid_reclean_date": return "Choose today or a later date in Atlanta.";
+    case "reclean_date_too_late": return typeof recleanBy === "string" ? `Choose a re-clean date on or before ${fmtDateET(recleanBy)}.` : "Choose a date within this visit’s re-clean window.";
     case "confirmed_window_required": return "Choose a valid arrival start and end time for this date in Atlanta.";
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
@@ -953,7 +955,7 @@ const Owner = () => {
           ? `${label}: the email was sent, but saving its delivery record failed. Retry the action to complete the record — no second email will go out.`
           : j["issue_blocked"] === true
             ? "Automatic charging is blocked for this visit, but the activity record could not be saved. No confirmation email was sent. Refresh the visit before retrying."
-            : `${label}: ${humanActionError(j.error)}${j["report_status"] ? ` (report: ${String(j["report_status"])})` : ""}`);
+            : `${label}: ${humanActionError(j.error, j.reclean_by)}${j["report_status"] ? ` (report: ${String(j["report_status"])})` : ""}`);
         await reloadOpenVisit();
       }
     } catch {

@@ -1,3 +1,4 @@
+import { RECLEAN_PROMISE } from "@/config/reclean";
 import SEO from "@/components/SEO";
 import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 
@@ -22,7 +23,7 @@ const Terms = () => {
         <p className="mb-6 font-semibold">
           Effective Date: May 15, 2026
           <br />
-          Last Updated: December 5, 2026
+          Last Updated: December 8, 2026
         </p>
 
         <p className="mb-8">
@@ -166,7 +167,7 @@ const Terms = () => {
 
         <h2 id="terms-7" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">7. Service Concerns</h2>
         <p className="mb-8">
-          Missed something on the checklist? Report it within 24 hours after your photo report is sent: tap &quot;Report an issue&quot; on your report page — that blocks the automatic charge — or email us with a photo. Damage claims by email follow Section 10.2 (48 hours). We fix missed checklist items free within 72 hours after you report the issue.
+          Missed something on the checklist? Report it within 24 hours after your photo report is sent: tap &quot;Report an issue&quot; on your report page — that blocks the automatic charge — or email us with a photo. Damage claims by email follow Section 10.2 (48 hours). {RECLEAN_PROMISE} We count Monday through Friday in Atlanta, starting with the first weekday after your report. Bookings made under earlier terms keep their original re-clean deadline.
         </p>
 
         <h2 id="terms-8" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">8. Client Responsibilities</h2>

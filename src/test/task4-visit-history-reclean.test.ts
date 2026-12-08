@@ -355,6 +355,41 @@ describe("task4: re-clean is stored on the row (own date, cleaner, status)", () 
     expect(rows[0]["reclean_date"]).toBeUndefined();
   });
 
+  it.each([
+    ["resolve", "2026-12-16", 200],
+    ["issue_arrange_reclean", "2026-12-16", 200],
+    ["resolve", "2026-12-17", 409],
+    ["issue_arrange_reclean", "2026-12-17", 409],
+  ])("new terms: %s enforces the Wednesday deadline for a Friday issue (%s)", async (action, date, status) => {
+    const fridayNight = "2026-12-12T04:30:00Z"; // Friday at 11:30 p.m. in Atlanta.
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(fridayNight));
+    events = [
+      ev("visit_created", { terms_version: "2026-12-08" }, "2026-12-09T16:00:00Z"),
+      ev("issue_opened", {}, fridayNight, "client"),
+      ...Array.from({length: 61}, () => ev("owner_note", {}, "2026-12-12T04:40:00Z")),
+    ];
+    const r = await callOwner({ action, reclean_date: date, resolution: "We'll return for the missed area." });
+    expect(r.code).toBe(status);
+    if (status === 200) {
+      expect(rows[0]["reclean_date"]).toBe(date);
+    } else {
+      expect(r.body["error"]).toBe("reclean_date_too_late");
+      expect(r.body["reclean_by"]).toBe("2026-12-17T04:59:59.999Z");
+      expect(rows[0]["issue_open"]).toBe(true);
+      expect(rows[0]["reclean_date"]).toBeUndefined();
+    }
+  });
+
+  it("a booking made under the earlier terms keeps its 72-hour deadline", async () => {
+    const friday = "2026-12-11T16:00:00Z";
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(friday));
+    events = [ev("visit_created", {}, "2026-12-01T16:00:00Z"), ev("issue_opened", {}, friday)];
+    const r = await callOwner({ action: "issue_arrange_reclean", reclean_date: "2026-12-16", resolution: "We'll return." });
+    expect(r.code).toBe(409);
+    expect(r.body["reclean_by"]).toBe("2026-12-14T16:00:00.000Z");
+    expect(rows[0]["issue_open"]).toBe(true);
+  });
+
   it("arranging a re-clean with a different cleaner updates reclean_cleaner and rotates the link", async () => {
     const token = tokenFor();
     const oldHash = rows[0]["cleaner_token_hash"];

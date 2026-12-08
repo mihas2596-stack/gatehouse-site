@@ -1,3 +1,4 @@
+import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
@@ -1002,38 +1003,34 @@ function latestCurrentReminder(events: BookingEvent[]): BookingEvent | null {
 const evStr = (ev: BookingEvent | null, key: string): string =>
   ev && typeof ev.detail?.[key] === "string" ? (ev.detail[key] as string) : "";
 
-// Task 4 (12.11.2026) / C26 / Terms §7: the agreed re-clean date is
-// validated, not stored verbatim — YYYY-MM-DD, a real calendar date,
-// not in the past, and within 72h of the issue being reported
-// (issue_opened event). Without an issue_opened anchor (legacy rows)
-// only format/past are enforced — the 72h check cannot be computed
-// and fails open, never closed. Shared by `resolve` and
-// `issue_arrange_reclean` so both flows enforce the same window.
+// A booking keeps the terms its client saw. Older forms and bookings have no version.
 function validateRecleanDate(
-  recleanRaw: string,
+  date: string,
   events: BookingEvent[],
 ): { ok: true; date: string } | { ok: false; error: string; reclean_by?: string } {
-  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(recleanRaw);
-  const d = dm ? new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]))) : null;
-  const realDate =
-    d !== null &&
-    dm !== null &&
-    d.getUTCFullYear() === Number(dm[1]) &&
-    d.getUTCMonth() === Number(dm[2]) - 1 &&
-    d.getUTCDate() === Number(dm[3]);
-  const todayUtc = new Date();
-  todayUtc.setUTCHours(0, 0, 0, 0);
-  if (!realDate || (d !== null && d.getTime() < todayUtc.getTime())) {
+  const visitStart = visitDateStartNYMs(date);
+  if (!Number.isFinite(visitStart) || date < todayInNewYork(Date.now())) {
     return { ok: false, error: "invalid_reclean_date" };
   }
-  const openedEv = latestEvent(events, "issue_opened");
-  if (openedEv && d !== null) {
-    const recleanByMs = Date.parse(openedEv.created_at) + 72 * 3600 * 1000;
-    if (Number.isFinite(recleanByMs) && d.getTime() > recleanByMs) {
-      return { ok: false, error: "reclean_date_too_late", reclean_by: new Date(recleanByMs).toISOString() };
+  const opened = Date.parse(latestEvent(events, "issue_opened")?.created_at ?? "");
+  if (!Number.isFinite(opened)) return { ok: true, date };
+
+  let deadline = opened + 72 * 3600 * 1000;
+  const version = latestEvent(events, "visit_created")?.detail?.["terms_version"];
+  if (version === RECLEAN_TERMS_VERSION) {
+    // Use a UTC calendar to count Atlanta dates across weekends and DST changes.
+    const day = new Date(todayInNewYork(opened) + "T00:00:00Z");
+    let remaining = 3;
+    while (remaining > 0) {
+      day.setUTCDate(day.getUTCDate() + 1);
+      if (day.getUTCDay() !== 0 && day.getUTCDay() !== 6) remaining--;
     }
+    day.setUTCDate(day.getUTCDate() + 1);
+    deadline = visitDateStartNYMs(day.toISOString().slice(0, 10)) - 1;
   }
-  return { ok: true, date: recleanRaw };
+  return visitStart > deadline
+    ? { ok: false, error: "reclean_date_too_late", reclean_by: new Date(deadline).toISOString() }
+    : { ok: true, date };
 }
 export async function bookingEmailContact(bookingId: string, email: string, name: string): Promise<{ email: string; name: string }> {
   if (!dbConfigured()) return { email, name };
@@ -2007,6 +2004,16 @@ export default async function handler(req: Req, res: Res) {
         return json(502, { ok: false, error: "db_unreadable" });
       }
       events = evRes.events;
+      if (parsed.data.reclean_date && (action === "resolve" || action === "issue_arrange_reclean") && events.length >= 60) {
+        // The general timeline is capped. Retrieve missing policy anchors directly on long bookings.
+        for (const event of ["visit_created", "issue_opened"]) {
+          if (latestEvent(events, event)) continue;
+          const history = await dbSelectStrict<BookingEvent>("gh_events",
+            `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.${event}&order=created_at.desc&limit=1`);
+          if (!history.ok) return json(502, { ok: false, error: "db_unreadable" });
+          events.push(...history.rows);
+        }
+      }
     }
     let customer = boundCustomer;
     // C13: the visit row's own stripe_customer_id, where present, is
@@ -2760,9 +2767,7 @@ export default async function handler(req: Req, res: Res) {
         logErr("resolve", `blocked: no open issue (shared state=${state})`);
         return json(409, { ok: false, error: "nothing_to_resolve" });
       }
-      // C26 / Terms §7: "We fix missed checklist items free within 72
-      // hours after you report the issue." The agreed re-clean date is
-      // therefore validated, not stored verbatim (see validateRecleanDate).
+      // Both owner actions enforce the re-clean terms accepted for this booking.
       const recleanRaw = (parsed.data.reclean_date ?? "").trim();
       if (recleanRaw) {
         const checked = validateRecleanDate(recleanRaw, events);
@@ -2940,7 +2945,7 @@ export default async function handler(req: Req, res: Res) {
       }
       // Task 4: Arrange re-clean may carry the agreed date (and an
       // optional different cleaner). Validated like `resolve` — same
-      // 72h window — and recorded on the row, not journal-only.
+      // booking-specific deadline — and recorded on the row, not journal-only.
       // Without a date the re-clean is arranged date-less, as before.
       const recleanRaw = decision === "reclean" ? (parsed.data.reclean_date ?? "").trim() : "";
       let recleanCleanerId: string | null = null;
