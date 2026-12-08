@@ -36,7 +36,7 @@ const open = () => render(<HelmetProvider><Owner /></HelmetProvider>);
 
 describe("owner login and visit switching", () => {
   it.each(["email service rejection", "network interruption"])(
-    "opens token sign-in when email fails due to %s", async (failure) => {
+    "offers an email retry when sign-in fails due to %s", async (failure) => {
       const normal = vi.mocked(fetch).getMockImplementation()!;
       const authorization: string[] = [];
       vi.mocked(fetch).mockImplementation(async (url, init) => {
@@ -52,21 +52,19 @@ describe("owner login and visit switching", () => {
       open();
       fireEvent.click(await screen.findByRole("button", { name: "Send login link to my email" }));
       expect(await screen.findByRole("alert")).toHaveTextContent("We couldn’t send the sign-in link");
-      const token = screen.getByLabelText("Admin token");
-      fireEvent.change(token, { target: { value: "fixture-admin-token" } });
-      fireEvent.click(screen.getByRole("button", { name: "Open with admin token" }));
-      expect(await screen.findByRole("button", { name: "All visits (2)" })).toBeInTheDocument();
-      expect(authorization).toEqual(["Bearer fixture-admin-token"]);
+      expect(screen.queryByLabelText("Admin token")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Send login link to my email" })).toBeEnabled();
+      expect(authorization).toEqual([]);
     },
   );
 
-  it("keeps token sign-in available during a pending email request", async () => {
+  it("prevents a duplicate pending email request", async () => {
     let finishEmailRequest!: (response: Response) => void;
     vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { finishEmailRequest = resolve; }));
     open();
     fireEvent.click(await screen.findByRole("button", { name: "Send login link to my email" }));
     expect(screen.getByRole("button", { name: "Sending sign-in link…" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Use admin token instead" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /admin token/i })).not.toBeInTheDocument();
     await act(async () => finishEmailRequest({ ok: true, json: async () => ({ ok: true }) } as Response));
     expect(screen.getByRole("status")).toHaveTextContent("Check the owner inbox");
     expect(screen.getByRole("button", { name: "Send login link to my email" })).toBeEnabled();

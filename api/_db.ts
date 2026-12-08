@@ -450,3 +450,14 @@ export function tokenHashEquals(a: string, b: string): boolean {
   const bb = Buffer.from(b);
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
+
+// gh_events has no updated_at column. Compare the previous signature count
+// so concurrent assertions cannot roll the authenticator counter backwards.
+export async function advanceOwnerPasskeyCounter(match: string, previous: number, detail: Record<string, unknown>) {
+  const cfg = dbConfig();
+  if (!cfg) return false;
+  const r = await rest(cfg, "gh_events?" + match + "&detail->>counter=eq." + previous + "&select=id", {
+    method: "PATCH", body: JSON.stringify({detail}), prefer: "return=representation",
+  });
+  return r.ok && Array.isArray(r.data) && r.data.length === 1;
+}
