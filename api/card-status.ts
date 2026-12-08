@@ -598,6 +598,8 @@ function isBookingCardCustomer(customer: StripeCustomerLite, bookingId: string, 
 }
 
 export default async function handler(req: Req, res: Res) {
+  // QA Preview: card-status can also send receipts after the Stripe redirect.
+  delete process.env.RESEND_API_KEY;
   const origin = req.headers["origin"];
   const headers: Record<string, string> = { Vary: "Origin" };
   const o = Array.isArray(origin) ? origin[0] : origin;
