@@ -237,7 +237,7 @@ async function preflight(){
   origin = `https://${process.env.VERCEL_URL ?? ""}`;
   ensure(/^https:\/\/gatehouse-site-[A-Za-z0-9-]+\.vercel\.app$/.test(origin), "known_preview_origin_required");
   globalThis.fetch = guardedFetch;
-  process.env.OWNER_NOTIFICATION_EMAIL = `${run}-owner@example.test`;
+  process.env.OWNER_NOTIFICATION_EMAIL = "full-visit-owner@example.test";
   process.env.RESEND_API_KEY = "readiness_local_sink_never_transmitted";
   const balance = await stripe("/balance");
   ensure(balance.livemode === false, "stripe_live_mode_refused");
@@ -368,7 +368,9 @@ async function runBrowser(fs:Fixture[]){
         return r.fulfill({status:rr.status,headers:{"content-type":rr.headers.get("content-type")||"image/jpeg","access-control-allow-origin":base},body:Buffer.from(await rr.arrayBuffer())});
       }return r.abort();
     });
-    const page=await ctx.newPage();page.setDefaultTimeout(14500);return page;
+    const page=await ctx.newPage();
+    if(globalThis.Date!==realDate) await page.clock.setFixedTime(new realDate(testDate+"T17:00:00Z"));
+    page.setDefaultTimeout(14500);return page;
   }
   try{
     phase("owner_email_signin");
@@ -425,7 +427,10 @@ async function runBrowser(fs:Fixture[]){
           await panel.getByAltText(room.name+" after",{exact:true}).first().waitFor();
         }
         phase(f.label+"_cleaner_submit");
-        await worker.getByRole("button",{name:"Finish & send report"}).click();
+        const finish=worker.getByRole("button",{name:"Finish & send report"});
+        await waitFor(async()=>finish.isEnabled(),"cleaner_form_not_ready");
+        await finish.click();
+        phase(f.label+"_cleaner_submit_receipt");
         await worker.getByText(/Report published|waiting for the owner to review/i).first().waitFor();
         row=await readRow(f);
         if(row.report_status==="submitted"){
