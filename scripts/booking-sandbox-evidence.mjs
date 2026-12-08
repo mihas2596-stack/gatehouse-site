@@ -42,4 +42,9 @@ const evidence = {
 };
 assert.ok(!methods.has_more && !charges.has_more && !sessions.has_more, "Incomplete evidence");
 console.log("Synthetic booking evidence", JSON.stringify(evidence));
+assert.equal(evidence.savedCards, 1, "Exactly one saved card");
+assert.equal(evidence.charges, 0, "No charges at booking");
+assert.equal(evidence.completedSetupSessions, 1, "Exactly one completed hosted setup");
+assert.equal(evidence.confirmedVisits, 0, "Requested date remains unconfirmed");
+assert.equal(evidence.savedCardEvents, 1, "Backend verified the card exactly once");
 await writeFile("dist/booking-sandbox-evidence.json", JSON.stringify(evidence));
