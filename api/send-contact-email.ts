@@ -2,6 +2,7 @@ import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
+import { QUOTE_SMS, QUOTE_SMS_TEXT } from "../src/lib/smsDisclosure.js";
 import { z } from "zod";
 import { buildWorkRooms } from "./_work_scope.js";
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent, logEventStrict } from "./_db.js";
@@ -248,6 +249,7 @@ export function bidFromRequestId(requestId: string): string {
 export const NATURAL_DEDUP_WINDOW_MS = 60 * 60 * 1000;
 
 export type VisitDedupRow = {
+  checklist?: { contact_receipt?: string } | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -364,6 +366,58 @@ function verifyBookingLink(
     if (r.ok) return r;
   }
   return verifyBooking(stripeKey, token);
+}
+
+// Bind recovery to the phone and choice that won the visit INSERT. The
+// checklist carries only an opaque, visit-specific MAC, never contact data.
+function contactReceipt(secret: string, booking: string, phone: string, granted: boolean) {
+  return createHmac("sha256", secret).update(JSON.stringify([
+    "booking-contact", booking, phone, QUOTE_SMS.version, granted,
+  ])).digest("hex");
+}
+
+// A request can land on two server instances. Reserve its contact write
+// using the existing (source, event_id) key, separate from Stripe and Resend.
+// Only the reservation goes here. All personal data stays in the visit journal.
+async function saveContactOnce(visitId: string, bookingId: string, phone: string, choice?: boolean) {
+  const match = `visit_id=eq.${encodeURIComponent(visitId)}&event=eq.client_contact&limit=1`;
+  const existing = await dbSelectStrict("gh_events", match);
+  if (!existing.ok || existing.rows.length) return existing.ok;
+  const contact = {
+    visit_id: visitId, booking_id: bookingId, actor: "client", event: "client_contact",
+    detail: {
+      phone,
+      ...(choice !== undefined ? {
+        sms_consent: {
+          granted: choice, source: "/quote", mode: "collect_only",
+          version: QUOTE_SMS.version, text: QUOTE_SMS_TEXT,
+        },
+      } : {}),
+    },
+  };
+  if (choice === undefined) return !!await dbInsert("gh_events", contact);
+
+  const key = { source: "quote_contact", event_id: visitId, event_type: randomUUID() };
+  const filter = `source=eq.quote_contact&event_id=eq.${encodeURIComponent(visitId)}`;
+  if (!await dbInsert("gh_webhook_events", key)) {
+    // A prior worker may have completed between our read and claim, or
+    // crashed. Reclaim only an abandoned reservation, never an active one.
+    const check = await dbSelectStrict("gh_events", match);
+    if (!check.ok || check.rows.length) return check.ok;
+    const cutoff = encodeURIComponent(new Date(Date.now() - 120_000).toISOString());
+    if (!await dbDelete("gh_webhook_events", `${filter}&received_at=lt.${cutoff}`)
+      || !await dbInsert("gh_webhook_events", key)) return false;
+  }
+  let saved = false;
+  try {
+    // A retry may arrive after a failed acknowledgement. Preserve the first choice.
+    const current = await dbSelectStrict("gh_events", match);
+    if (!current.ok) return false;
+    saved = current.rows.length > 0 || !!await dbInsert("gh_events", contact);
+    return saved;
+  } finally {
+    if (!saved) await dbDelete("gh_webhook_events", `${filter}&event_type=eq.${key.event_type}`);
+  }
 }
 
 const _rlHits = new Map<string, number[]>();
@@ -675,6 +729,13 @@ export default async function handler(req: Req, res: Res) {
               ...(!parsed.data.email || !EMAIL_RE.test(parsed.data.email) ? { email: "Enter a valid email, like name@example.com." } : {}),
               ...(!parsed.data.message?.trim() ? { message: "Enter your question." } : {}),
             };
+      if (parsed.data.sms_consent) {
+        if (parsed.data.source !== "quote" || parsed.data.sms_version !== QUOTE_SMS.version) {
+          errors.sms_consent = "Please refresh to review the current text options or uncheck the box to continue without texts.";
+        } else if (!normalizePhone(parsed.data.phone)) {
+          errors.sms_consent = "Enter a valid US mobile number or uncheck the text option.";
+        }
+      }
       if (Object.keys(errors).length) {
         log("validate", { fields: Object.keys(errors) });
         return json(400, { ok: false, errors });
@@ -736,7 +797,7 @@ export default async function handler(req: Req, res: Res) {
     const cutScale = globalTestCutActive();
     let serverRecurring: string | undefined;
     if (isQuote) {
-      if (process.env.VERCEL_ENV === "production" && !dbConfigured()) {
+      if ((process.env.VERCEL_ENV === "production" || parsed.data.sms_consent) && !dbConfigured()) {
         return json(503, { ok: false, error: "booking_save_failed" });
       }
       const signingSecret = process.env["STRIPE_SECRET_KEY"];
@@ -814,6 +875,9 @@ export default async function handler(req: Req, res: Res) {
         });
       }
       needsCustomQuote = !server;
+      if (needsCustomQuote && parsed.data.sms_consent) {
+        return json(400, { ok: false, errors: { sms_consent: "Custom quotes are sent by email. Please refresh and try again." } });
+      }
       const reviewed = parsed.data.reviewed_price_cents;
       const priceChanged = reviewed !== undefined && (!server || Math.round(server.first_total * 100) !== reviewed);
       const priceConflict = () => json(409, { ok: false, errors: { price: "Your price has changed. Refresh this page and review your total before sending your request." } });
@@ -862,7 +926,7 @@ export default async function handler(req: Req, res: Res) {
       bookingId = signed.bid;
       // Visit record (database): one row per visit, created with the
       // booking so the cleaner/owner pipeline has its anchor from the
-      // start. Best-effort — a DB hiccup never fails the booking.
+      // start. Fail closed if the visit or its contact cannot be saved.
       if (dbConfigured()) {
         try {
           const actualService = parsed.data.service_key === "moveinout" ? "Move-in / Move-out cleaning" : server?.first_service === "deep" ? "Deep cleaning" : (service ?? "Standard cleaning");
@@ -920,6 +984,12 @@ export default async function handler(req: Req, res: Res) {
             window: (time ?? "").trim(),
             amountCents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
           };
+          const contactPhone = (phone ?? "").replace(/\D/g, "");
+          const offeredChoice = !needsCustomQuote && parsed.data.sms_version === QUOTE_SMS.version
+            ? parsed.data.sms_consent : undefined;
+          const receiptSecret = bookingLinkSecret(signingSecret);
+          const receipt = offeredChoice === undefined ? undefined
+            : contactReceipt(receiptSecret, bookingId, contactPhone, offeredChoice);
           if (!visitRow) {
             if (priceChanged) return priceConflict();
             // Natural-key dedup (L2): the bid above is new (fresh
@@ -948,8 +1018,8 @@ export default async function handler(req: Req, res: Res) {
             }
             const inserted = await dbInsert<VisitDedupRow>("gh_visits", {
               booking_id: bookingId,
-              ...((process.env.SMS_MODE === "live" || process.env.SMS_MODE === "pilot") && parsed.data.sms_consent && parsed.data.sms_version === "2026-11-23" && normalizePhone(phone)
-                ? { sms_opt_in_phone: normalizePhone(phone) } : {}),
+              // Never populate sms_opt_in_phone here. Its legacy database
+              // trigger enrolls the number and creates outbound Twilio jobs.
               visit_no: 1,
               client_name: (name ?? "").trim() || null,
               client_email: (email ?? "").trim() || null,
@@ -965,7 +1035,7 @@ export default async function handler(req: Req, res: Res) {
               // stored in the row, Stripe metadata, or email.
               access_notes: null,
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
-              checklist: { rooms },
+              checklist: { rooms, ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
               is_test: testScale,
             });
@@ -1022,12 +1092,16 @@ export default async function handler(req: Req, res: Res) {
             visitRowId = visitRow.id;
             // Keep contact with this visit. Older versions only put the phone
             // in the owner email, so neither private portal could read it.
-            const contactPhone = (phone ?? "").replace(/\D/g, "");
             if (contactPhone) {
-              const contacts = await dbSelect("gh_events", `visit_id=eq.${visitRow.id}&event=eq.client_contact&limit=1`);
-              if (contacts.length === 0) {
-                const saved = await dbInsert("gh_events", { visit_id: visitRow.id, booking_id: bookingId, actor: "client", event: "client_contact", detail: { phone: contactPhone } });
-                if (!saved) return json(503, { ok: false, error: "contact_save_failed" });
+              const original = createdByThisCall ? receipt : visitRow.checklist?.contact_receipt;
+              let choice: boolean | undefined;
+              if (original) {
+                if (contactReceipt(receiptSecret, bookingId, contactPhone, true) === original) choice = true;
+                else if (contactReceipt(receiptSecret, bookingId, contactPhone, false) === original) choice = false;
+                else return json(409, { ok: false, errors: { phone: "This request already uses a different phone number. Check your original request before trying again." } });
+              }
+              if (!await saveContactOnce(visitRow.id, bookingId, contactPhone, choice)) {
+                return json(503, { ok: false, error: "contact_save_failed" });
               }
             }
             let needsCreatedEvent = createdByThisCall;

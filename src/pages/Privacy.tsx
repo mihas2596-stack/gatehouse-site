@@ -1,6 +1,8 @@
 import SEO from "@/components/SEO";
 import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 
+const SMS_PRIVACY = "We do not sell or share mobile numbers or SMS opt-in data with third parties or affiliates for marketing or promotional purposes.";
+
 const Privacy = () => {
   return (
     <div className="page-shell [&_a]:[overflow-wrap:anywhere]">
@@ -18,9 +20,12 @@ const Privacy = () => {
         <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-8">
           Privacy Policy
         </h1>
-        <p className="mb-4">Gatehouse Home Cleaning offers optional automated service texts to customers and contractors who opt in. Frequency varies with bookings. Message and data rates may apply. Reply STOP to unsubscribe or HELP for assistance. Consent is optional for booking or working with us. We share mobile numbers and consent information with messaging providers for delivery and opt-out handling. We do not share mobile opt-in information with third parties for their marketing.</p>
+        <p className="mb-4">
+          <strong>Text messages are optional.</strong> {SMS_PRIVACY}{" "}
+          <a href="#privacy-14" className="text-primary underline">How service texts work and how to opt out</a>.
+        </p>
 
-        <p className="mb-6 font-semibold">Last updated December 5, 2026</p>
+        <p className="mb-6 font-semibold">Last updated December 10, 2026</p>
 
         <p className="mb-6">
           This Privacy Notice for Gatehouse Home Cleaning ("we," "us," or "our"), describes how and why we might access, collect, store, use, and/or share ("process") your personal information when you use our services ("Services"), including when you:
@@ -108,6 +113,9 @@ const Privacy = () => {
         <p className="mb-4">
           We collect personal information that you voluntarily provide to us when you express an interest in obtaining information about us or our products and Services. The personal information we collect may include: names, phone numbers, email addresses, mailing addresses. Payment card details are handled by Stripe. Home photos and optional entry instructions are described in sections 15–17.
         </p>
+        <p className="mb-4">
+          When we offer text updates on a booking form, we record your choice with the phone number, request, date, time, source and consent wording. Providing a phone number alone does not sign you up for texts.
+        </p>
         <p className="mb-4 font-semibold">Information automatically collected:</p>
         <p className="mb-4">
           We automatically collect certain information when you visit, use, or navigate the Services, including your IP address, browser and device characteristics, operating system, language preferences, referring URLs, device name, country, and location.
@@ -134,7 +142,8 @@ const Privacy = () => {
           <li>To send administrative information to you.</li>
           <li>To fulfill and manage your orders.</li>
           <li>To protect our Services from fraud.</li>
-          <li>To evaluate and improve our Services, products, marketing, and your experience.</li>
+          <li>To manage your SMS preferences and provide service texts if you opt in. This consent does not cover marketing texts.</li>
+          <li>To evaluate and improve our Services, products, marketing, and your experience. We exclude mobile numbers and SMS consent records from marketing use.</li>
           <li>To identify usage trends.</li>
           <li>To comply with our legal obligations.</li>
         </ul>
@@ -142,8 +151,12 @@ const Privacy = () => {
         <h2 id="privacy-3" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
           3. WHEN AND WITH WHOM DO WE SHARE YOUR PERSONAL INFORMATION?
         </h2>
-        <p className="mb-8">
+        <p className="mb-4">
           We may share your data with the vendors who run our Services: Stripe (payment processing), Supabase (booking and photo storage), Resend (email), and Google (analytics through Google Tag Manager and the map on our Contact page). We may also share or transfer your information in connection with any merger, sale of company assets, financing, or acquisition of all or a portion of our business.
+        </p>
+
+        <p className="mb-8">
+          {SMS_PRIVACY} Messaging providers may process your mobile number and consent information to deliver service texts and handle opt-outs.
         </p>
 
         <h2 id="privacy-4" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
@@ -173,6 +186,7 @@ const Privacy = () => {
         </h2>
         <p className="mb-8">
           We will only keep your personal information for as long as it is necessary for the purposes set out in this Privacy Notice, unless a longer retention period is required by law.
+          {" "}This includes SMS consent records used to document your choice and honor opt-outs.
           {" "}The photo retention periods are described in <a href="#privacy-15" className="text-primary underline">Section 15</a>.
         </p>
 
@@ -180,7 +194,7 @@ const Privacy = () => {
           6. HOW DO WE KEEP YOUR INFORMATION SAFE?
         </h2>
         <p className="mb-8">
-          We have implemented appropriate technical and organizational security measures to protect your personal information. However, no electronic transmission over the Internet can be guaranteed to be 100% secure.
+          We restrict access to SMS consent records and use technical and organizational measures to protect your personal information. However, no electronic transmission over the Internet can be guaranteed to be 100% secure.
         </p>
 
         <h2 id="privacy-7" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
@@ -202,7 +216,7 @@ const Privacy = () => {
           <a href="mailto:hello@gatehousehomecleaning.com" className="text-primary underline">
             hello@gatehousehomecleaning.com
           </a>
-          . You may also unsubscribe from marketing communications at any time by clicking the unsubscribe link in our emails.
+          . To opt out of service texts, reply STOP. You may also unsubscribe from marketing communications at any time by clicking the unsubscribe link in our emails.
         </p>
 
         <h2 id="privacy-9" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
@@ -220,7 +234,7 @@ const Privacy = () => {
         </p>
         <p className="mb-4 font-semibold">Categories of Personal Information We Collect:</p>
         <ul className="list-disc pl-6 mb-4 space-y-1">
-          <li>A. Identifiers (name, email, phone, IP address) — YES</li>
+          <li>A. Identifiers (name, email, phone, IP address) — YES. We also record SMS preferences as described in Section 14.</li>
           <li>B. California Customer Records (name, contact info) — YES</li>
           <li>C. Protected classification characteristics — NO</li>
           <li>D. Commercial information (purchase history) — YES</li>
@@ -284,8 +298,16 @@ const Privacy = () => {
 
         <h2 id="privacy-14" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
           14. TEXT MESSAGES</h2>
+        <p className="mb-4">
+          You can opt in by checking the separate box before sending your cleaning request. Gatehouse Home Cleaning may send automated service texts about your request, appointment, cleaner, schedule changes, cleaning report, payment status or support questions. Contractors may opt in separately for assignment updates. You can book or work with us without agreeing to texts.
+        </p>
+        <p className="mb-4">
+          Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. You can also contact us at{" "}
+          <a href="mailto:hello@gatehousehomecleaning.com" className="text-primary underline">hello@gatehousehomecleaning.com</a>.
+          {" "}See our <a href="/terms#terms-15" className="text-primary underline">Terms of Service</a>.
+        </p>
         <p className="mb-8">
-          We do not sell or share mobile phone numbers or text-message consent with third parties for their marketing.
+          {SMS_PRIVACY}
         </p>
 
         <h2 id="privacy-15" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">

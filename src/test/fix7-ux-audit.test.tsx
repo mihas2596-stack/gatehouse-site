@@ -82,12 +82,17 @@ describe("fix7 — UX audit fixes", () => {
     expect(btn().textContent).not.toMatch(/None selected/);
   });
 
-  it("step 2 omits the optional home planning block and SMS opt-in", () => {
+  it("step 2 omits home planning and offers only one optional SMS choice", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     expect(screen.queryByText("More about your home (optional)")).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /Text me booking updates/ })).not.toBeInTheDocument();
+    const optIn = screen.getByRole("checkbox", { name: /automated service texts from Gatehouse Home Cleaning/ });
+    expect(optIn).not.toBeChecked();
+    expect(optIn).not.toBeRequired();
+    expect(optIn).toHaveAccessibleDescription(/optional.*frequency varies.*rates may apply.*STOP.*HELP.*Privacy Policy.*Terms of Service/i);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
   });
 
   it("step 2 leaves entry notes for the private visit page", () => {

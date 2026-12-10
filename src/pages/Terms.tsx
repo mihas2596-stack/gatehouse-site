@@ -23,7 +23,7 @@ const Terms = () => {
         <p className="mb-6 font-semibold">
           Effective Date: May 15, 2026
           <br />
-          Last Updated: December 8, 2026
+          Last Updated: December 10, 2026
         </p>
 
         <p className="mb-8">
@@ -266,7 +266,7 @@ const Terms = () => {
 
         <h2 id="terms-15" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">15. Electronic Communications</h2>
         <p className="mb-8">
-          We send booking emails to the address you provide. Gatehouse Home Cleaning offers optional automated service texts to customers and contractors who opt in. Frequency varies with bookings. Message and data rates may apply. Reply STOP to unsubscribe or HELP for assistance. Consent is optional for booking or working with us. We share mobile numbers and consent information with messaging providers for delivery and opt-out handling. We do not share mobile opt-in information with third parties for their marketing.
+          We send booking emails to the address you provide. On a priced cleaning request, you can check a separate box for automated service texts from Gatehouse Home Cleaning about your request, appointment, cleaner, schedule, report, payment status and support questions. Contractors have a separate consent process. Frequency varies with bookings. Message and data rates may apply. Reply STOP to unsubscribe or HELP for assistance. Consent is optional for booking or working with us. We share mobile numbers and consent information with messaging providers for delivery and opt-out handling. We do not sell or share mobile numbers or SMS opt-in data with third parties or affiliates for marketing or promotional purposes. For help, email hello@gatehousehomecleaning.com.
         </p>
 
         <h2 id="terms-16" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">16. Dispute Resolution and Binding Arbitration</h2>

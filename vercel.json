@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npm run build",
+  "buildCommand": "node scripts/check-booking-store.mjs && npm run build",
   "crons": [
     {
       "path": "/api/auto-charge",

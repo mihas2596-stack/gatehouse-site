@@ -1,7 +1,7 @@
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
 import { requestJson } from "@/lib/requestJson";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
-import { SMS_CLIENT, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
+import { QUOTE_SMS } from "@/lib/smsDisclosure";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -294,6 +294,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const [step1ZipError, setStep1ZipError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [smsConsent, setSmsConsent] = useState(false);
+  // Only priced visit requests support service texts. A custom quote is email-only.
+  const showSmsChoice = !isLargeHome;
+  useEffect(() => {
+    if (!showSmsChoice) setSmsConsent(false);
+  }, [showSmsChoice]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLock = useRef(false);
   const rejectedInput = useRef<HTMLInputElement | null>(null);
@@ -356,7 +361,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   useEffect(() => {
     requestRef.current = null;
     setSubmitError("");
-  }, [bedrooms, fullBaths, halfBaths, frequency, service, zip, addons, smsConsent]);
+  }, [bedrooms, fullBaths, halfBaths, frequency, service, zip, addons]);
   const refs = {
     name: useRef<HTMLInputElement>(null),
     email: useRef<HTMLInputElement>(null),
@@ -535,9 +540,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       if (!requestRef.current) {
         let id: string | null = null;
         try {
+          // An SMS preference is not a new booking, including after a lost response.
           const intent = JSON.stringify([
             booking.name.trim(), booking.email.trim().toLowerCase(), booking.phone.replace(/\D/g, ""),
-            fullAddress, booking.date, service, bedrooms, fullBaths, halfBaths, isRecurring, addons, smsConsent,
+            fullAddress, booking.date, service, bedrooms, fullBaths, halfBaths, isRecurring, addons,
           ]);
           // Store only a digest, never a second copy of the contact details.
           const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(intent));
@@ -591,8 +597,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         terms_consent: booking.termsConsent,
         terms_version: RECLEAN_TERMS_VERSION,
         photo_consent: booking.photoConsent,
-        sms_consent: import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && smsConsent,
-        sms_version: SMS_VERSION,
+        sms_consent: showSmsChoice && smsConsent,
+        sms_version: showSmsChoice ? QUOTE_SMS.version : undefined,
       };
       setSubmitError("");
       const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
@@ -1075,12 +1081,12 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     value={booking.phone} onChange={handleBookingChange} onBlur={handleBookingBlur}
                     aria-required="true"
                     aria-invalid={!!bookingErrors.phone}
-                    aria-describedby={bookingErrors.phone ? "b-phone-error" : undefined}
+                    aria-describedby={bookingErrors.phone ? "b-phone-error" : "b-phone-hint"}
                     placeholder="(404) 555-1234"
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
-                  <p className="mt-1.5 text-sm text-muted-foreground">For updates about your visit.</p>
+                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">Entering your number doesn’t sign you up for texts.</p>
                 </div>
                 <h3 className="font-heading text-base font-bold mb-2 md:col-span-2">Your home address</h3>
                 <div>
@@ -1167,10 +1173,6 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   <a href="/privacy" target="_blank" rel="noopener noreferrer" className="underline text-primary">Privacy Policy</a>. *
                 </label>
               </div>
-              {import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && <label className="mt-4 flex items-start gap-3">
-                <input type="checkbox" checked={smsConsent} onChange={e => setSmsConsent(e.target.checked)} className="mt-1 h-5 w-5 shrink-0" />
-                <span>{SMS_CLIENT} {SMS_DETAILS}</span>
-              </label>}
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
               <p className="mt-2 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
               <div className="mt-6 rounded-xl border border-border bg-background p-4">
@@ -1186,6 +1188,25 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 {capNote}
                 <p className="mt-1 font-semibold">$0 charged today</p>
               </div>
+              {showSmsChoice && (
+                <div className="mt-5">
+                  <p className="mb-2 text-sm font-medium">We’ll email you about this request. Text updates aren’t available yet.</p>
+                  <label htmlFor="b-sms" className="flex cursor-pointer items-start gap-3 text-base leading-snug">
+                    <input
+                      id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
+                      className="mt-0.5 h-5 w-5 shrink-0 rounded border-input accent-primary focus:ring-2 focus:ring-ring"
+                      checked={smsConsent} onChange={e => { setSmsConsent(e.target.checked); setSubmitError(""); }}
+                    />
+                    <span>{QUOTE_SMS.label}</span>
+                  </label>
+                  <p id="b-sms-details" className="mt-2 pl-8 text-sm leading-relaxed text-muted-foreground">
+                    {QUOTE_SMS.details}{" "}
+                    <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{QUOTE_SMS.privacy}</a>
+                    {" "}and{" "}
+                    <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{QUOTE_SMS.terms}</a>.
+                  </p>
+                </div>
+              )}
               <div className="mt-4">
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting

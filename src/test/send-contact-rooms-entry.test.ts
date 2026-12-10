@@ -4,6 +4,7 @@
 // stored on the visit row — never as a secret.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import handler from "../../api/send-contact-email";
+import { QUOTE_SMS_TEXT } from "../lib/smsDisclosure";
 
 vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-30T00:00:00Z"));
 
@@ -64,6 +65,7 @@ beforeEach(() => {
   inserts = [];
   contactEvents = [];
   resendCalls = [];
+  let contactClaim: Row | undefined;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: unknown }) => {
     const u = new URL(String(url));
     const method = init?.method ?? "GET";
@@ -81,6 +83,16 @@ beforeEach(() => {
         }
         return okRes([]);
       }
+      if (u.pathname.endsWith("/gh_webhook_events") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Row;
+        if (body.source !== "quote_contact" || body.event_id !== "visit-1" || contactClaim) {
+          return { ...okRes([]), ok: false, status: 409 };
+        }
+        contactClaim = body;
+        return okRes([body]);
+      }
+      if (u.pathname.endsWith("/gh_events") && method === "GET"
+          && u.searchParams.get("event") === "eq.client_contact") return okRes([...contactEvents]);
       if (u.pathname.includes("/rest/v1/gh_events") && method === "POST") {
         const body = JSON.parse(String(init?.body ?? "{}")) as Row;
         if (body.event === "client_contact") contactEvents.push(body);
@@ -93,10 +105,10 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
-const call = async (body: Record<string, unknown>) => {
+const call = async (body: Record<string, unknown>, ip = "192.0.2.1") => {
   const r = res();
   await (handler as unknown as (req: unknown, res: unknown) => Promise<void>)(
-    { method: "POST", headers: { origin: "https://www.gatehousehomecleaning.com" }, body }, r as never,
+    { method: "POST", headers: { origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": ip }, body }, r as never,
   );
   return r;
 };
@@ -297,5 +309,77 @@ describe("preparation notes stay out of outgoing mail", () => {
       const content = JSON.stringify(mail);
       expect(content).not.toMatch(/PRIVATE_ENTRY_NOTE_123|PRIVATE_PREPARATION_NOTE_456|PRIVATE_CODE_789/);
     }
+  });
+});
+
+describe("optional service texts at booking", () => {
+  const withChoice = (over: Row = {}) => base({
+    date: "2099-12-01", sms_consent: true, sms_version: "2026-12-10", ...over,
+  });
+  const submit = (over: Row = {}) => call(withChoice(over), "192.0.2.2");
+
+  it.each([["off", true], ["pilot", true], ["live", true], ["live", false]] as const)(
+    "records the decision without enrollment or delivery (%s, %s)", async (mode, granted) => {
+      vi.stubEnv("SMS_MODE", mode);
+      const result = await submit({ sms_consent: granted });
+      expect(result.code).toBe(200);
+      expect(inserts).toHaveLength(1);
+      expect(inserts[0]).not.toHaveProperty("sms_opt_in_phone");
+      expect(contactEvents).toEqual([{
+        actor: "client", event: "client_contact", visit_id: "visit-1", booking_id: result.body.booking_id,
+        detail: { phone: "7705550100", sms_consent: {
+          source: "/quote", mode: "collect_only", granted, version: "2026-12-10", text: QUOTE_SMS_TEXT,
+        } },
+      }]);
+      expect(JSON.stringify([result.body, resendCalls])).not.toContain("sms_consent");
+      const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+      expect(urls.join(" ")).not.toMatch(/twilio|api\.quo\.com|gh_sms_/i);
+    },
+  );
+
+  it.each([
+    { sms_version: undefined }, { sms_version: "2026-11-23" }, { phone: "1005550100" },
+    { source: "contact" }, { bedrooms: "7" },
+  ])("rejects an unsupported opt-in before saving or sending anything (%j)", async (patch) => {
+    const result = await submit(patch);
+    expect(result.code).toBe(400);
+    expect(result.body.errors).toHaveProperty("sms_consent");
+    expect([...inserts, ...contactEvents, ...resendCalls]).toHaveLength(0);
+  });
+
+  it("does not acknowledge an opt-in without a database", async () => {
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    expect((await submit()).code).toBe(503);
+    expect(resendCalls).toHaveLength(0);
+  });
+
+  it("recovers the visit’s original choice after a failed contact write", async () => {
+    const normal = globalThis.fetch;
+    let fail = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/gh_visits") && !init?.method && inserts.length &&
+          url.searchParams.has("booking_id")) return Response.json([{ ...inserts[0], id: "visit-1" }]);
+      if (url.pathname.endsWith("/gh_events") && url.searchParams.get("event") === "eq.client_contact" && fail) {
+        fail = false;
+        return new Response(null, { status: 503 });
+      }
+      return normal(input, init);
+    }));
+    expect((await submit()).code).toBe(503);
+    expect((await submit({ phone: "7705550101" })).code).toBe(409);
+    expect((await submit({ sms_consent: false })).code).toBe(200);
+    expect(contactEvents).toHaveLength(1);
+    expect(contactEvents[0].detail).toMatchObject({ phone: "7705550100", sms_consent: { granted: true } });
+  });
+
+  it("keeps only one decision when two copies of a request race", async () => {
+    const results = await Promise.all([submit(), submit({ sms_consent: false })]);
+    expect(results.some(result => result.code === 200)).toBe(true);
+    expect(results.every(result => [200, 503].includes(result.code))).toBe(true);
+    expect(contactEvents).toHaveLength(1);
+    const original = structuredClone(contactEvents[0]);
+    expect((await submit({ sms_consent: false })).code).toBe(200);
+    expect(contactEvents).toEqual([original]);
   });
 });
