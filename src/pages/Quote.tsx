@@ -415,6 +415,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       if (!validServiceDate(value) || value < minDate) return `Choose a valid date on or after ${fmtDate(minDate)}.`;
       return "";
     }
+    if (isLargeHome && !value.trim()) return "";
     const digits = value.replace(/\D/g, "");
     return digits.length === 10 || (digits.length === 11 && digits.startsWith("1")) ? "" : "Enter a 10-digit US phone number.";
   };
@@ -696,7 +697,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       // pinned price and details must never be resubmitted as a new visit.
       const quoteReceipt: QuoteReceipt = {
         details: {
-          extras: extrasSummary, home: homeSummary, address: fullAddress, contact: `${booking.name} · ${booking.email} · ${booking.phone}`,
+          extras: extrasSummary, home: homeSummary, address: fullAddress, contact: [booking.name, booking.email, booking.phone.trim()].filter(Boolean).join(" · "),
           date: fmtDate(booking.date), service: serviceAndFrequency, price: recapPrice || "Custom quote requested",
         },
         submission,
@@ -1089,18 +1090,18 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   {bookingErrors.email && <p id="b-email-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.email}</p>}
                 </div>
                 <div>
-                  <label htmlFor="b-phone" className="block text-sm font-medium mb-1.5">Phone *</label>
+                  <label htmlFor="b-phone" className="block text-sm font-medium mb-1.5">{isLargeHome ? "Phone (optional)" : "Phone *"}</label>
                   <input
-                    id="b-phone" name="phone" type="tel" ref={refs.phone} required autoComplete="tel"
+                    id="b-phone" name="phone" type="tel" ref={refs.phone} required={!isLargeHome} autoComplete="tel"
                     value={booking.phone} onChange={handleBookingChange} onBlur={handleBookingBlur}
-                    aria-required="true"
+                    aria-required={!isLargeHome}
                     aria-invalid={!!bookingErrors.phone}
                     aria-describedby={bookingErrors.phone ? "b-phone-error" : "b-phone-hint"}
                     placeholder="(404) 555-1234"
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
-                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">Entering your number doesn’t sign you up for texts.</p>
+                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Entering your number doesn’t sign you up for texts."}</p>
                 </div>
                 <h3 className="font-heading text-base font-bold mb-2 md:col-span-2">Your home address</h3>
                 <div>

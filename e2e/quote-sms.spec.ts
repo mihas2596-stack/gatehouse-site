@@ -104,6 +104,8 @@ test("custom quotes never offer SMS or retain a hidden opt-in", async ({ page })
   await page.getByRole("button", { name: "Continue to custom quote" }).click();
   await expect(page.getByRole("button", { name: "Request my custom quote" })).toBeVisible();
   await expect(sms).toHaveCount(0);
+  await expect(page.getByLabel("Phone (optional)", { exact: true })).toHaveJSProperty("required", false);
+  await expect(page.locator("#b-phone-hint")).toContainText("We’ll email your custom quote.");
   await back.click();
   await page.getByLabel("Bedrooms").selectOption("3");
   await page.getByRole("button", { name: "Choose a date" }).click();

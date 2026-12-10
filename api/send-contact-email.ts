@@ -566,7 +566,7 @@ const bookingErrors = (d: z.infer<typeof ContactSchema>): Record<string, string>
   if (!d.email || !EMAIL_RE.test(d.email.trim())) errors.email = "Enter a valid email, like name@example.com.";
   let digits = (d.phone || "").replace(/\D/g, "");
   if (digits.length === 11 && digits.startsWith("1")) digits = digits.slice(1);
-  if (digits.length !== 10) errors.phone = "Enter a 10-digit US phone number.";
+  if (d.phone?.trim() && digits.length !== 10) errors.phone = "Enter a 10-digit US phone number.";
   if (!SERVICE_ZIPS.has((d.zip || "").trim())) errors.zip = "Enter a ZIP in our North Atlanta service area.";
   // We serve Georgia only: a non-GA state next to a GA ZIP is inconsistent data.
   if (d.state && d.state.trim() && d.state.trim().toUpperCase() !== "GA")
@@ -875,6 +875,9 @@ export default async function handler(req: Req, res: Res) {
         });
       }
       needsCustomQuote = !server;
+      if (!needsCustomQuote && !parsed.data.phone?.trim()) {
+        return json(400, { ok: false, errors: { phone: "Enter a 10-digit US phone number." } });
+      }
       if (needsCustomQuote && parsed.data.sms_consent) {
         return json(400, { ok: false, errors: { sms_consent: "Custom quotes are sent by email. Please refresh and try again." } });
       }

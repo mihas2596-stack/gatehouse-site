@@ -156,7 +156,7 @@ const Privacy = () => {
         </p>
 
         <p className="mb-8">
-          {SMS_PRIVACY} Messaging providers may process your mobile number and consent information to deliver service texts and handle opt-outs.
+          {SMS_PRIVACY} The general sharing described above does not give anyone permission to use your mobile number or SMS opt-in data for marketing. Service providers may process SMS consent records on our behalf to store your choice, administer service texts, and honor opt-outs.
         </p>
 
         <h2 id="privacy-4" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
@@ -299,10 +299,10 @@ const Privacy = () => {
         <h2 id="privacy-14" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
           14. TEXT MESSAGES</h2>
         <p className="mb-4">
-          You can opt in by checking the separate box before sending your cleaning request. Gatehouse Home Cleaning may send automated service texts about your request, appointment, cleaner, schedule changes, cleaning report, payment status or support questions. Contractors may opt in separately for assignment updates. You can book or work with us without agreeing to texts.
+          You can opt in by checking the separate, unchecked box before sending a priced cleaning request. We record your choice, the number you provided, when and where you made the choice, and the consent wording. We use this record to document your preferences. Once service texting is available, Gatehouse Home Cleaning may send automated texts about your request, appointment, cleaner, schedule changes, cleaning report, payment status, or support questions. You can book without opting in. Custom quotes and general inquiries are handled by email.
         </p>
         <p className="mb-4">
-          Message frequency varies. Message and data rates may apply. Reply STOP to opt out or HELP for help. You can also contact us at{" "}
+          Message frequency varies. Message and data rates may apply. Reply STOP to opt out. We’ll stop sending service texts to that number after you opt out. Reply HELP for help or email us at{" "}
           <a href="mailto:hello@gatehousehomecleaning.com" className="text-primary underline">hello@gatehousehomecleaning.com</a>.
           {" "}See our <a href="/terms#terms-15" className="text-primary underline">Terms of Service</a>.
         </p>

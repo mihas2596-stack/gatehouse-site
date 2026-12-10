@@ -23,7 +23,7 @@ function request(beds: number, response: object, ok = true) {
   fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
   fireEvent.change(screen.getByLabelText("Bedrooms"), { target: { value: String(beds) } });
   fireEvent.click(screen.getByRole("button", { name: beds > 5 ? "Continue to custom quote" : "Choose a date" }));
-  fillVisitDetails();
+  fillVisitDetails({ includePhone: beds <= 5 });
   fireEvent.click(screen.getByLabelText(/I agree to photos/));
   fireEvent.click(screen.getByLabelText(/I agree to the Terms/));
   fireEvent.click(screen.getByRole("button", { name: beds > 5 ? "Request my custom quote" : "Send request" }));

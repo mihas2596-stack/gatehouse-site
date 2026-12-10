@@ -222,8 +222,15 @@ describe("LB-04 — bad room counts are refused, big homes are a custom quote", 
     expect(inserts).toHaveLength(0);
   });
 
-  it("7 bedrooms is a custom quote: 200, no server price, no price in the token", async () => {
-    const r = await call(base({ bedrooms: "7", bathrooms: "4", full_baths: "4", half_baths: "0" }));
+  it("still requires a phone number for a priced visit", async () => {
+    const r = await call(base({ phone: "" }));
+    expect(r.code).toBe(400);
+    expect(r.body.errors).toHaveProperty("phone");
+    expect(inserts).toHaveLength(0);
+  });
+
+  it("7 bedrooms accepts a custom quote without a phone or a price", async () => {
+    const r = await call(base({ bedrooms: "7", bathrooms: "4", full_baths: "4", half_baths: "0", phone: "" }));
     expect(r.code).toBe(200);
     expect(r.body["needs_custom_quote"]).toBe(true);
     expect(r.body["server_first"]).toBeUndefined();
