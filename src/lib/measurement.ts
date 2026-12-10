@@ -45,16 +45,18 @@ function readStoredCampaign(): Record<string, string> {
 
 const landingCampaign: Record<string, string> = {};
 if (typeof window !== "undefined") {
-  // Stored labels first (the Stripe return), then the URL wins.
-  Object.assign(landingCampaign, readStoredCampaign());
+  // A newly tagged landing owns its complete attribution. Only an untagged
+  // return (such as Stripe) inherits the prior campaign.
   const params = new URLSearchParams(window.location.search);
-  let changed = false;
+  const tagged = UTM_KEYS.some(key => params.has(key));
   for (const key of UTM_KEYS) {
     const value = params.get(key);
-    if (value && UTM_VALUE.test(value)) { landingCampaign[key] = value; changed = true; }
+    if (value && UTM_VALUE.test(value)) landingCampaign[key] = value;
   }
-  if (changed) {
+  if (tagged) {
     try { window.sessionStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify(landingCampaign)); } catch { /* storage unavailable — the in-memory copy still works for this load */ }
+  } else {
+    Object.assign(landingCampaign, readStoredCampaign());
   }
 }
 

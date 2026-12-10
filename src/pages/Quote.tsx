@@ -107,7 +107,7 @@ const Quote = () => {
   const draftKey = useMemo(() => {
     const params = new URLSearchParams(location.search);
     if (params.has("tp")) return null;
-    if (!params.has("service") && !params.has("frequency")) return "gh_quote_draft_v1";
+    if (!params.has("service") && !params.has("frequency") && !params.has("city")) return "gh_quote_draft_v1";
     if (location.state?.quoteDraftKey) return location.state.quoteDraftKey as string;
     // A new click on the same ad must not overwrite an earlier history
     // entry's manual choices. The marker survives Back and page reloads.
@@ -129,7 +129,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const initialFrequency: FrequencyKey = params.get("frequency") === "every2weeks" ||
     (params.get("frequency") !== "onetime" && params.get("service")?.toLowerCase() === "recurring")
     ? "every2weeks" : "onetime";
-  const selectedService = params.has("service") || params.has("frequency");
+  const selectedService = params.has("service") || params.has("frequency") || params.has("city");
   // The URL initializes a new ad visit; its own draft wins on Back/reload.
   const [draft] = useState<Partial<QuoteDraft>>(() =>
     selectedService && !location.state?.quoteDraftKey ? {} : readQuoteDraft(draftKey)
@@ -284,7 +284,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     website: "",
     termsConsent: false,
     photoConsent: false,
-    city: draft.contact?.city ?? params.get("city")?.replace(/[^A-Za-z -]/g, "").slice(0, 60) ?? "",
+    city: draft.contact?.city ?? "",
     state: normalizeStateInput(draft.contact?.state ?? "GA"),
     apt: draft.contact?.apt ?? "",
   });
@@ -309,9 +309,14 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       rejectedInput.current = null;
     }
   }, [isSubmitting]);
-  const [step, setStep] = useState<1 | 2>(
-    SERVICE_ZIPS.has(draft.zip ?? "") && (draft.step === 2 || draft.step === 3) ? 2 : 1
-  );
+  const savedDetails = SERVICE_ZIPS.has(draft.zip ?? "") && (draft.step === 2 || draft.step === 3);
+  const step: 1 | 2 = zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
+  const quoteUrl = location.pathname + location.search + location.hash;
+
+  const backToPrice = () => {
+    if (location.state?.fromPrice && window.history.state?.idx > 0) navigate(-1);
+    else navigate(quoteUrl, { replace: true, state: { ...location.state, quoteStep: 1 } });
+  };
 
   // Draft save (moved below the step-2 state it reads): the draft covers
   // the whole form (steps 1 and 2) so a reload restores everything the
@@ -445,7 +450,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       });
       return;
     }
-    setStep(2);
+    // Give Back and Forward distinct price and details entries. Mark the
+    // original entry so a newer saved draft cannot change its step.
+    const priceState = { ...location.state, quoteStep: 1 };
+    navigate(quoteUrl, { replace: true, state: priceState });
+    navigate(quoteUrl, { state: { ...priceState, quoteStep: 2, fromPrice: true } });
     trackFunnel("gh_quote_review", { form_type: "quote" });
   };
   const priceSummaryText = isLargeHome
@@ -784,7 +793,12 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   inputMode="numeric"
                   maxLength={5}
                   value={zip}
-                  onChange={(e) => { setZip(e.target.value.replace(/\D/g, "")); setStep1ZipError(""); }}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "");
+                    if (next !== zip) setBooking(prev => ({ ...prev, city: "" }));
+                    setZip(next);
+                    setStep1ZipError("");
+                  }}
                   placeholder="e.g. 30024"
                   aria-invalid={zipOutOfArea || !!step1ZipError}
                   aria-describedby="zip-msg"
@@ -1178,7 +1192,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               <div className="mt-6 rounded-xl border border-border bg-background p-4">
                 <div className="flex items-center justify-between gap-3">
                   <h3 className="font-heading text-lg font-bold">Your request</h3>
-                  <Button variant="link" type="button" className="min-h-[44px]" onClick={() => setStep(1)}>Back to price</Button>
+                  <Button variant="link" type="button" className="min-h-[44px]" onClick={backToPrice}>Back to price</Button>
                 </div>
                 <p className="text-sm">{serviceAndFrequency}</p>
                 <p className="text-sm">{homeSummary} · ZIP {zip}</p>

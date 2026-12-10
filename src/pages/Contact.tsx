@@ -3,12 +3,14 @@ import { Button } from "@/components/ui/button";
 import { Mail, MapPin, Phone, Send } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { Link, useNavigate } from "react-router-dom";
+import { requestJson } from "@/lib/requestJson";
 import SEO from "@/components/SEO";
 import { campaignAttribution, trackFunnel } from "@/lib/measurement";
 
 const Contact = () => {
   const { toast } = useToast();
   const navigate = useNavigate();
+  const submitLock = useRef(false);
   const [formData, setFormData] = useState({
     name: "",
     email: "",
@@ -44,12 +46,13 @@ const Contact = () => {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errs.email = "Enter a valid email, like name@example.com.";
     const message = String(formData.message ?? "").trim();
     if (message.length < 1) errs.message = "Enter your question.";
+    if (message.length > 5000) errs.message = "Please shorten your message to 5,000 characters or fewer.";
     return errs;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (submitLock.current) return;
     const errs = validate();
     setErrors(errs);
     if (Object.keys(errs).length > 0) {
@@ -62,11 +65,12 @@ const Contact = () => {
       }
       return;
     }
+    submitLock.current = true;
     setIsSubmitting(true);
 
     try {
       requestRef.current ??= crypto.randomUUID();
-      const res = await fetch("/api/send-contact-email", {
+      const { response: res, data: result } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean }>("/api/send-contact-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -84,7 +88,6 @@ const Contact = () => {
         }),
       });
 
-      const result = await res.json();
       if (!res.ok || !result.ok) throw new Error("Contact request failed");
 
       trackFunnel("gh_contact_submit", { form_type: "contact" });
@@ -95,10 +98,11 @@ const Contact = () => {
       trackFunnel("gh_form_error", { form_type: "contact", error_stage: "delivery" });
       toast({
         title: "Something went wrong",
-        description: "Please try again or email us at hello@gatehousehomecleaning.com.",
+        description: "We couldn’t confirm delivery. Try again with the same details, or email hello@gatehousehomecleaning.com.",
         variant: "destructive",
       });
     } finally {
+      submitLock.current = false;
       setIsSubmitting(false);
     }
   };
@@ -230,7 +234,7 @@ const ContactForm = ({ formData, handleChange, handleSubmit, isSubmitting, error
         <div>
           <label htmlFor="name" className="block text-base font-medium mb-1.5">Your Name *</label>
           <input
-            id="name" name="name" type="text" required autoComplete="name" ref={fieldRefs.name}
+            id="name" name="name" type="text" maxLength={255} required autoComplete="name" ref={fieldRefs.name}
             value={String(formData.name ?? "")} onChange={handleChange}
             aria-required="true"
             aria-invalid={!!errors.name}
@@ -243,7 +247,7 @@ const ContactForm = ({ formData, handleChange, handleSubmit, isSubmitting, error
         <div>
           <label htmlFor="email" className="block text-base font-medium mb-1.5">Email Address *</label>
           <input
-            id="email" name="email" type="email" required autoComplete="email" ref={fieldRefs.email}
+            id="email" name="email" type="email" maxLength={255} required autoComplete="email" ref={fieldRefs.email}
             value={String(formData.email ?? "")} onChange={handleChange}
             aria-required="true"
             aria-invalid={!!errors.email}
@@ -264,13 +268,14 @@ const ContactForm = ({ formData, handleChange, handleSubmit, isSubmitting, error
             placeholder="What would you like to ask?"
             className="w-full px-4 py-3 rounded-lg border border-input bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-all resize-none"
           />
+          <p className="mt-1 text-sm text-muted-foreground">Up to 5,000 characters.</p>
           {errors.message && <p id="message-error" role="alert" className="mt-1 text-sm text-destructive">{errors.message}</p>}
         </div>
       </div>
 
       <p className="mt-5 text-sm text-muted-foreground">
         By sending this message you agree to our{" "}
-        <Link to="/privacy" className="underline text-primary">Privacy Policy</Link>.
+        <Link to="/privacy" target="_blank" rel="noopener noreferrer" aria-label="Privacy Policy (opens in a new tab)" className="underline text-primary">Privacy Policy</Link>.
       </p>
 
       <Button variant="hero" size="xl" type="submit" disabled={isSubmitting} className="w-full mt-6 min-h-[44px]">
