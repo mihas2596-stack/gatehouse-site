@@ -28,6 +28,10 @@
       "destination": "/cabinet.html"
     },
     {
+      "source": "/v",
+      "destination": "/cabinet.html"
+    },
+    {
       "source": "/visit",
       "destination": "/cabinet.html"
     },

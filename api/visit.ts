@@ -1,7 +1,7 @@
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
-import { clientVisitLink } from "./_booking_links.js";
+import { clientVisitLink, authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
 import { emailDocument } from "./_email_copy.js";
 // /api/visit — the client's "Manage your visit" page backend.
 //
@@ -405,7 +405,7 @@ const ALLOWED_ORIGINS = [
   "http://localhost:8080",
 ];
 
-type BookingPayload = {
+type BookingPayload = SmsVisitScope & {
   bid: string;
   email: string;
   name: string;
@@ -710,6 +710,17 @@ async function reconcileCard(
 }
 
 export default async function handler(req: Req, res: Res) {
+  if (req.query?.quo_link === "1") {
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method !== "POST") return res.status(405).json({ ok: false });
+    if (!rateLimit(clientIp(req.headers), 60)) return res.status(429).json({ ok: false });
+    try {
+      const { redeemQuoLink } = await import("./_quo_link.js");
+      const token = (req.body as { token?: unknown } | null)?.token;
+      const result = await redeemQuoLink(token);
+      return res.status(result.status).json(result.bt ? { bt: result.bt } : { ok: false });
+    } catch { return res.status(503).json({ ok: false }); }
+  }
   if (req.query?.sms === "1") {
     const { default: smsHandler } = await import("./_sms_handler.js");
     return smsHandler(req, res);
@@ -754,12 +765,13 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
     const verified = verifyBookingLink(STRIPE_SECRET_KEY, bt);
-    if (verified.ok === false) {
+    if (!verified.ok || !verified.payload) {
       logErr("booking_token", verified.reason);
       res.status(200).json({ requestId, ok: false, state: "invalid_link" });
       return;
     }
     const payload = verified.payload;
+    if (!(await authorizeSmsVisitScope(payload, res))) return;
     // P0-4: a preview token is read-only — every visit change (accept /
     // propose date, cancel, entry updates) is refused here, before any
     // write (including the card reconcile below). GET stays open: the
@@ -778,6 +790,10 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
     const row = rowRes.row;
+    if (payload.visit && row?.id !== payload.visit) {
+      res.status(200).json({ requestId, ok: false, state: "invalid_link" });
+      return;
+    }
     let events: BookingEvent[] = [];
     if (row) {
       const evRes = await bookingEventsStrict(payload.bid, row.id);

@@ -4,7 +4,7 @@
 // stored on the visit row — never as a secret.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import handler from "../../api/send-contact-email";
-import { QUOTE_SMS_TEXT } from "../lib/smsDisclosure";
+import { QUOTE_SMS_TEXT, QUO_QUOTE_SMS, QUO_QUOTE_SMS_TEXT } from "../lib/smsDisclosure";
 
 vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-30T00:00:00Z"));
 
@@ -343,6 +343,29 @@ describe("optional service texts at booking", () => {
       expect(urls.join(" ")).not.toMatch(/twilio|api\.quo\.com|gh_sms_/i);
     },
   );
+
+  it.each([true, false])("pins the new disclosure and decision on a live form (%s)", async granted => {
+    vi.stubEnv("QUO_SMS_MODE", "live");
+    const result = await submit({ sms_version: QUO_QUOTE_SMS.version, sms_consent: granted });
+    expect(result.code).toBe(200);
+    expect(contactEvents[0].detail).toMatchObject({
+      sms_consent: { source: "/quote", mode: "quo", granted, version: QUO_QUOTE_SMS.version, text: QUO_QUOTE_SMS_TEXT },
+    });
+    expect(inserts[0]).not.toHaveProperty("sms_opt_in_phone");
+  });
+
+  it("preserves a cached collect-only form even after rollout", async () => {
+    vi.stubEnv("QUO_SMS_MODE", "live");
+    expect((await submit()).code).toBe(200);
+    expect(contactEvents[0].detail).toMatchObject({ sms_consent: { mode: "collect_only", text: QUOTE_SMS_TEXT } });
+  });
+
+  it("rejects the live form on a public production pilot", async () => {
+    vi.stubEnv("QUO_SMS_MODE", "pilot");
+    vi.stubEnv("VERCEL_ENV", "production");
+    expect((await submit({ sms_version: QUO_QUOTE_SMS.version })).code).toBe(400);
+    expect(contactEvents).toHaveLength(0);
+  });
 
   it.each([
     { sms_version: undefined }, { sms_version: "2026-11-23" }, { phone: "1005550100" },

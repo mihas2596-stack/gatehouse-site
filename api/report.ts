@@ -1,3 +1,4 @@
+import { authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
 import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // /api/report — client-facing photo-report portal endpoint.
 //
@@ -299,7 +300,7 @@ async function hydrateCustomerMeta(
   customer.metadata["gh_cleaner_name"] = row.cleaner_name ?? "";
 }
 
-type BookingPayload = {
+type BookingPayload = SmsVisitScope & {
   bid: string;
   email: string;
   name: string;
@@ -683,12 +684,13 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
     const verified = verifyBookingLink(STRIPE_SECRET_KEY, bt);
-    if (verified.ok === false) {
+    if (!verified.ok || !verified.payload) {
       logErr("booking_token", verified.reason);
       res.status(200).json({ requestId, ok: false, state: "invalid_link" });
       return;
     }
     const payload = verified.payload;
+    if (!(await authorizeSmsVisitScope(payload, res))) return;
     // P0-4: a preview token is read-only — Approve and Report an issue
     // are refused here, before any write. GET stays open: the preview
     // page reads this same payload.
@@ -703,6 +705,10 @@ export default async function handler(req: Req, res: Res) {
           || !/^\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})$/.test(seenPublicationId)
           || !Number.isFinite(Date.parse(seenPublicationId))) {
         res.status(400).json({ ok: false, error: "invalid_report_reference" });
+        return;
+      }
+      if (payload.visit && visitIdForRequest !== payload.visit) {
+        res.status(404).json({ ok: false, error: "visit_not_found" });
         return;
       }
       const state = await dbRpc<string>("gh_same_cleaner_request", {
@@ -729,6 +735,10 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
     const row = rowRes.row;
+    if (payload.visit && row?.id !== payload.visit) {
+      res.status(200).json({ requestId, ok: false, state: "invalid_link" });
+      return;
+    }
     let events: BookingEvent[] = [];
     if (row) {
       const evRes = await bookingEventsStrict(payload.bid);
@@ -860,7 +870,7 @@ export default async function handler(req: Req, res: Res) {
           dbPhotosFailed = true;
         } else {
           const vid = vrowsRes.rows[0]?.id;
-          if (vid) {
+          if (vid && (!payload.visit || payload.visit === vid)) {
             // MB-21/LB-18: the 60-photo cap is for report photos — the
             // client's own complaint photos must not eat its slots.
             // Filter kind != client in the query, not after the fetch.
@@ -1104,6 +1114,7 @@ export default async function handler(req: Req, res: Res) {
     const refreshAfterCharge = async (): Promise<ReturnType<typeof view>> => {
       try {
         const freshRowRes = await latestBookingRowStrict(payload.bid);
+        if (payload.visit && freshRowRes.row?.id !== payload.visit) return view();
         if (freshRowRes.ok && freshRowRes.row && row) Object.assign(row, freshRowRes.row);
         const freshEvRes = await bookingEventsStrict(payload.bid);
         if (freshEvRes.ok) events = freshEvRes.events;
@@ -1526,6 +1537,7 @@ export default async function handler(req: Req, res: Res) {
         const chargedVisitId = row.id;
         const chargedAmountCents = row.amount_cents;
         const outcome = await chargeVisit({
+          expectedVisitId: payload.visit,
           secretKey: STRIPE_SECRET_KEY,
           bookingId: payload.bid,
           customerId: customer.id,
