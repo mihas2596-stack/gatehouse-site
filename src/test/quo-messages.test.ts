@@ -68,6 +68,17 @@ it("estimates long, extended and non-GSM names at their encoded widths", () => {
   expect(smsSegments("😀".repeat(36)).segments).toBe(2);
 });
 
+it("labels only the pilot confirmation as a one-time test with no reply or appointment", () => {
+  vi.stubEnv("QUO_PILOT_SITE_ORIGIN","https://pilot.gatehousehomecleaning.com");
+  const text = format({...p,kind:"confirmed",test:true})!;
+  expect(text).toMatch(/^Gatehouse Home Cleaning: ONE-TIME TEST\. No visit is booked\. No reply needed\./);
+  expect(text).toContain("Sample: Maria, Fri, Dec 18, 9-11 AM.");
+  expect(text).toContain("https://pilot.gatehousehomecleaning.com/v#");
+  expect(text).toMatch(/Reply STOP to opt out\.$/);
+  expect(smsSegments(text).segments).toBe(2);
+  expect(format({...p,kind:"confirmed",test:false})).toMatch(/^Gatehouse Home Cleaning: Confirmed:/);
+});
+
 it("allows a pilot link on an explicitly configured Gatehouse subdomain only", () => {
   vi.stubEnv("QUO_PILOT_SITE_ORIGIN", "https://pilot.gatehousehomecleaning.com");
   expect(quoVisitLink({ ...p, test: true })).toContain("https://pilot.gatehousehomecleaning.com/v#");

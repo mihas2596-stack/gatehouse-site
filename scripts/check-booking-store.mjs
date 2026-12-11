@@ -5,6 +5,14 @@ import { checkQuo } from "./check-quo-readiness.mjs";
 const mode = process.env.QUO_SMS_MODE || "off";
 const target = process.env.VERCEL_ENV;
 const sending = mode === "pilot" || mode === "live";
+const isIsolatedProject = process.env.SUPABASE_URL?.replace(/\/$/, "") === "https://prsrymygmmpqwvzdmeuz.supabase.co";
+const testStripe = /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY || "");
+// Allow verification of the approved number and isolated environment before DNS,
+// the signing secret or a live handset is available. No POST or message is sent.
+if (target === "preview" && !sending && process.env.QUO_PILOT_SITE_ORIGIN && process.env.QUO_API_KEY) {
+  const report = await checkQuo({ ...process.env, QUO_SMS_MODE: "pilot" });
+  console.log("Quo pilot preflight", { ...report.checks, isolatedDatabase: isIsolatedProject, testStripe });
+}
 if (mode === "live" && target !== "production") throw new Error("Live texts require the production deployment.");
 if (mode === "pilot" && target === "production") throw new Error("Use an isolated preview for the SMS pilot.");
 if (target === "production" || sending) {
@@ -26,8 +34,8 @@ if (target === "production" || sending) {
     if (!process.env.QUO_WEBHOOK_SECRET || !(process.env.SMS_CRON_SECRET || process.env.CRON_SECRET)) {
       throw new Error("Configure the private webhook and worker credentials before enabling texts.");
     }
-    if (mode === "pilot" && (!/^sk_test_/.test(process.env.STRIPE_SECRET_KEY || "") || !process.env.QUO_PILOT_PHONE)) {
-      throw new Error("The pilot requires isolated Stripe test mode and the authorized recipient.");
+    if (mode === "pilot" && (!isIsolatedProject || !testStripe || !process.env.QUO_PILOT_PHONE)) {
+      throw new Error("The pilot requires the Gatehouse test database, Stripe test mode and the authorized recipient.");
     }
     const readiness = await checkQuo(process.env);
     if (!readiness.verified) throw new Error("Quo account, sender or webhook preflight failed: " +

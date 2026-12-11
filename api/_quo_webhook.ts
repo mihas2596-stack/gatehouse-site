@@ -23,6 +23,17 @@ export async function handleQuoEvent(input: unknown, inbox: string): Promise<num
   if (!["message.received", "message.delivered", "message.failed", "message.undelivered"].includes(type)) return 204;
   if (!context.phoneNumberId) return 400;
   if (context.phoneNumberId !== inbox) return 204;
+  // Subscriptions cover the shared Quo inbox even when the local worker is off.
+  // A pilot receiver may only persist activity from its single authorized test conversation.
+  const pilotReceiver = process.env.VERCEL_ENV !== "production" || process.env.QUO_SMS_MODE === "pilot" ||
+    Boolean(process.env.QUO_PILOT_SITE_ORIGIN);
+  if (pilotReceiver) {
+    const allowed = normalizePhone(process.env.QUO_PILOT_PHONE);
+    const recipients = context.recipientIdentifiers;
+    if (!allowed || !Array.isArray(recipients) || recipients.length !== 1) return 204;
+    const participant = type === "message.received" ? context.senderIdentifier : recipients[0];
+    if (normalizePhone(participant) !== allowed) return 204;
+  }
   if (typeof message.id !== "string" || !/^AC[A-Za-z0-9_-]{1,128}$/.test(message.id)) return 400;
   if (type === "message.received") {
     if (message.direction !== "incoming" || typeof message.text !== "string") return 400;

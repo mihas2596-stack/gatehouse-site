@@ -15,6 +15,8 @@ A priced quote records the customer's explicit choice and the exact disclosure. 
 | Payment problem requiring action | One notice for the current publication while customer action is still necessary. | Payment needs attention. Review your options: [visit link] |
 | Payment succeeded | Existing email receipt and paid status in the visit. | No SMS |
 
+The isolated pilot confirmation labels the visit as a one-time test and explicitly says no visit is booked and no reply is needed. Schedule just this one confirmation for the authorized handset.
+
 Each SMS starts with `Gatehouse Home Cleaning: ` and ends with ` Reply STOP to opt out.` Dates, names, times and links above are examples. A visit link carries an opaque token in its fragment. It opens the visit's current state. Legacy booking IDs shared by multiple visits are excluded from SMS to preserve order isolation. Existing booking emails continue independently. The existing access reminder email applies when entry information is missing.
 
 For the production link format, Maria, and a 9–11 AM window, the confirmation and reminder take one GSM-7 segment each. The report with its deadline takes two. At $0.01 per segment these three texts cost $0.04 per visit, or $4 for 100 comparable visits, excluding plan and registration fees. Short-notice visits, exceptions, longer names, different windows and Unicode change the total. [Quo API pricing](https://www.quo.com/docs/mdx/pricing-support/pricing-overview)

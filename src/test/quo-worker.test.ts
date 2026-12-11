@@ -94,7 +94,7 @@ describe("Quo worker", () => {
 });
 
 function incoming(word: string) {
-  return { type:"message.received", data:{ context:{phoneNumberId:inbox,senderIdentifier:phone},
+  return { type:"message.received", data:{ context:{phoneNumberId:inbox,senderIdentifier:phone,recipientIdentifiers:["+17705550100"]},
     resource:{id:"ACincoming",direction:"incoming",text:word,createdAt:"2026-10-22T12:00:00Z"} } };
 }
 function signedRequest(body: string, signedBody = body, offset = 0, secret = key) {
@@ -125,8 +125,43 @@ describe("current Quo webhooks", () => {
     }
     expect(rpc).not.toHaveBeenCalled();
   });
+  it.each([
+    ["preview","off",""], ["preview","live",""], ["development","off",""], ["","off",""],
+    ["production","pilot",""], ["production","off","https://pilot.gatehousehomecleaning.com"],
+  ])("restricts the pilot webhook to its test participant even when delivery is off (%s/%s)",async (env,mode,pilotOrigin) => {
+    vi.stubEnv("VERCEL_ENV",env); vi.stubEnv("QUO_SMS_MODE",mode); vi.stubEnv("QUO_PILOT_SITE_ORIGIN",pilotOrigin);
+    const stranger="+14045550188";
+    const receive=incoming("STOP"); receive.data.context.senderIdentifier=stranger;
+    const group=incoming("HELP"); group.data.context.recipientIdentifiers.push(stranger);
+    const send=(recipients: string[]) => ({type:"message.delivered",data:{context:{
+      phoneNumberId:inbox,senderIdentifier:"+17705550100",recipientIdentifiers:recipients},
+      resource:{direction:"outgoing",id:"ACoutgoing"}}});
+    for (const event of [receive,group,send([stranger]),send([phone,stranger]),send([])]) {
+      const res=response(); await callback(signedRequest(JSON.stringify(event)),res); expect(res.code).toBe(204);
+    }
+    expect(rpc).not.toHaveBeenCalled(); expect(provider).not.toHaveBeenCalled();
+    rpc.mockResolvedValue(true);
+    for (const event of [incoming("HELP"),send([phone])]) {
+      const res=response(); await callback(signedRequest(JSON.stringify(event)),res); expect(res.code).toBe(204);
+    }
+    expect(rpc).toHaveBeenCalledTimes(2);
+    rpc.mockClear(); vi.stubEnv("QUO_PILOT_PHONE","");
+    expect(await handleQuoEvent(incoming("STOP"),inbox)).toBe(204);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+  it("accepts a production customer's STOP and delayed delivery while outgoing SMS are off", async () => {
+    vi.stubEnv("VERCEL_ENV","production"); vi.stubEnv("QUO_SMS_MODE","off"); vi.stubEnv("QUO_PILOT_SITE_ORIGIN","");
+    const stranger="+14045550188", msg=incoming("STOP"); msg.data.context.senderIdentifier=stranger;
+    const delivery={type:"message.delivered",data:{context:{phoneNumberId:inbox,senderIdentifier:"+17705550100",
+      recipientIdentifiers:[stranger]},resource:{direction:"outgoing",id:"AClate"}}};
+    rpc.mockResolvedValue(true); expect(await handleQuoEvent(msg,inbox)).toBe(204);
+    expect(await handleQuoEvent(delivery,inbox)).toBe(204);
+    expect(rpc).toHaveBeenCalledWith("gh_quo_keyword",expect.objectContaining({p_phone:stranger,p_keyword:"STOP"}));
+    expect(rpc).toHaveBeenCalledWith("gh_quo_delivery",{p_provider_id:"AClate",p_status:"delivered"});
+    expect(provider).not.toHaveBeenCalled();
+  });
   it.each(["delivered","failed","undelivered"])("persists signed %s before acknowledgment",async status => {
-    const event={type:"message."+status,data:{context:{phoneNumberId:inbox},resource:{direction:"outgoing",id:"ACoutgoing"}}};
+    const event={type:"message."+status,data:{context:{phoneNumberId:inbox,senderIdentifier:"+17705550100",recipientIdentifiers:[phone]},resource:{direction:"outgoing",id:"ACoutgoing"}}};
     rpc.mockResolvedValueOnce(null).mockResolvedValueOnce(true);
     expect(await handleQuoEvent(event,inbox)).toBe(503);
     expect(await handleQuoEvent(event,inbox)).toBe(204);

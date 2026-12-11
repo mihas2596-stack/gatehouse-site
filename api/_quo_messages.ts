@@ -71,6 +71,8 @@ export function formatQuoMessage(p: QuoMessagePayload, link: string | null, now 
       const midnight = visitDateStartNYMs(p.date);
       if (localDay.format(midnight - 1) !== localDay.format(now)) return null;
       body = `Tomorrow: ${when.name}, ${when.window}. Please allow entry. ${link}`;
+    } else if (p.test && p.kind === "confirmed") {
+      body = `ONE-TIME TEST. No visit is booked. No reply needed. Sample: ${when.name}, ${when.date}, ${when.window}. ${link}`;
     } else {
       body = `${p.kind === "confirmed" ? "Confirmed" : "Visit update"}: ${when.name} arrives ${when.date}, ${when.window}. ${link}`;
     }
