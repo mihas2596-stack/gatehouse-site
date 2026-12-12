@@ -354,6 +354,16 @@ describe("optional service texts at booking", () => {
     expect(inserts[0]).not.toHaveProperty("sms_opt_in_phone");
   });
 
+  it.each([["preview", "sk_test_x", true], ["preview", "sk_live_fixture", false],
+    ["production", "sk_test_x", false]] as const)("isolates pilot bookings (%s, %s)", async (env, key, expected) => {
+    vi.stubEnv("VERCEL_ENV", env);
+    vi.stubEnv("VERCEL_URL", "gatehouse-site-fixture.vercel.app");
+    vi.stubEnv("QUO_SMS_MODE", "pilot");
+    vi.stubEnv("STRIPE_SECRET_KEY", key);
+    expect((await submit()).code).toBe(200);
+    expect(inserts[0].is_test).toBe(expected);
+  });
+
   it("preserves a cached collect-only form even after rollout", async () => {
     vi.stubEnv("QUO_SMS_MODE", "live");
     expect((await submit()).code).toBe(200);

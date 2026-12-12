@@ -40,6 +40,10 @@ begin
     jsonb_build_object('phone',n,'sms_consent','{"granted":true,"mode":"quo","source":"/quote","version":"2026-12-10","text":"fixture"}'::jsonb));
   assert gh_quo_phone(v.id)=n;
   assert gh_quo_claim(true,n)='{}','no SMS for booking or card';
+  update gh_visits set status='cancelled' where id=v.id;
+  insert into gh_events(visit_id,actor,event,detail) values(v.id,'owner','visit_cancelled','{}');
+  assert gh_quo_claim(true,n)='{}','no cancellation before confirmation';
+  assert not exists(select from gh_quo_jobs where visit_id=v.id);
   update gh_visits set status='confirmed' where id=v.id;
   insert into gh_events(visit_id,actor,event,detail) values(v.id,'owner','visit_confirmed',
     jsonb_build_object('date',day,'window','morning','arrival_start','07:00'));

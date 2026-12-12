@@ -1047,7 +1047,8 @@ export default async function handler(req: Req, res: Res) {
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
               checklist: { rooms, ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
-              is_test: testScale,
+              is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
+                process.env.QUO_SMS_MODE === "pilot" && /^(sk|rk)_test_/.test(signingSecret)),
             });
             if (inserted) {
               visitRow = inserted;
