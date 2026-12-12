@@ -78,7 +78,7 @@ const Header = () => {
   // (C: /visit and /report join the minimal set — a client viewing
   // their own visit/report needs no site nav. /cleaner was already
   // minimal. /owner keeps the full header — it is the owner's desk.)
-  const minimalHeader = location.pathname === "/cleaner" || location.pathname === "/thank-you" || location.pathname === "/save-card" || location.pathname === "/quote" || location.pathname === "/visit" || location.pathname === "/report";
+  const minimalHeader = location.pathname === "/cleaner" || location.pathname === "/thank-you" || location.pathname === "/save-card" || location.pathname === "/quote" || location.pathname === "/visit" || location.pathname === "/v" || location.pathname === "/report";
   if (minimalHeader) {
     return (
       <header

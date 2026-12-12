@@ -1,8 +1,33 @@
 import { createCipheriv, createHash, randomBytes } from "crypto";
+import { dbRpc } from "./_db.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 
+export type SmsVisitScope = { visit?: string; sms_link?: string };
+
+export async function authorizeSmsVisitScope(
+  booking: { bid: string; email: string } & SmsVisitScope,
+  res: { status(code: number): { json(data: unknown): void } },
+): Promise<boolean> {
+  // Existing booking emails are authenticated by their existing signed tokens.
+  if (booking.visit === undefined && booking.sms_link === undefined) return true;
+  if (!booking.visit || !booking.sms_link) {
+    res.status(403).json({ ok: false, state: "invalid_link", error: "invalid_booking" });
+    return false;
+  }
+  const live = await dbRpc<{ visit?: string; booking?: string; email?: string }>(
+    "gh_quo_open_link", { p_token: booking.sms_link },
+  );
+  if (live === null) {
+    res.status(503).json({ ok: false, error: "status_unavailable" });
+    return false;
+  }
+  if (live.visit === booking.visit && live.booking === booking.bid && live.email === booking.email) return true;
+  res.status(403).json({ ok: false, state: "invalid_link", error: "invalid_booking" });
+  return false;
+}
+
 /** Fresh encrypted link, containing only this visit's verified context. */
-export function clientVisitLink(stripeKey: string, booking: { bid: string; email: string; name?: string }, anchor = ""): string {
+export function clientVisitLink(stripeKey: string, booking: { bid: string; email: string; name?: string } & SmsVisitScope, anchor = ""): string {
   const secret = process.env["BOOKING_LINK_SECRET"] || stripeKey;
   const key = createHash("sha256").update(`gatehouse-booking-link:${secret}`).digest();
   const iv = randomBytes(12);

@@ -1,10 +1,11 @@
+import { authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
 import { z } from "zod";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 import { dbConfigured, dbSelectStrict, dbUpdateCount } from "./_db.js";
 import { pickCustomerByEmail, resolveCustomerByRowId, type StripeCustomerLite } from "./_stripe_customer.js";
 import { configuredPreviewOrigins, PRODUCTION_SITE_ORIGIN } from "./_origin.js";
 
-type BookingPayload = {
+type BookingPayload = SmsVisitScope & {
   bid: string;
   email: string;
   name: string;
@@ -342,15 +343,18 @@ export default async function handler(req: Req, res: Res) {
     let name: string;
     const bookingSummary: Record<string, string> = {};
     let bt: string;
+    let scopedVisit: string | undefined;
     const arrivedWithToken = Boolean((parsed.data.bt ?? "").trim());
 
     if (parsed.data.bt) {
       const verified = verifyBookingLink(STRIPE_SECRET_KEY, parsed.data.bt);
-      if (!verified.ok) {
+      if (!verified.ok || !verified.payload) {
         logErr("booking_token", verified.reason);
         return json(400, { ok: false, error: "invalid_booking" });
       }
       const p = verified.payload;
+      if (!(await authorizeSmsVisitScope(p, res))) return;
+      scopedVisit = p.visit;
       // P0-4: a preview token must never start a Stripe Checkout session.
       if (p.preview === true) {
         return json(403, { ok: false, error: "preview_read_only" });
@@ -395,7 +399,7 @@ export default async function handler(req: Req, res: Res) {
     // unreadable, fail closed instead of issuing a session blind.
     let linkedCustomerId: string | null = null;
     if (arrivedWithToken && dbConfigured()) {
-      const visitRes = await dbSelectStrict<{ status: string | null; stripe_customer_id?: string | null }>(
+      const visitRes = await dbSelectStrict<{ id: string; status: string | null; stripe_customer_id?: string | null }>(
         "gh_visits",
         `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1`,
       );
@@ -404,6 +408,7 @@ export default async function handler(req: Req, res: Res) {
         return json(503, { ok: false, error: "db_unreadable" });
       }
       const visitRow = visitRes.rows[0] ?? null;
+      if (scopedVisit && visitRow?.id !== scopedVisit) return json(400, { ok: false, error: "invalid_booking" });
       linkedCustomerId = visitRow?.stripe_customer_id ?? null;
       const visitStatus = visitRow?.status ?? "";
       if (visitStatus === "cancelled") return json(409, { ok: false, error: "visit_cancelled" });

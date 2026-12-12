@@ -2,7 +2,7 @@ import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
-import { QUOTE_SMS, QUOTE_SMS_TEXT } from "../src/lib/smsDisclosure.js";
+import { QUOTE_SMS, QUOTE_SMS_TEXT, QUO_QUOTE_SMS, QUO_QUOTE_SMS_TEXT } from "../src/lib/smsDisclosure.js";
 import { z } from "zod";
 import { buildWorkRooms } from "./_work_scope.js";
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent, logEventStrict } from "./_db.js";
@@ -370,16 +370,18 @@ function verifyBookingLink(
 
 // Bind recovery to the phone and choice that won the visit INSERT. The
 // checklist carries only an opaque, visit-specific MAC, never contact data.
-function contactReceipt(secret: string, booking: string, phone: string, granted: boolean) {
-  return createHmac("sha256", secret).update(JSON.stringify([
-    "booking-contact", booking, phone, QUOTE_SMS.version, granted,
+function contactReceipt(secret: string, booking: string, phone: string, granted: boolean, quo: boolean) {
+  const version = quo ? QUO_QUOTE_SMS.version : QUOTE_SMS.version;
+  const mac = createHmac("sha256", secret).update(JSON.stringify([
+    "booking-contact", booking, phone, version, granted,
   ])).digest("hex");
+  return quo ? "quo." + mac : mac;
 }
 
 // A request can land on two server instances. Reserve its contact write
 // using the existing (source, event_id) key, separate from Stripe and Resend.
 // Only the reservation goes here. All personal data stays in the visit journal.
-async function saveContactOnce(visitId: string, bookingId: string, phone: string, choice?: boolean) {
+async function saveContactOnce(visitId: string, bookingId: string, phone: string, choice: boolean | undefined, quo: boolean) {
   const match = `visit_id=eq.${encodeURIComponent(visitId)}&event=eq.client_contact&limit=1`;
   const existing = await dbSelectStrict("gh_events", match);
   if (!existing.ok || existing.rows.length) return existing.ok;
@@ -389,8 +391,9 @@ async function saveContactOnce(visitId: string, bookingId: string, phone: string
       phone,
       ...(choice !== undefined ? {
         sms_consent: {
-          granted: choice, source: "/quote", mode: "collect_only",
-          version: QUOTE_SMS.version, text: QUOTE_SMS_TEXT,
+          granted: choice, source: "/quote", mode: quo ? "quo" : "collect_only",
+          version: quo ? QUO_QUOTE_SMS.version : QUOTE_SMS.version,
+          text: quo ? QUO_QUOTE_SMS_TEXT : QUOTE_SMS_TEXT,
         },
       } : {}),
     },
@@ -721,6 +724,10 @@ export default async function handler(req: Req, res: Res) {
       log("validate", { fields: Object.keys(errors) });
       return json(400, { ok: false, errors });
     }
+    const activeQuoForm = parsed.data.sms_version === QUO_QUOTE_SMS.version &&
+      (process.env.QUO_SMS_MODE === "live" ||
+        (process.env.QUO_SMS_MODE === "pilot" && process.env.VERCEL_ENV !== "production"));
+    const knownSmsForm = activeQuoForm || parsed.data.sms_version === QUOTE_SMS.version;
     {
       const errors: Record<string, string> =
         parsed.data.source === "quote"
@@ -730,7 +737,7 @@ export default async function handler(req: Req, res: Res) {
               ...(!parsed.data.message?.trim() ? { message: "Enter your question." } : {}),
             };
       if (parsed.data.sms_consent) {
-        if (parsed.data.source !== "quote" || parsed.data.sms_version !== QUOTE_SMS.version) {
+        if (parsed.data.source !== "quote" || !knownSmsForm) {
           errors.sms_consent = "Please refresh to review the current text options or uncheck the box to continue without texts.";
         } else if (!normalizePhone(parsed.data.phone)) {
           errors.sms_consent = "Enter a valid US mobile number or uncheck the text option.";
@@ -988,11 +995,11 @@ export default async function handler(req: Req, res: Res) {
             amountCents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
           };
           const contactPhone = (phone ?? "").replace(/\D/g, "");
-          const offeredChoice = !needsCustomQuote && parsed.data.sms_version === QUOTE_SMS.version
+          const offeredChoice = !needsCustomQuote && knownSmsForm
             ? parsed.data.sms_consent : undefined;
           const receiptSecret = bookingLinkSecret(signingSecret);
           const receipt = offeredChoice === undefined ? undefined
-            : contactReceipt(receiptSecret, bookingId, contactPhone, offeredChoice);
+            : contactReceipt(receiptSecret, bookingId, contactPhone, offeredChoice, activeQuoForm);
           if (!visitRow) {
             if (priceChanged) return priceConflict();
             // Natural-key dedup (L2): the bid above is new (fresh
@@ -1040,7 +1047,8 @@ export default async function handler(req: Req, res: Res) {
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
               checklist: { rooms, ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
-              is_test: testScale,
+              is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
+                process.env.QUO_SMS_MODE === "pilot" && /^(sk|rk)_test_/.test(signingSecret)),
             });
             if (inserted) {
               visitRow = inserted;
@@ -1097,13 +1105,15 @@ export default async function handler(req: Req, res: Res) {
             // in the owner email, so neither private portal could read it.
             if (contactPhone) {
               const original = createdByThisCall ? receipt : visitRow.checklist?.contact_receipt;
+              // The winning insert pins the disclosure across deployments and retries.
+              const originalQuo = typeof original === "string" && original.startsWith("quo.");
               let choice: boolean | undefined;
               if (original) {
-                if (contactReceipt(receiptSecret, bookingId, contactPhone, true) === original) choice = true;
-                else if (contactReceipt(receiptSecret, bookingId, contactPhone, false) === original) choice = false;
+                if (contactReceipt(receiptSecret, bookingId, contactPhone, true, originalQuo) === original) choice = true;
+                else if (contactReceipt(receiptSecret, bookingId, contactPhone, false, originalQuo) === original) choice = false;
                 else return json(409, { ok: false, errors: { phone: "This request already uses a different phone number. Check your original request before trying again." } });
               }
-              if (!await saveContactOnce(visitRow.id, bookingId, contactPhone, choice)) {
+              if (!await saveContactOnce(visitRow.id, bookingId, contactPhone, choice, originalQuo)) {
                 return json(503, { ok: false, error: "contact_save_failed" });
               }
             }

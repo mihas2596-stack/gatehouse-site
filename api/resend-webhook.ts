@@ -2,6 +2,7 @@
 // and is acknowledged only after the authoritative visit is protected.
 
 import { createHmac, timingSafeEqual } from "crypto";
+import { handleQuoEvent } from "./_quo_webhook.js";
 import { dbSelectStrict, dbUpdateCount, logEvent } from "./_db.js";
 import { processReportReply, type ResendEmailData } from "./_report_reply.js";
 import { webhookEventSeen, recordWebhookEvent } from "./_webhook_dedup.js";
@@ -12,17 +13,22 @@ export const config = {
   },
 };
 
-async function readRawBody(stream: unknown): Promise<string> {
+async function readRawBody(stream: unknown, maxBytes = Infinity): Promise<string> {
+  let size = 0;
   const chunks: Buffer[] = [];
   const readable = stream as AsyncIterable<Uint8Array>;
   for await (const chunk of readable) {
-    chunks.push(Buffer.from(chunk));
+    const bytes = Buffer.from(chunk);
+    size += bytes.length;
+    if (size > maxBytes) throw new Error("body_too_large");
+    chunks.push(bytes);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
 
 type Req = {
   method?: string;
+  url?: string;
   headers: Record<string, string | string[] | undefined>;
 };
 type Res = {
@@ -129,6 +135,24 @@ export default async function handler(req: Req, res: Res) {
   if (req.method !== "POST") {
     res.status(405).json({ ok: false, error: "method_not_allowed" });
     return;
+  }
+  // This function already receives unparsed bytes. Keep Quo's endpoint and
+  // signing key separate from Resend's, within the existing Vercel function budget.
+  if (new URL(req.url || "/", "https://www.gatehousehomecleaning.com").searchParams.get("provider") === "quo") {
+    res.setHeader("Cache-Control", "no-store");
+    const key = process.env.QUO_WEBHOOK_SECRET;
+    const inbox = process.env.QUO_PHONE_NUMBER_ID;
+    if (!key || !/^whsec_[A-Za-z0-9+/]+={0,2}$/.test(key) || !inbox) return res.status(503).end();
+    let rawBody: string;
+    try { rawBody = await readRawBody(req, 256 * 1024); }
+    catch { return res.status(400).end(); }
+    if (!verifySvix(key, header(req, "webhook-id"), header(req, "webhook-timestamp"), header(req, "webhook-signature"), rawBody)) {
+      return res.status(401).end();
+    }
+    let envelope: unknown;
+    try { envelope = JSON.parse(rawBody); } catch { return res.status(400).end(); }
+    try { return res.status(await handleQuoEvent(envelope, inbox)).end(); }
+    catch { return res.status(503).end(); }
   }
   const secret = process.env["RESEND_WEBHOOK_SECRET"];
   if (!secret) {

@@ -5,7 +5,7 @@ import { formatArrivalWindow } from "@/lib/utils";
 import { fmtPrice } from "@/config/calculator";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
@@ -802,9 +802,11 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
 const Visit = () => {
   const measuredStates = useRef(new Set<string>());
   const [searchParams] = useSearchParams();
+  const { state } = useLocation();
   // One-time link token: resolved from the URL once, then stripped from
   // the address bar so it never reaches analytics (see tokenStrip.ts).
-  const [bt] = useState<string>(() => resolveLinkToken("bt", "gh_visit_bt", searchParams.toString()));
+  const [bt] = useState<string>(() => searchParams.has("bt") || typeof state?.smsBookingToken !== "string"
+    ? resolveLinkToken("bt", "gh_visit_bt", searchParams.toString()) : state.smsBookingToken);
 
   const [data, setData] = useState<VisitData | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);

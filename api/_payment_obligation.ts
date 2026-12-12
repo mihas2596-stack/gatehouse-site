@@ -85,19 +85,23 @@ export type ChargeOutcome =
   | { outcome: "unknown"; error: string; payment_intent?: string }
   | { outcome: "mismatch"; error: string; detail: string };
 
-async function loadRow(bookingId: string): Promise<{ ok: boolean; row: ObligationRow | null }> {
+async function loadRow(bookingId: string, visitId?: string): Promise<{ ok: boolean; row: ObligationRow | null }> {
   const r = await dbSelectStrict<ObligationRow>(
     "gh_visits",
-    `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1`,
+    `booking_id=eq.${encodeURIComponent(bookingId)}${visitId ? `&id=eq.${encodeURIComponent(visitId)}` : ""}&order=visit_no.desc&limit=1`,
   );
   if (!r.ok) return { ok: false, row: null };
   return { ok: true, row: r.rows[0] ?? null };
 }
 
-async function loadEvents(bookingId: string): Promise<{ ok: boolean; events: ObligationEvent[] }> {
+function scopedJournalFilter(visitId?: string): string {
+  return visitId ? `&or=(visit_id.eq.${encodeURIComponent(visitId)},visit_id.is.null)` : "";
+}
+
+async function loadEvents(bookingId: string, visitId?: string): Promise<{ ok: boolean; events: ObligationEvent[] }> {
   const r = await dbSelectStrict<ObligationEvent>(
     "gh_events",
-    `booking_id=eq.${encodeURIComponent(bookingId)}&order=created_at.desc&limit=60`,
+    `booking_id=eq.${encodeURIComponent(bookingId)}${scopedJournalFilter(visitId)}&order=created_at.desc&limit=60`,
   );
   if (!r.ok) return { ok: false, events: [] };
   return { ok: true, events: r.rows };
@@ -176,6 +180,8 @@ async function stripePost(secretKey: string, ...args: Parameters<StripePost>): R
 }
 
 export type ChargeInput = {
+  // A scoped customer link may authorize one specific visit within a booking.
+  expectedVisitId?: string;
   secretKey: string;
   bookingId: string;
   customerId: string;
@@ -213,13 +219,14 @@ export async function reopenIssueAfterUnsettledCharge(
   bookingId: string,
   source: string,
   outcome: ChargeOutcome,
+  expectedVisitId?: string,
 ): Promise<void> {
   if (outcome.outcome === "processing") return;
   if (outcome.outcome === "failed" && outcome.error === "payment_requires_action") return;
-  const freshEv = await loadEvents(bookingId);
+  const freshEv = await loadEvents(bookingId, expectedVisitId);
   if (!freshEv.ok) return;
   const freshEvents = freshEv.events;
-  const freshRow = await loadRow(bookingId);
+  const freshRow = await loadRow(bookingId, expectedVisitId);
   if (!freshRow.ok || !freshRow.row) return;
   const row = freshRow.row;
   if (row.status === "paid" || row.status === "cancelled" || row.status === "refunded") return;
@@ -260,24 +267,24 @@ export async function chargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   // blocked timer attempt must NOT undo an owner's resolution.
   const outcome = await runChargeVisit(input);
   if (outcome.outcome !== "paid" && input.source !== "timer_24h") {
-    await reopenIssueAfterUnsettledCharge(input.bookingId, input.source, outcome);
+    await reopenIssueAfterUnsettledCharge(input.bookingId, input.source, outcome, input.expectedVisitId);
   }
   return outcome;
 }
 
 async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
-  const { secretKey, bookingId, customerId, source, deps } = input;
-  const rowRes = await loadRow(bookingId);
+  const { secretKey, bookingId, customerId, source, deps, expectedVisitId } = input;
+  const rowRes = await loadRow(bookingId, expectedVisitId);
   if (!rowRes.ok) return { outcome: "unknown", error: "db_unreadable" };
   const row = rowRes.row;
   if (!row) return { outcome: "blocked", error: "no_row" };
-  const evRes = await loadEvents(bookingId);
+  const evRes = await loadEvents(bookingId, expectedVisitId);
   if (!evRes.ok) return { outcome: "unknown", error: "db_unreadable" };
   const events = evRes.events;
   // Card choice is per booking, just like its price and consent. Updating
   // the shared customer's default card for visit B must not change A.
   const cardHistory = await dbSelectStrict<ObligationEvent>("gh_events",
-    `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.card_confirmed&order=created_at.desc,id.desc&limit=1`);
+    `booking_id=eq.${encodeURIComponent(bookingId)}${scopedJournalFilter(expectedVisitId)}&event=eq.card_confirmed&order=created_at.desc,id.desc&limit=1`);
   if (!cardHistory.ok) return { outcome: "unknown", error: "db_unreadable" };
   const selectedCard = cardHistory.rows.filter((e) => e.event === "card_confirmed")
     .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.detail?.["payment_method_id"];
@@ -470,9 +477,9 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   ].join("&");
   const claimed = replayingPendingCreate ? 1 : await dbUpdateCount("gh_visits", claimMatch, { status: "payment_pending" });
   if (claimed === 0) {
-    const fresh = await loadRow(bookingId);
+    const fresh = await loadRow(bookingId, expectedVisitId);
     const freshRow = fresh.ok ? fresh.row : null;
-    const freshEv = fresh.ok ? (await loadEvents(bookingId)).events : events;
+    const freshEv = fresh.ok ? (await loadEvents(bookingId, expectedVisitId)).events : events;
     if (freshRow?.status === "paid") return { outcome: "blocked", error: "already_paid" };
     if (freshRow?.status === "cancelled") return { outcome: "blocked", error: "visit_not_chargeable" };
     if (freshRow?.status === "payment_pending") return { outcome: "processing" };
@@ -527,7 +534,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   // flight) — that residual window is unavoidable, and the dispute
   // stays open. A DB read failure here fails closed WITHOUT
   // releasing the claim (a retry then reconciles it).
-  const preCreateRow = await loadRow(bookingId);
+  const preCreateRow = await loadRow(bookingId, expectedVisitId);
   if (!preCreateRow.ok) return { outcome: "unknown", error: "db_unreadable" };
   const preRow = preCreateRow.row;
   if (!preRow) {
@@ -545,7 +552,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
     await releaseClaim();
     return { outcome: "blocked", error: "report_not_current" };
   }
-  const preCreateEv = await loadEvents(bookingId);
+  const preCreateEv = await loadEvents(bookingId, expectedVisitId);
   if (!preCreateEv.ok) return { outcome: "unknown", error: "db_unreadable" };
   // Payment-date gate (B), same race as the issue/waive re-checks: a
   // reschedule to a future date between the claim and the create must
@@ -632,7 +639,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       if (n === 0) break;
     }
     if (!wrote) {
-      const fresh = await loadRow(bookingId);
+      const fresh = await loadRow(bookingId, expectedVisitId);
       if (fresh.ok && fresh.row?.status === "paid") {
         const receiptSent = await deps.sendReceipt(amountCents).catch(() => false);
         return { outcome: "paid", payment_intent: piId, adopted: true, receipt_sent: receiptSent };
@@ -671,7 +678,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   async function confirmExisting(intent: FoundIntent, nowMs: number = input.nowMs, afterLegacyValidationFailure = false): Promise<ChargeOutcome> {
     const piId = intent.id;
     const revalidation = await (async (): Promise<string | null> => {
-      const fr = await loadRow(bookingId);
+      const fr = await loadRow(bookingId, expectedVisitId);
       if (!fr.ok) return "db_unreadable";
       const frow = fr.row;
       if (!frow) return "no_row";
@@ -680,7 +687,7 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       if (frow.status !== "payment_pending") return "claim_lost";
       if (frow.report_status !== "sent") return "report_not_current";
       if (frow.report_sent_at !== row.report_sent_at) return "report_changed";
-      const fev = await loadEvents(bookingId);
+      const fev = await loadEvents(bookingId, expectedVisitId);
       if (!fev.ok) return "db_unreadable";
       const fevents = fev.events;
       if (latestReturnedAfterSent(fevents)) return "report_not_current";

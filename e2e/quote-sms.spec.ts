@@ -89,7 +89,7 @@ for (const optIn of [false, true]) {
     await expect(page).toHaveURL(/\/thank-you(?:[?#]|$)/);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
-      sms_consent: optIn, sms_version: "2026-12-10", terms_consent: true, photo_consent: true,
+      sms_consent: optIn, sms_version: process.env.QUO_SMS_MODE === "live" || (process.env.QUO_SMS_MODE === "pilot" && process.env.VERCEL_ENV !== "production") ? "2026-12-11" : "2026-12-10", terms_consent: true, photo_consent: true,
     });
   });
 }
