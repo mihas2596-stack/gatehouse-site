@@ -5,6 +5,7 @@
 // a standalone (name/email, no token) request still get a session.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import handler, { signBooking } from "../../api/create-checkout-session";
+import { gatehouseSiteOrigin, isAllowedOrigin } from "../../api/_origin";
 
 const LINK_SECRET = "link-secret";
 const BID = "bid-g3y-checkout";
@@ -195,6 +196,26 @@ describe("Checkout return links", () => {
     await handler({ ...reqWithToken(), headers: { origin: PREVIEW_DEPLOYMENT } }, r);
     expect(r.code).toBe(403);
     expect(sessionCalls).toBe(0);
+  });
+
+  it.each([
+    ["preview", "pilot", true],
+    ["preview", "off", false],
+    ["production", "pilot", false],
+  ] as const)("handles the branded quote and Checkout in %s/%s", async (environment, mode, allowed) => {
+    const pilot = "https://sms-pilot.gatehousehomecleaning.com";
+    vi.stubEnv("VERCEL_ENV", environment);
+    vi.stubEnv("QUO_SMS_MODE", mode);
+    vi.stubEnv("QUO_PILOT_SITE_ORIGIN", pilot);
+    expect(isAllowedOrigin(pilot, [])).toBe(allowed);
+    expect(isAllowedOrigin("https://other.gatehousehomecleaning.com", [])).toBe(false);
+    const r = res();
+    await handler({ ...reqWithToken(), headers: { origin: pilot } }, r);
+    expect(r.code).toBe(allowed ? 200 : 403);
+    if (allowed) {
+      expect(gatehouseSiteOrigin()).toBe(pilot);
+      expect(new URL(sessionParams.get("success_url")!).origin).toBe(pilot);
+    }
   });
 
   it("does not start Stripe from a preview with no trusted host", async () => {
