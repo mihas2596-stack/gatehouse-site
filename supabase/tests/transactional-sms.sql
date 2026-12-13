@@ -1,14 +1,16 @@
 -- Run on an isolated database after schema.sql and migrations. All fixtures roll back.
 begin;
 do $$
-declare v uuid; roster uuid; other uuid; n int; j uuid; claims jsonb; reminder gh_sms_jobs; snapshot gh_visits; record_sid text:='SM'||repeat('a',32);
+declare v uuid; roster uuid; other uuid; n int; j uuid; claims jsonb; reminder gh_sms_jobs; snapshot gh_visits; record_sid text:='SM'||repeat('a',32); original_path text:=current_setting('search_path');
 begin
  insert into gh_visits(booking_id,status) values('sms-qa-without-consent','requested') returning id into v;
  assert not exists(select from gh_sms_consents where subject=v);
- insert into gh_visits(booking_id,status,sms_opt_in_phone,client_email,amount_cents)
+ perform set_config('search_path','pg_catalog',true);
+ insert into public.gh_visits(booking_id,status,sms_opt_in_phone,client_email,amount_cents)
  values('sms-qa','requested','+14045550123','qa@example.invalid',2500) returning id into v;
- insert into gh_events(visit_id,actor,event,detail)
+ insert into public.gh_events(visit_id,actor,event,detail)
  select v,'client','client_contact','{"phone":"4045550123"}'::jsonb from generate_series(1,2);
+ perform set_config('search_path',original_path,true);
  assert (select count(*)=1 from gh_sms_jobs where visit_id=v and kind='received');
  select * into reminder from gh_sms_jobs where visit_id=v and kind='received';
  select * into snapshot from gh_visits where id=v;
@@ -19,7 +21,9 @@ begin
  cleaner_token_expires=now()+interval '8 days',cleaner_token_hash='fixture',status='confirmed' where id=v;
  assert not gh_sms_cleaner_consent(v,'wrong','2026-11-23');
  assert gh_sms_cleaner_consent(v,'fixture','2026-11-23');
- insert into gh_events(visit_id,actor,event,detail) values(v,'owner','visit_confirmed',jsonb_build_object('date',current_date+4,'window','8–10 AM'));
+ perform set_config('search_path','pg_catalog',true);
+ insert into public.gh_events(visit_id,actor,event,detail) values(v,'owner','visit_confirmed',jsonb_build_object('date',current_date+4,'window','8–10 AM'));
+ perform set_config('search_path',original_path,true);
  insert into gh_events(visit_id,actor,event,detail) values(v,'owner','visit_confirmed',jsonb_build_object('date',current_date+4,'window','8–10 AM'));
  assert (select count(*)=1 from gh_sms_jobs where visit_id=v and kind='confirmed');
  assert (select count(*)=2 from gh_sms_jobs where visit_id=v and kind='reminder' and state='pending');

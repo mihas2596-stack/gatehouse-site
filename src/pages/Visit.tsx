@@ -5,7 +5,7 @@ import { formatArrivalWindow } from "@/lib/utils";
 import { fmtPrice } from "@/config/calculator";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
@@ -16,7 +16,7 @@ import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
-import { resolveLinkToken } from "@/lib/tokenStrip";
+import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
 import { toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
 
 type VisitStateName =
@@ -248,7 +248,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   // fetch that fails before anything loaded shows not_ready, and then
   // with a retry button.
   const reload = useCallback(() => {
-    fetch(`/api/report?bt=${encodeURIComponent(bt)}`)
+    readCustomerPage("report", bt)
       .then(async (r) => {
         const j = (await r.json()) as ReportData;
         if (!r.ok || j.ok === false) throw new Error("bad");
@@ -802,9 +802,11 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
 const Visit = () => {
   const measuredStates = useRef(new Set<string>());
   const [searchParams] = useSearchParams();
+  const { state } = useLocation();
   // One-time link token: resolved from the URL once, then stripped from
   // the address bar so it never reaches analytics (see tokenStrip.ts).
-  const [bt] = useState<string>(() => resolveLinkToken("bt", "gh_visit_bt", searchParams.toString()));
+  const [bt] = useState<string>(() => searchParams.has("bt") || typeof state?.smsBookingToken !== "string"
+    ? resolveLinkToken("bt", "gh_visit_bt", searchParams.toString()) : state.smsBookingToken);
 
   const [data, setData] = useState<VisitData | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -854,7 +856,7 @@ const Visit = () => {
     // A refetch never flashes the loading screen over loaded content.
     if (!dataRef.current) setLoading(true);
     try {
-      const r = await fetch(`/api/visit?bt=${encodeURIComponent(bt)}`);
+      const r = await readCustomerPage("visit", bt);
       let j: VisitData;
       try {
         j = (await r.json()) as VisitData;

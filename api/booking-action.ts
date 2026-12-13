@@ -1,3 +1,4 @@
+import { loadQuoNotices } from "./_quo_owner.js";
 import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
@@ -37,7 +38,7 @@ import { reportReplyAddress } from "./_report_reply.js";
 import { z } from "zod";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createHash, randomBytes } from "crypto";
 import {
-  dbConfigured, dbSelect, dbSelectStrict, loadCancellationJournal, scheduleSnapshotMatch, dbInsert, dbDelete, dbDeleteCount, dbUpdate, dbUpdateCount, dbUpsert, logEvent, logEventStrict,
+  dbConfigured, dbRpc, dbSelect, dbSelectStrict, loadCancellationJournal, scheduleSnapshotMatch, dbInsert, dbDelete, dbDeleteCount, dbUpdate, dbUpdateCount, dbUpsert, logEvent, logEventStrict,
   newCleanerToken, hashToken, tokenHashEquals, storageSignDownload,
   storageSignUpload, storageObjectInfo, storageRemove, ALLOWED_PHOTO_TYPES, MAX_PHOTO_BYTES,
 } from "./_db.js";
@@ -142,11 +143,12 @@ type Res = {
 };
 
 const ActionSchema = z.object({
-  action: z.enum(["mark_same_cleaner_reviewed", "invite_next_visit", "owner_cancel", "set_test_booking", "resend_status_email", "set_client_phone", "approve", "dispute", "resolve", "charge", "status", "confirm", "assign_confirm", "approve_request", "resend_confirmation", "resend_owner_notification", "send_report", "decline_date", "set_cleaner", "set_access_notes", "set_access_secret", "charge_fee", "delete_card", "cleaner_link", "get_cleaner_link", "revoke_cleaner_link", "client_link", "return_report", "resolve_cleaner_concern", "preview_link", "owner_photo_sign", "owner_photo_register", "owner_photo_delete", "roster_add", "roster_update", "roster_import", "issue_request_payment", "issue_arrange_reclean", "issue_waive_charge", "issue_renotify", "delete_visit"]),
+  action: z.enum(["stop_customer_texts", "review_sms_notice", "mark_same_cleaner_reviewed", "invite_next_visit", "owner_cancel", "set_test_booking", "resend_status_email", "set_client_phone", "approve", "dispute", "resolve", "charge", "status", "confirm", "assign_confirm", "approve_request", "resend_confirmation", "resend_owner_notification", "send_report", "decline_date", "set_cleaner", "set_access_notes", "set_access_secret", "charge_fee", "delete_card", "cleaner_link", "get_cleaner_link", "revoke_cleaner_link", "client_link", "return_report", "resolve_cleaner_concern", "preview_link", "owner_photo_sign", "owner_photo_register", "owner_photo_delete", "roster_add", "roster_update", "roster_import", "issue_request_payment", "issue_arrange_reclean", "issue_waive_charge", "issue_renotify", "delete_visit"]),
   // Roster actions carry no booking; the handler enforces booking_id
   // for every other action after the roster branch.
   booking_id: z.string().min(1).max(100).optional(),
   visit_id: z.string().uuid().optional(),
+  sms_notice_key: z.string().min(1).max(100).optional(),
   cancellation_requested_by: z.enum(["gatehouse", "client"]).optional(),
   expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
@@ -1415,6 +1417,30 @@ export default async function handler(req: Req, res: Res) {
     }
     if (!bookingId) return json(400, { ok: false, error: "invalid_request" });
 
+    if (action === "stop_customer_texts") {
+      const phone = normalizeClientPhone(parsed.data.client_phone);
+      const visitId = parsed.data.visit_id;
+      if (!visitId || !phone) return json(400, { ok: false, error: "invalid_request" });
+      const result = await dbRpc<{ stopped: boolean }>("gh_quo_owner_stop", {
+        p_visit: visitId, p_booking: bookingId, p_expected: phone,
+      });
+      if (!result) return json(503, { ok: false, error: "status_unavailable" });
+      if (!result.stopped) return json(409, { ok: false, error: "sms_contact_changed" });
+      return json(200, { ok: true, sms_stopped: true });
+    }
+    if (action === "review_sms_notice") {
+      const visitId = parsed.data.visit_id;
+      const key = parsed.data.sms_notice_key;
+      if (!visitId || !key) return json(400, { ok: false, error: "invalid_request" });
+      const visit = await dbSelectStrict("gh_visits", `id=eq.${visitId}&booking_id=eq.${encodeURIComponent(bookingId)}&select=id&limit=1`);
+      if (!visit.ok) return json(503, { ok: false, error: "db_unreadable" });
+      if (!visit.rows.length) return json(404, { ok: false, error: "visit_not_found" });
+      const sms = await loadQuoNotices([visitId]);
+      if (!sms.available) return json(503, { ok: false, error: "status_unavailable" });
+      if (!sms.notices.get(visitId)?.some(n => n.key === key)) return json(200, { ok: true, already: true });
+      const saved = await logEventStrict(visitId, bookingId, "owner", "quo_attention_reviewed", { key });
+      return json(saved ? 200 : 503, { ok: saved, ...(saved ? {} : { error: "db_error" }) });
+    }
     if (action === "mark_same_cleaner_reviewed") {
       const visitId = parsed.data.visit_id;
       if (!visitId) return json(400, { ok: false, error: "visit_id_required" });

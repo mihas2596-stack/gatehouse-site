@@ -28,6 +28,6 @@ if (!privateScripts.length || privateScripts.some(s => !s.getAttribute('src')?.s
   throw Error('Private portals must boot from local assets without tracking scripts');
 }
 const config = JSON.parse(readFileSync('vercel.json', 'utf8'));
-for (const route of ['/visit','/save-card','/report','/cleaner','/owner']) {
+for (const route of ['/v','/visit','/save-card','/report','/cleaner','/owner']) {
   if (!config.rewrites.some(r => r.source === route && r.destination === '/cabinet.html')) throw Error('Missing private shell for ' + route);
 }

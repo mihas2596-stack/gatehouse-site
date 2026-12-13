@@ -1,3 +1,4 @@
+import { loadQuoNotices } from "./_quo_owner.js";
 import type { Checklist } from "./_room_report.js";
 // Owner view API — read-only lists over the visit database.
 //   GET /api/owner?view=list              → latest visits + photo counts
@@ -351,7 +352,7 @@ export default async function handler(req: Req, res: Res) {
       const reportEmailEvents = journalEvents
         .filter((e) => e.event === "report_sent")
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-      const emailStatuses = await loadVisitEmailStatuses([visitId]);
+      const [emailStatuses, sms] = await Promise.all([loadVisitEmailStatuses([visitId]), loadQuoNotices([visitId])]);
       if (!emailStatuses.ok) return json(502, { ok: false, error: "db_error" });
       const entryRow = await loadAccess(visitId);
       const entryReminderSent = journalEvents.some((e) => e.event === "entry_reminder_sent");
@@ -359,6 +360,10 @@ export default async function handler(req: Req, res: Res) {
         ok: true,
         visit: {
           ...annotateVisit(visit, openedAt),
+          sms_notices: sms.notices.get(visitId) ?? [],
+          sms_latest: sms.delivery.get(visitId) ?? null,
+          sms_status_unavailable: !sms.available,
+          sms_opt_out_available: Boolean(process.env.QUO_API_KEY || process.env.QUO_PHONE_NUMBER_ID || process.env.QUO_WEBHOOK_SECRET),
           client_phone: await loadClientPhone(visitId),
           entry_choice: {
             method: visit["entry_method"] ?? null,
@@ -637,7 +642,7 @@ export default async function handler(req: Req, res: Res) {
         if (ph) clientPhone.set(c.visit_id, ph);
       }
     }
-    const emailStatuses = await loadVisitEmailStatuses(ids);
+    const [emailStatuses, sms] = await Promise.all([loadVisitEmailStatuses(ids), loadQuoNotices(ids)]);
     if (!emailStatuses.ok) return json(502, { ok: false, error: "db_error" });
     signalsTruncated ||= emailStatuses.truncated;
     return json(200, {
@@ -651,10 +656,12 @@ export default async function handler(req: Req, res: Res) {
       // signal short — the badges below are then a partial view, and
       // the panel must not read them as complete.
       signals_truncated: signalsTruncated || requestsTruncated,
+      sms_status_unavailable: !sms.available,
       next_offset: page.length > 100 ? offset + 100 : null,
       visits: [...visits.map((v) => {
         return {
           ...annotateVisit(v, opened.get(v.id) ?? null),
+          sms_notices: sms.notices.get(v.id) ?? [],
           ...(emailStatuses.statuses.get(v.id) ?? NO_EMAIL_STATUSES),
           photo_count: counts.get(v.id) ?? 0,
           issue_photo_count: issuePhotoCounts.get(v.id) ?? 0,

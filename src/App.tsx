@@ -30,6 +30,7 @@ const SaveCard = lazy(() => import("./pages/SaveCard"));
 const Cleaner = lazy(() => import("./pages/Cleaner"));
 const Owner = lazy(() => import("./pages/Owner"));
 const Report = lazy(() => import("./pages/Report"));
+const QuoVisitEntry = lazy(() => import("./pages/QuoVisitEntry"));
 const Visit = lazy(() => import("./pages/Visit"));
 
 const queryClient = new QueryClient();
@@ -60,6 +61,7 @@ const App = () => (
             <Route path="/cleaner" element={<Cleaner />} />
             <Route path="/owner" element={<Owner />} />
             <Route path="/report" element={<Report />} />
+            <Route path="/v" element={<QuoVisitEntry />} />
             <Route path="/visit" element={<Visit />} />
             <Route path="/availability" element={<Navigate to="/quote" replace />} />
             <Route path="/about" element={<About />} />

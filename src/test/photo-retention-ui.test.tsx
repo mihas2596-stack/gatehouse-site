@@ -20,7 +20,7 @@ beforeEach(() => {
     photos_expired: true, photo_items: [], checklist: null,
   };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (String(url).startsWith("/api/report?") && !init?.method) return { ok: true, json: async () => report };
+    if (url === "/api/report?view=customer" && init?.method === "GET" && new Headers(init.headers).get("authorization") === "Bearer test-retention") return { ok: true, json: async () => report };
     if (url === "/api/report" && init?.method === "POST") {
       report = { ...report, state: "issue_open", photo_save_failed: true };
       return { ok: true, json: async () => report };

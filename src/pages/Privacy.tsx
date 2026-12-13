@@ -299,7 +299,7 @@ const Privacy = () => {
         <h2 id="privacy-14" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">
           14. TEXT MESSAGES</h2>
         <p className="mb-4">
-          You can opt in by checking the separate, unchecked box before sending a priced cleaning request. We record your choice, the number you provided, when and where you made the choice, and the consent wording. We use this record to document your preferences. Once service texting is available, Gatehouse Home Cleaning may send automated texts about your request, appointment, cleaner, schedule changes, cleaning report, payment status, or support questions. You can book without opting in. Custom quotes and general inquiries are handled by email.
+          You can opt in by checking the separate, unchecked box before sending a priced cleaning request. We record your choice, the number you provided, when and where you made the choice, and the consent wording. We use this record to document your preferences. If you opt in, Gatehouse Home Cleaning may send you automated texts about appointment confirmations, reminders, cleaner or schedule changes, cancellations, cleaning reports, and payment issues. You can book without opting in. Custom quotes and general inquiries are handled by email.
         </p>
         <p className="mb-4">
           Message frequency varies. Message and data rates may apply. Reply STOP to opt out. We’ll stop sending service texts to that number after you opt out. Reply HELP for help or email us at{" "}

@@ -45,12 +45,13 @@ describe("booking connection recovery", () => {
     fireEvent.click(document.getElementById("b-photo")!);
     fireEvent.click(document.getElementById("b-terms")!);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send request" })); });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Web Crypto can finish the request signature after React has flushed the click.
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
     expect(screen.getByText(/couldn’t confirm whether your request was received/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send request" })).toBeEnabled();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send request" })); });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     const requests = fetchMock.mock.calls as unknown as [string, RequestInit][];
     expect(JSON.parse(String(requests[1][1].body)).request_id)
       .toBe(JSON.parse(String(requests[0][1].body)).request_id);

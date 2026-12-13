@@ -10,7 +10,7 @@ import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
-import { resolveLinkToken } from "@/lib/tokenStrip";
+import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
 
 type ReportStateName =
@@ -158,7 +158,7 @@ const Report = () => {
     // A refetch never flashes the loading screen over loaded content.
     if (!dataRef.current) setLoading(true);
     try {
-      const r = await fetch(`/api/report?bt=${encodeURIComponent(bt)}`);
+      const r = await readCustomerPage("report", bt);
       let j: ReportData;
       try {
         j = (await r.json()) as ReportData;

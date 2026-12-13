@@ -1,3 +1,4 @@
+import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
 import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
@@ -56,6 +57,10 @@ type Visit = {
   cleaner_profile?: CleanerProfile | null;
   request_approved?: boolean;
   report_email?: string | null;
+  sms_notices?: QuoNotice[];
+  sms_latest?: QuoNotice | null;
+  sms_status_unavailable?: boolean;
+  sms_opt_out_available?: boolean;
   cleaner_link_issued?: boolean;
   cleaner_link_active?: boolean;
   cleaner_link_expires?: string | null;
@@ -113,6 +118,7 @@ type QueueAction = { order: number; label: string; reason: string; focus: FocusB
 const topQueueAction = (v: Visit): QueueAction | null => {
   if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
   if (pendingSameCleaner(v)) return { order: 5, label: "Check cleaner availability", reason: "The customer requested the same cleaner for another visit.", focus: "summary" };
+  if (v.sms_notices?.length) return { order: 2, label: "Review customer texts", reason: "A customer text needs follow-up.", focus: "summary" };
   if (isClosedVisit(v)) return null;
   if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
   if (v.status === "requested" && v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
@@ -178,6 +184,7 @@ const humanActionError = (error: unknown, recleanBy?: unknown): string => {
     case "confirmed_window_required": return "Choose a valid arrival start and end time for this date in Atlanta.";
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
+    case "sms_contact_changed": return "The customer’s contact has changed. Refresh the visit and confirm the number before recording the opt-out.";
     case "report_delivery_in_progress": return "Email delivery is in progress. Refresh the visit in a minute.";
     case "delivery_lookup_required": return "The email provider could not confirm delivery. Check the message in Resend before sending another copy. Automatic payment is paused.";
     case "checklist_stale":
@@ -386,6 +393,7 @@ const Owner = () => {
     }
   };
   const [error, setError] = useState("");
+  const [smsUnavailable, setSmsUnavailable] = useState(false);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Visit | null>(null);
   const [photos, setPhotos] = useState<Photo[]>([]);
@@ -580,7 +588,7 @@ const Owner = () => {
     if (!silent) setError("");
     try {
       const r = await fetch("/api/owner?view=list", { headers: headers() });
-      const j = (await r.json()) as { ok: boolean; visits?: Visit[]; error?: string; next_offset?: number | null };
+      const j = (await r.json()) as { ok: boolean; visits?: Visit[]; error?: string; next_offset?: number | null; sms_status_unavailable?: boolean };
       if (tokenRef.current !== token) return null;
       if (!j.ok) {
         if (j.error === "unauthorized") {
@@ -590,6 +598,7 @@ const Owner = () => {
         return null;
       } else {
         setVisits(j.visits ?? []);
+        setSmsUnavailable(j.sms_status_unavailable === true);
         setNextOffset(j.next_offset ?? null);
         return j.visits ?? [];
       }
@@ -1534,6 +1543,7 @@ const Owner = () => {
         <OwnerPasskey key={token} session={token} onSignIn={rememberSession} />
         <button type="button" className="text-sm underline" onClick={clearSession}>Sign out</button>
         {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
+        {smsUnavailable && <p role="status" className="mb-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh this page.</p>}
         {loading && visits.length > 0 && <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
         <div className={selected ? "lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-6 lg:items-start" : ""}>
           <div className={selected ? "hidden lg:block lg:sticky lg:top-24 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-1" : ""}>
@@ -2121,6 +2131,23 @@ const Owner = () => {
                 <div className="flex flex-wrap items-center gap-2 mt-2">
                   <a className="text-base underline break-all" href={`mailto:${v.client_email ?? ""}`}>{v.client_email ?? ""}</a>
                 </div>
+                {v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
+                {v.sms_latest?.state === "accepted" && <p className="mt-3 text-sm">Latest customer text: accepted by Quo. Delivery has not been confirmed. Check the conversation in Quo before resending.</p>}
+                {v.sms_latest?.state === "delivered" && <p className="mt-3 text-sm">Latest customer text: Quo reported delivery.</p>}
+                {v.sms_notices?.map(notice => (
+                  <div key={notice.key} className="mt-3 rounded-lg border border-border p-3">
+                    <p className="font-semibold">{notice.kind === "help" ? "Customer requested text support" : "Check customer text delivery"}</p>
+                    <p className="mt-1 text-sm">{notice.kind === "help" ? "Open the customer’s conversation in Quo and follow up by email if needed."
+                      : notice.code === "provider_opt_out" ? "The customer opted out of texts. Use email for any follow-up."
+                      : notice.state === "unknown" ? "Quo may have received this text. Check the conversation before contacting the customer again."
+                      : "This text did not go through. Check the visit email and follow up by email if needed."}</p>
+                    {notice.code === "http_402" && <p className="mt-1 text-sm">Check the workspace’s messaging balance in Quo.</p>}
+                    {(notice.code === "http_401" || notice.code === "http_403") && <p className="mt-1 text-sm">Check the server’s Quo API access and sender permissions.</p>}
+                    {notice.kind !== "help" && <p className="mt-1 text-sm text-muted-foreground">Message: {({ confirmed: "Visit confirmation", changed: "Visit update", reminder: "Arrival reminder", cancelled: "Cancellation", report: "Cleaning report", payment_issue: "Payment update" } as Record<string, string>)[notice.kind] ?? "Visit update"}.</p>}
+                    <Button variant="outline" size="sm" className="mt-2 min-h-11 md:min-h-11" disabled={acting !== ""}
+                      onClick={() => void runAction("Mark text follow-up reviewed", { action: "review_sms_notice", visit_id: v.id, booking_id: v.booking_id, sms_notice_key: notice.key })}>Mark reviewed</Button>
+                  </div>
+                ))}
                 <div className="mt-4"><ClientContact key={`${v.id}:${v.client_phone ?? ""}`} phone={v.client_phone} name={v.client_name ?? null} compact /></div>
                 {/* C: "Update client phone" lives in "More actions"
                     below, not as a standalone disclosure on the card. */}
@@ -2259,6 +2286,12 @@ const Owner = () => {
                     <Button type="submit" variant="outline" disabled={acting !== ""}>Save phone</Button>
                   </form>
                 </details>
+                {v.sms_opt_out_available && v.client_phone && (
+                  <Button variant="outline" className="mt-3 min-h-11 md:min-h-11" disabled={acting !== ""} onClick={async () => {
+                    const confirm = await askConfirm("Record text opt-out", `Did the customer ask to stop texts to ${v.client_phone}? This blocks all automated Gatehouse texts to this number.`, "Record opt-out");
+                    if (confirm) void runAction("Record text opt-out", { action: "stop_customer_texts", visit_id: v.id, booking_id: v.booking_id, client_phone: v.client_phone });
+                  }}>Record text opt-out</Button>
+                )}
                 {/* C: next-visit invitation — moved here from its own
                     prominent block on the paid card. The visit data
                     carries no frequency, so the panel cannot tell a

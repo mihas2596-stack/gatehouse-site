@@ -36,34 +36,15 @@ describe("SMS dispatcher", () => {
     await handler({ method: "GET", headers: {}, url: "/api/visit?sms=1" }, res);
     expect(res.code).toBe(403); expect(rpc).not.toHaveBeenCalled();
   });
-  it.each([
-    [201, "accepted"], [429, "retry"], [400, "failed"], [503, "unknown"], [0, "unknown"],
-  ] as const)("records the outcome for provider result %s", async (status, result) => {
-    rpc.mockResolvedValueOnce({ id, phone }).mockResolvedValueOnce(payload).mockResolvedValueOnce(true).mockResolvedValueOnce({});
-    const network = vi.fn().mockResolvedValueOnce(Response.json({ valid: true, country_code: "US", phone_number: phone }));
-    if (status) network.mockResolvedValueOnce(Response.json({ sid }, { status }));
-    else network.mockRejectedValueOnce(new Error("timeout"));
+  it.each(["pilot", "live"])("retires legacy Twilio dispatch even if its old %s flag is present", async mode => {
+    vi.stubEnv("SMS_MODE", mode);
+    const network = vi.fn();
     vi.stubGlobal("fetch", network);
     const res = response();
     await handler({ method: "GET", headers: credentials, url: "/api/visit?sms=1" }, res);
-    expect(res.code).toBe(200); expect(network).toHaveBeenCalledTimes(2);
-    expect(network.mock.calls[1][1].body.get("Body")).toContain("$12.34");
-    expect(rpc).toHaveBeenCalledWith("gh_sms_finish", expect.objectContaining({ job: id, result }));
-  });
-  it("rejects a Canadian NANP recipient after Lookup", async () => {
-    rpc.mockResolvedValueOnce({ id, phone }).mockResolvedValueOnce(true).mockResolvedValueOnce({});
-    const network = vi.fn().mockResolvedValue(Response.json({ valid: true, country_code: "CA", phone_number: phone }));
-    vi.stubGlobal("fetch", network);
-    await handler({ method: "GET", headers: credentials, url: "/api/visit?sms=1" }, response());
-    expect(network).toHaveBeenCalledTimes(1);
-    expect(rpc).toHaveBeenCalledWith("gh_sms_finish", expect.objectContaining({ result: "suppressed" }));
-  });
-  it("aborts if consent changes during Lookup", async () => {
-    rpc.mockResolvedValueOnce({ id, phone }).mockResolvedValueOnce({}).mockResolvedValueOnce(true).mockResolvedValueOnce({});
-    const network = vi.fn().mockResolvedValue(Response.json({ valid: true, country_code: "US", phone_number: phone }));
-    vi.stubGlobal("fetch", network);
-    await handler({ method: "GET", headers: credentials, url: "/api/visit?sms=1" }, response());
-    expect(network).toHaveBeenCalledTimes(1);
+    expect(res.code).toBe(200);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
   });
 });
 describe("SMS webhooks and links", () => {

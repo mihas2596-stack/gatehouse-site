@@ -4,6 +4,13 @@ import path from "path";
 
 // https://vitejs.dev/config/
 export default defineConfig(({ isSsrBuild }) => ({
+  // Only this boolean is public. The pilot form is for an isolated preview.
+  define: {
+    "import.meta.env.VITE_QUO_QUOTE_ACTIVE": JSON.stringify(
+      process.env.QUO_SMS_MODE === "live" ||
+      (process.env.QUO_SMS_MODE === "pilot" && process.env.VERCEL_ENV !== "production")
+    ),
+  },
   build: isSsrBuild ? {} : {
     rollupOptions: { input: { public: "index.html", cabinet: "cabinet.html" } },
   },

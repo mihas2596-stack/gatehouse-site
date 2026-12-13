@@ -189,3 +189,38 @@ test("a stale email link explains a missing visit and offers the actual list", a
   await page.getByRole("button", { name: "Back to all visits" }).click();
   await expect(page.getByRole("button", { name: /Morgan Example/ })).toBeVisible();
 });
+
+for (const width of [320, 390, 430, 820, 1440]) {
+  test(`owner can review an uncertain customer text at ${width}px without resending it`, async ({ page, context }) => {
+    await page.setViewportSize({ width, height: 880 });
+    await attachFixtures(context);
+    await context.addInitScript(session => localStorage.setItem("gh_owner_session", session), mintOwnerSessionToken(secret, now()));
+    let reviewed = false;
+    const actions: string[] = [];
+    await context.route("**/api/**", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.pathname === "/api/booking-action" && request.postDataJSON()?.action === "review_sms_notice") {
+        actions.push(request.postDataJSON().sms_notice_key);
+        reviewed = true;
+        return route.fulfill({ json: { ok: true } });
+      }
+      const notice = { key: "j:abc:unknown", kind: "report", state: "unknown", at: "2026-12-11T14:00:00Z" };
+      const visit = { ...first, is_test: false, sms_notices: reviewed ? [] : [notice] };
+      if (url.pathname === "/api/owner" && url.searchParams.get("view") === "list")
+        return route.fulfill({ json: { ok: true, visits: [visit], next_offset: null } });
+      if (url.pathname === "/api/owner" && url.searchParams.get("view") === "detail")
+        return route.fulfill({ json: { ok: true, visit, events: [], photos: [] } });
+      return route.fallback();
+    });
+    await page.goto("/owner");
+    await page.getByRole("button", { name: "Review customer texts: Taylor Sample" }).click();
+    await expect(page.getByText("Quo may have received this text.", { exact: false })).toBeVisible();
+    const review = page.getByRole("button", { name: "Mark reviewed" });
+    expect((await review.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await review.click();
+    await expect(review).toHaveCount(0);
+    expect(actions).toEqual(["j:abc:unknown"]);
+  });
+}

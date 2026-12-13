@@ -2,13 +2,13 @@ import { createHash } from "node:crypto";
 import { dbRpc } from "./_db.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { cleanerLinkSecretCandidates, mintCleanerLinkV2 } from "./_cleaner_link.js";
-import { linkMac, message, normalizePhone, same, validSignature, type Payload } from "./_sms.js";
+import { dispatchQuo } from "./_quo_dispatch.js";
+import { linkMac, normalizePhone, same, validSignature, type Payload } from "./_sms.js";
 
 type Req = { method?: string; url?: string; headers: Record<string, string | string[] | undefined>; body?: unknown };
 type Res = { status(n: number): Res; end(body?: string): void; setHeader(k: string, v: string): void };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const sidPattern = /^SM[0-9a-f]{32}$/i;
-const terminalWithoutLink = new Set(["issue", "paid", "cancelled"]);
 function binding(p: Payload) { return p.audience === "cleaner" ? p.hash : p.email; }
 function cleanerToken(p: Payload) {
   if (!p.hash || !p.issuance || !(Date.parse(p.expiry) > Date.now())) return null;
@@ -17,63 +17,6 @@ function cleanerToken(p: Payload) {
     if (same(createHash("sha256").update(token).digest("hex"), p.hash)) return token;
   }
   return null;
-}
-async function finish(job: string, result: string, code: string | null = null, provider_sid: string | null = null) {
-  if (!await dbRpc("gh_sms_finish", { job, result, provider_sid, code })) throw new Error("queue_unavailable");
-}
-async function dispatch(origin: string) {
-  const { TWILIO_ACCOUNT_SID: account, TWILIO_AUTH_TOKEN: token, TWILIO_MESSAGING_SERVICE_SID: service,
-    SMS_LINK_SECRET: secret, SMS_MODE: mode } = process.env;
-  if (mode !== "live" && mode !== "pilot") return;
-  if (!account || !token || !service || !secret || !(process.env.BOOKING_LINK_SECRET || process.env.STRIPE_SECRET_KEY)) throw new Error("configuration");
-  const auth = "Basic " + Buffer.from(account + ":" + token).toString("base64");
-  for (let i = 0; i < 5; i++) {
-    const j = await dbRpc<{ id?: string; phone: string }>("gh_sms_claim", {});
-    if (!j) throw new Error("queue_unavailable");
-    if (!j.id) break;
-    if (mode === "pilot" && j.phone !== normalizePhone(process.env.SMS_PILOT_PHONE)) {
-      await finish(j.id, "suppressed", "pilot_only"); continue;
-    }
-    // NANP also includes Canada and the Caribbean. Only send after a US Lookup result.
-    let us: boolean;
-    try {
-      const lookup = await fetch("https://lookups.twilio.com/v2/PhoneNumbers/" + encodeURIComponent(j.phone), {
-        headers: { Authorization: auth }, signal: AbortSignal.timeout(4000)
-      });
-      if (!lookup.ok) { await finish(j.id, lookup.status === 404 ? "failed" : "retry", "lookup_" + lookup.status); continue; }
-      const data = await lookup.json();
-      us = data.valid === true && data.country_code === "US" && data.phone_number === j.phone;
-    } catch { await finish(j.id, "retry", "lookup_unavailable"); continue; }
-    if (!us) { await finish(j.id, "suppressed", "not_us"); continue; }
-    const p = await dbRpc<Payload>("gh_sms_payload", { job: j.id });
-    if (!p) { await finish(j.id, "retry", "database_unavailable"); continue; }
-    if (!p.id) { await finish(j.id, "obsolete", "stale"); continue; }
-    if (mode === "live" && p.test) { await finish(j.id, "suppressed", "test_visit"); continue; }
-    let link = "";
-    if (!terminalWithoutLink.has(p.kind)) {
-      if (!binding(p) || (p.audience === "cleaner" && !cleanerToken(p))) {
-        await finish(j.id, "retry", "link_unavailable"); continue;
-      }
-      const until = String(Math.floor(Date.now() / 1000) + 86400);
-      link = origin + "/api/visit?sms=1&open=" + j.id + "&until=" + until + "&sig=" + linkMac(j.id, until, binding(p), secret);
-    }
-    let response: Response;
-    try {
-      response = await fetch("https://api.twilio.com/2010-04-01/Accounts/" + account + "/Messages.json", {
-        method: "POST", headers: { Authorization: auth }, body: new URLSearchParams({
-          MessagingServiceSid: service, To: p.phone, Body: message(p, link), StatusCallback: origin + "/api/visit?sms=1&status=" + j.id,
-        }), signal: AbortSignal.timeout(5000)
-      });
-    } catch { await finish(j.id, "unknown", "transport"); continue; }
-    const data = await response.json().catch(() => ({}));
-    if (response.ok && sidPattern.test(data.sid)) { await finish(j.id, "accepted", null, data.sid); continue; }
-    const code = typeof data.code === "number" ? String(data.code) : "http_" + response.status;
-    if (["21610", "30630"].includes(code)) {
-      if (!await dbRpc("gh_sms_keyword", { provider_sid: "reject:" + j.id, number: p.phone, command: "STOP" })) throw new Error("queue_unavailable");
-    }
-    const result = response.status === 429 ? "retry" : response.ok || response.status >= 500 ? "unknown" : "failed";
-    await finish(j.id, result, code);
-  }
 }
 function form(raw: unknown): Record<string, string> | null {
   const entries = typeof raw === "string" ? Array.from(new URLSearchParams(raw)) : raw && typeof raw === "object" ? Object.entries(raw) : [];
@@ -114,7 +57,7 @@ export default async function handler(req: Req, res: Res) {
     if (req.method === "GET" && url.search === "?sms=1") {
       const secret = process.env.SMS_CRON_SECRET || process.env.CRON_SECRET;
       if (!secret || !same(String(req.headers.authorization ?? ""), "Bearer " + secret)) return end(403);
-      await dispatch(origin); return end(200);
+      await dispatchQuo(); return end(200);
     }
     if (req.method !== "POST") return end(405);
     const fields = form(req.body);

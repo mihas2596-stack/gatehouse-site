@@ -1,3 +1,4 @@
+import { authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
 import { pendingVisitDeadline, pendingVisitUpdate } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
@@ -57,7 +58,7 @@ async function findCustomerByEmail(
     : null;
 }
 
-type BookingPayload = {
+type BookingPayload = SmsVisitScope & {
   bid: string;
   email: string;
   name: string;
@@ -625,10 +626,11 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
     const verified = verifyBookingLink(STRIPE_SECRET_KEY, btPost);
-    if (verified.ok === false || !verified.payload) {
+    if (!verified.ok || !verified.payload) {
       res.status(403).json({ ok: false, error: "invalid_token" });
       return;
     }
+    if (!(await authorizeSmsVisitScope(verified.payload, res))) return;
     // P0-4: a preview token must never confirm a card for the booking.
     if (verified.payload.preview === true) {
       res.status(403).json({ ok: false, error: "preview_read_only" });
@@ -638,6 +640,10 @@ export default async function handler(req: Req, res: Res) {
     const rowResult = dbConfigured() ? await dbSelectStrict<BookingRow>("gh_visits", `booking_id=eq.${encodeURIComponent(bid)}&order=visit_no.desc&limit=1`) : { ok: true, rows: [] };
     if (!rowResult.ok) { res.status(503).json({ ok: false, error: "status_unavailable" }); return; }
     const row = rowResult.rows[0] ?? null;
+    if (verified.payload.visit && row?.id !== verified.payload.visit) {
+      res.status(403).json({ ok: false, error: "invalid_token" });
+      return;
+    }
     if (row?.status === "cancelled") { res.status(409).json({ ok: false, error: "visit_cancelled" }); return; }
     const events = row ? await bookingEvents(bid) : [];
     let cust;
@@ -740,12 +746,13 @@ export default async function handler(req: Req, res: Res) {
     let tokenPayload: BookingPayload | null = null;
     if (bt) {
       const verified = verifyBookingLink(STRIPE_SECRET_KEY, bt);
-      if (verified.ok === false) {
+      if (!verified.ok || !verified.payload) {
         logErr("booking_token", verified.reason);
         res.status(200).json({ requestId, ok: true, verified: false, status: "unknown", booking: null });
         return;
       }
       const p = verified.payload;
+      if (!(await authorizeSmsVisitScope(p, res))) return;
       tokenPayload = p;
       bookingId = p.bid;
       booking = {};
@@ -762,6 +769,10 @@ export default async function handler(req: Req, res: Res) {
       if (revisitKey) {
         try {
           const row = await latestBookingRow(bookingId);
+          if (p.visit && row?.id !== p.visit) {
+            res.status(200).json({ requestId, ok: true, verified: false, status: "unknown", booking: null });
+            return;
+          }
           const events = row ? await bookingEvents(bookingId) : [];
           const frequency = await loadBookingFrequency(bookingId, { events, payload: p });
           if (frequency) booking.frequency = frequency;

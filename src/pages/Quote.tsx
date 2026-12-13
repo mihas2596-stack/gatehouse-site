@@ -1,7 +1,7 @@
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
 import { requestJson } from "@/lib/requestJson";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
-import { QUOTE_SMS } from "@/lib/smsDisclosure";
+import { QUOTE_SMS, QUO_QUOTE_SMS } from "@/lib/smsDisclosure";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -296,6 +296,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const [smsConsent, setSmsConsent] = useState(false);
   // Only priced visit requests support service texts. A custom quote is email-only.
   const showSmsChoice = !isLargeHome;
+  const smsDisclosure = import.meta.env.VITE_QUO_QUOTE_ACTIVE ? QUO_QUOTE_SMS : QUOTE_SMS;
   useEffect(() => {
     if (!showSmsChoice) setSmsConsent(false);
   }, [showSmsChoice]);
@@ -608,7 +609,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         terms_version: RECLEAN_TERMS_VERSION,
         photo_consent: booking.photoConsent,
         sms_consent: showSmsChoice && smsConsent,
-        sms_version: showSmsChoice ? QUOTE_SMS.version : undefined,
+        sms_version: showSmsChoice ? smsDisclosure.version : undefined,
       };
       setSubmitError("");
       const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
@@ -1205,20 +1206,20 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>
               {showSmsChoice && (
                 <div className="mt-5">
-                  <p className="mb-2 text-sm font-medium">We’ll email you about this request. Text updates aren’t available yet.</p>
+                  <p className="mb-2 text-sm font-medium">{import.meta.env.VITE_QUO_QUOTE_ACTIVE ? "We’ll email you about this request. You can also opt in to text updates for this visit." : "We’ll email you about this request. Text updates aren’t available yet."}</p>
                   <label htmlFor="b-sms" className="flex cursor-pointer items-start gap-3 text-base leading-snug">
                     <input
                       id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
                       className="mt-0.5 h-5 w-5 shrink-0 rounded border-input accent-primary focus:ring-2 focus:ring-ring"
                       checked={smsConsent} onChange={e => { setSmsConsent(e.target.checked); setSubmitError(""); }}
                     />
-                    <span>{QUOTE_SMS.label}</span>
+                    <span>{smsDisclosure.label}</span>
                   </label>
                   <p id="b-sms-details" className="mt-2 pl-8 text-sm leading-relaxed text-muted-foreground">
-                    {QUOTE_SMS.details}{" "}
-                    <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{QUOTE_SMS.privacy}</a>
+                    {smsDisclosure.details}{" "}
+                    <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.privacy}</a>
                     {" "}and{" "}
-                    <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{QUOTE_SMS.terms}</a>.
+                    <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.terms}</a>.
                   </p>
                 </div>
               )}
