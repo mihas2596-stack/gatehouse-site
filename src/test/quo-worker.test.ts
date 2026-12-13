@@ -10,7 +10,7 @@ import { handleQuoEvent } from "../../api/_quo_webhook";
 vi.mock("../../api/_db", () => ({ dbRpc: vi.fn() }));
 const rpc = vi.mocked(dbRpc);
 const phone = "+14045550123", inbox = "PNfixture", key = "whsec_" + Buffer.from("fixture-key-for-test").toString("base64");
-const payload = { id: "fixture", kind: "cancelled", link_token: "a".repeat(32), phone, test: true };
+const payload = { id: "fixture", kind: "confirmed", date: "2099-12-18", name: "Maria", window: "9-11 AM", link_token: "a".repeat(32), phone, test: true };
 const provider = vi.fn();
 function response() {
   return { code: 0, status(n: number) { this.code = n; return this; }, end: vi.fn(), json: vi.fn(), setHeader: vi.fn() };
@@ -62,10 +62,23 @@ describe("Quo worker", () => {
   it.each([
     [{}, "obsolete"], [null, "retry"], [{...payload,phone:"+14165550123"}, "failed"],
     [{...payload,phone:"+14045550199"}, "failed"], [{...payload,test:false}, "failed"],
-    [{...payload,id:"wrong"}, "failed"], [{...payload,link_token:null}, "failed"], [{...payload,kind:"paid"}, "failed"],
+    [{...payload,id:"wrong"}, "failed"], [{...payload,link_token:null}, "failed"],
   ])("never sends on stale consent, invalid audience, or unsupported content", async (item,outcome) => {
     queue(item); await dispatch(); expect(provider).not.toHaveBeenCalled();
     expect(rpc).toHaveBeenCalledWith("gh_quo_finish", expect.objectContaining({p_result:outcome}));
+  });
+  it.each(["reminder", "changed", "report", "payment_issue", "cancelled", "paid"])("blocks pilot %s even for the allowed phone", async kind => {
+    queue({ ...payload, kind });
+    await dispatch();
+    expect(provider).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledWith("gh_quo_finish", expect.objectContaining({p_result:"obsolete",p_code:"pilot_confirmation_only"}));
+  });
+  it("rejects unsupported live content", async () => {
+    vi.stubEnv("QUO_SMS_MODE","live"); vi.stubEnv("VERCEL_ENV","production");
+    queue({ ...payload, test:false, kind:"paid" });
+    await dispatch();
+    expect(provider).not.toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledWith("gh_quo_finish", expect.objectContaining({p_result:"failed"}));
   });
   it("also rejects a Canadian NANP number in live mode", async () => {
     vi.stubEnv("QUO_SMS_MODE","live"); vi.stubEnv("VERCEL_ENV","production"); queue({...payload,phone:"+14165550123",test:false}); await dispatch();

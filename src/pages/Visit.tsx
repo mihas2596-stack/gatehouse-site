@@ -16,7 +16,7 @@ import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
-import { resolveLinkToken } from "@/lib/tokenStrip";
+import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
 import { toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
 
 type VisitStateName =
@@ -248,7 +248,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   // fetch that fails before anything loaded shows not_ready, and then
   // with a retry button.
   const reload = useCallback(() => {
-    fetch(`/api/report?bt=${encodeURIComponent(bt)}`)
+    readCustomerPage("report", bt)
       .then(async (r) => {
         const j = (await r.json()) as ReportData;
         if (!r.ok || j.ok === false) throw new Error("bad");
@@ -856,7 +856,7 @@ const Visit = () => {
     // A refetch never flashes the loading screen over loaded content.
     if (!dataRef.current) setLoading(true);
     try {
-      const r = await fetch(`/api/visit?bt=${encodeURIComponent(bt)}`);
+      const r = await readCustomerPage("visit", bt);
       let j: VisitData;
       try {
         j = (await r.json()) as VisitData;

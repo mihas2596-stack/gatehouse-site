@@ -1,7 +1,7 @@
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
-import { clientVisitLink, authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
+import { clientVisitLink, authorizeSmsVisitScope, bookingReadToken, type SmsVisitScope } from "./_booking_links.js";
 import { emailDocument } from "./_email_copy.js";
 // /api/visit — the client's "Manage your visit" page backend.
 //
@@ -710,8 +710,8 @@ async function reconcileCard(
 }
 
 export default async function handler(req: Req, res: Res) {
+  res.setHeader("Cache-Control", "no-store");
   if (req.query?.quo_link === "1") {
-    res.setHeader("Cache-Control", "no-store");
     if (req.method !== "POST") return res.status(405).json({ ok: false });
     if (!rateLimit(clientIp(req.headers), 60)) return res.status(429).json({ ok: false });
     try {
@@ -755,7 +755,7 @@ export default async function handler(req: Req, res: Res) {
     let action = "";
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (req.method === "GET") {
-      bt = q((req.query ?? {})["bt"]);
+      bt = bookingReadToken(req.headers.authorization, q((req.query ?? {})["bt"]));
     } else {
       bt = typeof body["bt"] === "string" ? body["bt"] : "";
       action = typeof body["action"] === "string" ? body["action"] : "";

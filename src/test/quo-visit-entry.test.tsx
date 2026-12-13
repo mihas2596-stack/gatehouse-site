@@ -20,14 +20,17 @@ it("exchanges the fragment in a POST body and opens the correct visit when brows
     if (url === "/api/visit?quo_link=1" && init?.method === "POST" && JSON.parse(String(init.body)).token === token) {
       return { ok: true, status: 200, json: async () => ({ bt: receipt }) };
     }
-    if (url === "/api/visit?bt=" + receipt) return { ok: true, json: async () => ({ ok: true, state: "awaiting_confirmation", booking: { service: "Standard" } }) };
+    if (url === "/api/visit?view=customer" && new Headers(init?.headers).get("Authorization") === "Bearer " + receipt) return { ok: true, json: async () => ({ ok: true, state: "awaiting_confirmation", booking: { service: "Standard" } }) };
     throw new Error("Unexpected request");
   });
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw Error("storage disabled"); });
   vi.stubGlobal("fetch", network);
   renderLink();
   await waitFor(() => expect(screen.getByText("/visit", { selector: "output" })).toBeInTheDocument());
-  await waitFor(() => expect(network.mock.calls.some(([url]) => url === "/api/visit?bt=" + receipt)).toBe(true));
+  await waitFor(() => expect(network).toHaveBeenCalledWith("/api/visit?view=customer", {
+    method: "GET", headers: { Authorization: "Bearer " + receipt }, cache: "no-store", redirect: "error",
+  }));
+  expect(network.mock.calls.some(([url]) => url.includes(receipt))).toBe(false);
   expect(network.mock.calls.some(([url]) => url.includes(token))).toBe(false);
 });
 

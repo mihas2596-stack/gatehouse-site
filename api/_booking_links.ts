@@ -2,6 +2,13 @@ import { createCipheriv, createHash, randomBytes } from "crypto";
 import { dbRpc } from "./_db.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
 
+// Existing links still work. Never mix credentials from two different visits.
+export function bookingReadToken(auth: string | string[] | undefined, legacy: string): string {
+  if (auth === undefined) return legacy;
+  if (legacy || typeof auth !== "string" || !/^Bearer [A-Za-z0-9._~-]+$/.test(auth)) return "";
+  return auth.slice(7);
+}
+
 export type SmsVisitScope = { visit?: string; sms_link?: string };
 
 export async function authorizeSmsVisitScope(

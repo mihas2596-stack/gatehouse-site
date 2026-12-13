@@ -60,6 +60,10 @@ export async function dispatchQuo() {
     if (payload.id !== claim.id || payload.test !== pilot || (pilot && payload.phone !== allowlisted) || !isUsRecipient(payload.phone)) {
       await finish(claim.id, "failed", "recipient_ineligible"); continue;
     }
+    // A pilot recipient agreed to a single confirmation, never follow-up texts.
+    if (pilot && payload.kind !== "confirmed") {
+      await finish(claim.id, "obsolete", "pilot_confirmation_only"); continue;
+    }
     const link = quoVisitLink(payload);
     const content = link && formatQuoMessage(payload, link);
     if (!content || content.length > 1600) {

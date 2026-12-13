@@ -24,8 +24,8 @@ describe("cancellation on the private visit page", () => {
     "lets the client cancel for free in %s",
     async (state) => {
       const requests = vi.fn(async (_url: string, init?: RequestInit) => {
-        if (!init) return Response.json(visit(state, 0));
-        expect(JSON.parse(String(init.body))).toMatchObject({ action: "cancel", scope: "once", expected_fee_cents: 0 });
+        if (init?.method === "GET") return Response.json(visit(state, 0));
+        expect(JSON.parse(String(init?.body))).toMatchObject({ action: "cancel", scope: "once", expected_fee_cents: 0 });
         return Response.json(visit("cancelled", 0));
       });
       vi.stubGlobal("fetch", requests);
@@ -41,10 +41,10 @@ describe("cancellation on the private visit page", () => {
   it("asks for a new decision if confirmation changes a free cancellation to $25", async () => {
     const amounts: number[] = [];
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
-      if (!init) {
+      if (init?.method === "GET") {
         return Response.json(amounts.length ? visit("confirmed", 2500) : visit("awaiting_confirmation", 0));
       }
-      const { expected_fee_cents } = JSON.parse(String(init.body));
+      const { expected_fee_cents } = JSON.parse(String(init?.body));
       amounts.push(expected_fee_cents);
       if (amounts.length === 1) {
         return Response.json({ ok: false, error: "cancellation_fee_changed", cancel_fee_cents: 2500 }, { status: 409 });

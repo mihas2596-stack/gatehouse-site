@@ -40,3 +40,10 @@ export function resolveLinkToken(param: "bt" | "ct", storageKey: string, search?
     return fromUrl ?? "";
   }
 }
+
+/** Keep the exchanged visit credential out of request URLs and access logs. */
+export function readCustomerPage(page: "visit" | "report", bt: string) {
+  return fetch(`/api/${page}?view=customer`, {
+    method: "GET", headers: { Authorization: `Bearer ${bt}` }, cache: "no-store", redirect: "error",
+  });
+}

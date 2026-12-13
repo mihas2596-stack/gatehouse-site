@@ -39,6 +39,21 @@ describe("a redeemed text link authorizes only the original live visit", () => {
     expect(calls).toEqual(["https://db.example.test/rest/v1/rpc/gh_quo_open_link"]);
   });
 
+  it.each([visit, report])("checks the same revocation on a private GET and rejects mixed credentials", async handler => {
+    const fetch = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetch);
+    const bt = new URL(clientVisitLink("sk_test_fixture", identity)).searchParams.get("bt")!;
+    const headers = { authorization: "Bearer " + bt };
+    const revoked = answer();
+    await handler({ method: "GET", headers }, revoked);
+    expect(revoked.code).toBe(403);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const mixed = answer();
+    await handler({ method: "GET", headers, query: { bt } }, mixed);
+    expect(mixed.body.ok).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses a sibling report action, even when the booking and text link are valid", async () => {
     const fetch = vi.fn(async () => Response.json({ booking: identity.bid, email: identity.email, visit: identity.visit }));
     vi.stubGlobal("fetch", fetch);

@@ -1,4 +1,4 @@
-import { authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
+import { authorizeSmsVisitScope, bookingReadToken, type SmsVisitScope } from "./_booking_links.js";
 import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // /api/report — client-facing photo-report portal endpoint.
 //
@@ -648,7 +648,7 @@ export default async function handler(req: Req, res: Res) {
     let resolveIssue = false;
     let issueRequestId = "";
     if (req.method === "GET") {
-      bt = q((req.query ?? {})["bt"]);
+      bt = bookingReadToken(req.headers.authorization, q((req.query ?? {})["bt"]));
     } else {
       const body = (req.body ?? {}) as Record<string, unknown>;
       bt = typeof body["bt"] === "string" ? body["bt"] : "";

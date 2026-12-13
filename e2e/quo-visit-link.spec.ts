@@ -12,11 +12,12 @@ for (const width of [320, 390, 430, 820, 1440]) {
       const req = route.request(), url = new URL(req.url());
       if (url.origin !== local.origin) return route.abort();
       expect(url.href).not.toContain(token);
+      expect(url.href).not.toContain(bt);
       if (url.pathname === "/api/visit" && url.searchParams.has("quo_link")) {
         expect(req.method()).toBe("POST"); expect(req.postDataJSON()).toEqual({ token });
         return ++exchanges === 1 ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: { bt } });
       }
-      if (url.pathname === "/api/visit" && url.searchParams.get("bt") === bt) return route.fulfill({ json: {
+      if (url.pathname === "/api/visit" && req.headers().authorization === "Bearer " + bt) return route.fulfill({ json: {
         ok: true, state: "confirmed", booking: { service: "Standard", confirmed_date: "2099-12-18", window: "morning" },
         cleaner: { name: "Maria" }, entry: { available: false, method: null, note: "", has_secret: false },
       } });
