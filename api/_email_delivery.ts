@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { dbConfigured, dbSelectStrict, logEventStrict } from "./_db.js";
 
 type Snapshot = { sealed: string; prepared_at: string };
-type DeliveryKind = "receipt" | "payment_failed";
+type DeliveryKind = "receipt" | "payment_failed" | `reminder-${string}`;
 type DeliveryResult = { ok: boolean; id?: string; error?: string };
 
 function encryptionKey(secretKey: string, bookingId: string, kind: DeliveryKind) {
@@ -56,10 +56,13 @@ export async function sendPreparedClientEmail(input: {
     catch { return { ok: false, error: "email_snapshot_unreadable" }; }
   }
   try {
+    const idempotencyKey = kind.startsWith("reminder-")
+      ? `gh-${kind}`
+      : `gh-${kind === "receipt" ? "receipt" : "payment-failed"}-${bookingId}`;
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST", body,
       headers: { Authorization: `Bearer ${providerKey}`, "Content-Type": "application/json",
-        "Idempotency-Key": `gh-${kind === "receipt" ? "receipt" : "payment-failed"}-${bookingId}` },
+        "Idempotency-Key": idempotencyKey },
       signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) return { ok: false, error: "email_delivery_failed" };
