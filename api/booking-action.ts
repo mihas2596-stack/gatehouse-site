@@ -1238,9 +1238,9 @@ async function sendConfirmationEmail(args: {
   service: string; cleaner: string; cents: number | null; visitLink: string;
   entryMethod?: string | null;
   frequency?: BookingFrequency | null;
-}): Promise<boolean> {
+}): Promise<string | null> {
   const RESEND_API_KEY = process.env["RESEND_API_KEY"];
-  if (!RESEND_API_KEY) return false;
+  if (!RESEND_API_KEY) return null;
   const details = [
     `Date: ${emailDate(args.date)}`,
     `Arrival window: ${emailArrivalWindow(args.win)}`,
@@ -1276,14 +1276,17 @@ async function sendConfirmationEmail(args: {
         to: [args.to],
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your cleaning is confirmed — ${emailDate(args.date)}`,
+        tags: [{ name: "gh_confirmation", value: "1" }],
         text: renderedConfirmation.text,
         html: renderedConfirmation.html,
       }),
       signal: AbortSignal.timeout(15000),
     });
-    return resp.ok;
+    if (!resp.ok) return null;
+    const sent = await resp.json() as { id?: string };
+    return typeof sent.id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(sent.id) ? sent.id : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -2344,7 +2347,7 @@ export default async function handler(req: Req, res: Res) {
       // as notification status, never as a rolled-back confirmation.
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
       await syncConfirmation();
-      let emailSent = false;
+      let confirmationId: string | null = null;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
         const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
@@ -2359,7 +2362,7 @@ export default async function handler(req: Req, res: Res) {
             ts: Math.floor(Date.now() / 1000),
           });
           const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
-          emailSent = await sendConfirmationEmail({
+          confirmationId = await sendConfirmationEmail({
             to: custEmail,
             firstName,
             date,
@@ -2373,9 +2376,11 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
+      const emailSent = confirmationId !== null;
       if (row) {
         await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, ...arrivalWindowDetail(win), ...(repair ? { repair: true } : {}) });
-        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
+        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed",
+          confirmationId ? { email_id: confirmationId } : {});
       }
       log("confirm", { booking: bookingId, emailSent, already: false });
       return json(200, {
@@ -2580,7 +2585,7 @@ export default async function handler(req: Req, res: Res) {
       // Email second: a failed send keeps the assignment + confirmation
       // and surfaces as notification status, never as a rollback.
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
-      let emailSent = false;
+      let confirmationId: string | null = null;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
         const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
@@ -2595,7 +2600,7 @@ export default async function handler(req: Req, res: Res) {
             ts: Math.floor(Date.now() / 1000),
           });
           const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
-          emailSent = await sendConfirmationEmail({
+          confirmationId = await sendConfirmationEmail({
             to: custEmail,
             firstName,
             date,
@@ -2609,8 +2614,10 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
+      const emailSent = confirmationId !== null;
       await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, ...arrivalWindowDetail(win), ...(repair ? { repair: true } : {}) });
-      await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
+      await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed",
+        confirmationId ? { email_id: confirmationId } : {});
       log("assign_confirm", { booking: bookingId, cleaner: name, emailSent, already: false });
       return json(200, {
         ok: true,
@@ -2637,7 +2644,7 @@ export default async function handler(req: Req, res: Res) {
         return json(409, { ok: false, error: "not_confirmed" });
       }
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
-      let emailSent = false;
+      let confirmationId: string | null = null;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
         const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
@@ -2652,7 +2659,7 @@ export default async function handler(req: Req, res: Res) {
             ts: Math.floor(Date.now() / 1000),
           });
           const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
-          emailSent = await sendConfirmationEmail({
+          confirmationId = await sendConfirmationEmail({
             to: custEmail,
             firstName,
             date: row?.visit_date ?? meta["gh_confirmed_date"] ?? "",
@@ -2666,8 +2673,10 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
+      const emailSent = confirmationId !== null;
       if (row) {
-        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
+        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed",
+          confirmationId ? { email_id: confirmationId } : {});
       }
       log("resend_confirmation", { booking: bookingId, emailSent });
       return json(200, { ok: true, email_sent: emailSent });

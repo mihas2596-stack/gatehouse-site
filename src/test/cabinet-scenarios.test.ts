@@ -247,7 +247,13 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     const table = u.pathname.split("/").pop() ?? "";
     if (method === "GET") {
       if (table === "gh_visits") return res(200, applyFilters(rows, u));
-      if (table === "gh_events") return res(200, applyFilters(evts, u));
+      if (table === "gh_events") {
+        const events = applyFilters(evts, u);
+        if (u.searchParams.get("select") === "visit_id,event,email_id:detail->>email_id") {
+          return res(200, events.map(e => ({ visit_id: e.visit_id, event: e.event, email_id: (e.detail as Row | null)?.email_id ?? null })));
+        }
+        return res(200, events);
+      }
       if (table === "gh_photos") return res(200, applyFilters(photos, u));
       if (table === "gh_cleaners") {
         const roster = [{ id: CLEANER_ID, name: "Ana Torres", active: true, phone: "+1 404 555 0100" }];
@@ -458,6 +464,7 @@ describe("full cabinet chain", () => {
       cleaner_id: CLEANER_ID, confirmed_date: VISIT_DATE, confirmed_window: "midday",
     });
     expect(assigned.code).toBe(200);
+    expect(evts.find(e => e.event === "confirmation_email_sent")?.detail).toEqual({ email_id: "email_1" });
     expect(rows[0]["status"]).toBe("confirmed");
     expect(rows[0]["cleaner_id"]).toBe(CLEANER_ID);
     const ct = String((assigned.body as Record<string, unknown>)["url"] ?? "").split("ct=")[1] ?? "";
@@ -916,6 +923,29 @@ function seedOwnerEmailFailures() {
   );
   return { requestedId, requestedBooking };
 }
+
+it("shows the failure on list and detail only for the current confirmation, even after a late callback", async () => {
+  confirmedWorld();
+  const record = (id: number, event: string, email_id: string) => evts.push({
+    id, event, visit_id: ROW_ID, booking_id: BID, detail: { email_id }, created_at: "2026-12-14T11:00:00Z",
+  });
+  const check = async (expected: string) => {
+    for (const query of [{ view: "list" }, { view: "detail", visit_id: ROW_ID }]) {
+      const r = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH }, query });
+      expect(r.code).toBe(200);
+      const visit = r.body.visit ?? (r.body.visits as Row[]).find(v => v.id === ROW_ID);
+      expect(visit).toMatchObject({ confirmation_email: expected, visit_confirmed: true });
+    }
+  };
+  record(101, "confirmation_email_sent", "original");
+  record(102, "confirmation_email_bounced", "original");
+  await check("failed");
+  record(103, "confirmation_email_sent", "replacement");
+  record(104, "confirmation_email_bounced", "original");
+  await check("sent");
+  record(105, "confirmation_email_bounced", "replacement");
+  await check("failed");
+});
 
 it("reads both latest email outcomes through the real owner list and clears both on resend", async () => {
   const { requestedId, requestedBooking } = seedOwnerEmailFailures();

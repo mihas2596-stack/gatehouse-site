@@ -242,6 +242,8 @@ describe("visit confirmation flow", () => {
     expect(rows[0]["window"]).toBe("midday");
     expect(events.some((e) => e.event === "visit_confirmed")).toBe(true);
     expect(events.some((e) => e.event === "confirmation_email_sent")).toBe(true);
+    expect(events.find(e => e.event === "confirmation_email_sent")?.detail).toEqual({ email_id: "email-1" });
+    expect(emails[0].tags).toContainEqual({ name: "gh_confirmation", value: "1" });
   });
 
   it.each([
@@ -358,6 +360,7 @@ describe("visit confirmation flow", () => {
     const retry = await call({ action: "resend_confirmation", booking_id: BID });
     expect(retry.body["ok"]).toBe(true);
     expect(retry.body["email_sent"]).toBe(true);
+    expect(events.find(e => e.event === "confirmation_email_sent")?.detail).toEqual({ email_id: "email-1" });
     // Resend never re-creates the confirmation.
     expect(events.filter((e) => e.event === "visit_confirmed").length).toBe(1);
   });
