@@ -1032,15 +1032,27 @@ export default async function handler(req: Req, res: Res) {
     const notify = async (subject: string, text: string, toClient: boolean) => {
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
       if (!RESEND_API_KEY) { notificationFailed = true; return; }
-      const to = toClient && customer.email ? [customer.email] : [ownerNotificationEmail()];
+      if (toClient && !customer.email) { notificationFailed = true; return; }
+      const to = toClient ? [customer.email] : [ownerNotificationEmail()];
       try {
+        const link = toClient
+          ? clientVisitLink(STRIPE_SECRET_KEY, { bid: payload.bid, email: customer.email || payload.email, name: customer.name })
+          : ownerPanelUrl(row?.id);
+        const label = toClient ? "View my visit" : "Open owner panel";
+        const content = text.replace(/\n+Gatehouse Home Cleaning\n?$/, "");
         const result = await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
           body: JSON.stringify({
             from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
-            to, reply_to: "hello@gatehousehomecleaning.com", subject, text: toClient ? text : `${text}\n\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-            html: emailDocument({ firstName: toClient ? (customer.name || "there").split(/\s+/)[0] : "Gatehouse", heading: subject.replace(/ — booking .+$/, ""), paragraphs: [text.replace(/^Hi [^,]+,\n\n/, "").replace(/\n\nGatehouse Home Cleaning\n?$/, "")], action: { url: toClient ? clientVisitLink(STRIPE_SECRET_KEY, { bid: payload.bid, email: customer.email || payload.email, name: customer.name }) : ownerPanelUrl(row?.id), label: toClient ? "View my visit" : "Open owner panel" } }),
+            to, reply_to: "hello@gatehousehomecleaning.com", subject,
+            text: toClient ? `${content}\n\n${label}:\n${link}\n\nGatehouse Home Cleaning\n` : `${text}\n\nOpen visit: ${link}`,
+            html: emailDocument({
+              firstName: toClient ? (customer.name || "there").split(/\s+/)[0] : "Gatehouse",
+              heading: subject.replace(/ — booking .+$/, ""),
+              paragraphs: [content.replace(/^Hi [^,]+,\n\n/, "")],
+              action: { url: link, label }, linkNote: toClient, supportNote: toClient,
+            }),
           }),
           signal: AbortSignal.timeout(15000),
         });
@@ -1339,11 +1351,11 @@ export default async function handler(req: Req, res: Res) {
         `Hi ${(customer.name || "").trim().split(/\s+/)[0] || "there"},\n\n${scopeText}\n` +
           (fee > 0
             ? hasCard
-              ? `Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies. It is charged by hand, not automatically, and we will apply it to your saved card ourselves, so it may take a little time to appear.\n`
-              : `Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies. It is charged by hand, not automatically. There is no card on file for this booking, so we will be in touch about how to pay the fee — it is recorded and due, but we have nothing to charge it to yet.\n`
+              ? `A $25 fee applies for cancelling less than 48 hours ahead. It’s a manual charge, so we will apply it to your saved card ourselves.\n`
+              : `The $25 fee applies for cancelling less than 48 hours ahead. Since there’s no card on file for this booking, it is recorded and due. We’ll contact you about payment.\n`
             : `Your cancellation is free.\n`) +
           (hasCard
-            ? `Your saved card stays on file for future bookings; ask us any time to remove it.\n\nGatehouse Home Cleaning\n`
+            ? `Your saved card stays on file. Ask us anytime to remove it.\n\nGatehouse Home Cleaning\n`
             : `Gatehouse Home Cleaning\n`),
         true,
       );
