@@ -1535,7 +1535,7 @@ const Owner = () => {
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
       <div className="mx-auto max-w-2xl px-4 pb-6 pt-3 [overflow-wrap:anywhere]">
-        {!selected && <>
+        {!selected && (
         <div className="flex flex-wrap gap-2 items-center justify-between mb-4">
           <h1 className="mr-auto font-heading text-3xl font-bold">Visits</h1>
           <button type="button" className="min-h-11 px-2 text-sm underline" onClick={clearSession}>Sign out</button>
@@ -1543,7 +1543,7 @@ const Owner = () => {
             <RefreshCw className="w-4 h-4 mr-1" /> Refresh
           </Button>
         </div>
-        </>}
+        )}
         {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
         {smsUnavailable && <p role="status" className="mb-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh this page.</p>}
         {loading && visits.length > 0 && <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
@@ -1612,8 +1612,9 @@ const Owner = () => {
             </section>
           )}
           {!showQueue && !searchQuery.trim() && openIssues.length > 0 && (
-            <details className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4" aria-label="Open issues">
-              <summary className="cursor-pointer font-heading text-lg font-bold text-red-900">Open issues ({openIssues.length})</summary>
+            <section className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4" aria-label="Open issues">
+              <details>
+              <summary className="cursor-pointer text-red-900"><h2 className="inline font-heading text-lg font-bold">Open issues ({openIssues.length})</h2></summary>
               <p className="text-sm text-red-900 mt-1">
                 Automatic charging is blocked for these visits and never resumes on its own — the client must approve again to pay, or you waive the charge. For visits already paid, decide on a re-clean or a refund instead — there is nothing more to charge.
               </p>
@@ -1649,7 +1650,8 @@ const Owner = () => {
                   </li>
                 ))}
               </ul>
-            </details>
+              </details>
+            </section>
           )}
           <div className="space-y-2">
             {!showQueue && filteredVisits.map((v) => (
@@ -2196,7 +2198,7 @@ const Owner = () => {
                   </ul>
                 </div>
                 )}
-                    {v.owner_notification === "sent" && <p className="text-sm text-muted-foreground">Owner notification: sent.</p>}
+                    {v.status === "requested" && v.owner_notification === "sent" && <p className="text-sm text-muted-foreground">Owner notification: sent.</p>}
                 </details>
                 <details className="open:w-full">
                   <summary className="cursor-pointer py-3 text-sm font-semibold">More actions</summary>
@@ -2629,8 +2631,8 @@ const Owner = () => {
                         {rosterLoaded && roster.length === 0 && <p className="text-xs text-muted-foreground mt-1">No cleaners in the directory yet — add one in the Cleaners section on the visits list.</p>}
                       </div>
                     )}
-                    <div className="grid gap-3">
-                      <label className="text-sm font-medium">Visit date
+                    <div className="grid gap-3 sm:grid-cols-[2fr_3fr] sm:items-end">
+                      <label className="min-w-0 text-sm font-medium">Visit date
                         <input type="date" aria-label="Confirmed visit date" className="block w-full min-w-0 min-h-11 border border-border rounded-lg px-3 py-2 bg-background text-base" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />
                       </label>
                       <fieldset className="grid min-w-0 grid-cols-2 gap-2">
@@ -2644,7 +2646,7 @@ const Owner = () => {
                         {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="col-span-2 text-sm text-destructive">Choose an end time after the start time.</p>}
                       </fieldset>
                       {!assigned ? (
-                        <Button variant="hero" disabled={acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
+                        <Button variant="hero" className="col-span-full min-h-12" disabled={acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
                           // Only reveal the URL on explicit request.
                           if (typeof j["url"] === "string") {
@@ -2662,7 +2664,7 @@ const Owner = () => {
                           Assign &amp; confirm visit
                         </Button>
                       ) : (
-                        <Button variant="hero" disabled={acting !== "" || !confirmDate || !confirmWindow} onClick={() => void runAction("Confirm visit & notify customer", { action: "confirm", booking_id: v.booking_id, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
+                        <Button variant="hero" className="col-span-full min-h-12" disabled={acting !== "" || !confirmDate || !confirmWindow} onClick={() => void runAction("Confirm visit & notify customer", { action: "confirm", booking_id: v.booking_id, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
                           if (j["already_confirmed"] === true) setActionMsg("Already confirmed — no duplicate email sent.");
                           else if (j["email_sent"] === true) setActionMsg("Visit confirmed. Confirmation email sent.");

@@ -960,6 +960,8 @@ describe("mobile visit through the real handlers", () => {
       await requestAction.click();
       await page.getByText("Owner notification failed — the request email did not go out.", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Resend owner notification" }).click();
+      await page.getByText("Owner notification sent.", { exact: true }).waitFor();
+      await page.getByText("Contact & details", { exact: true }).click();
       await page.getByText("Owner notification: sent.", { exact: true }).waitFor();
       const back = page.getByRole("button", { name: "← Back to visits" });
       await back.click();
@@ -967,6 +969,10 @@ describe("mobile visit through the real handlers", () => {
       expect(await requestAction.count()).toBe(0);
       await confirmationAction.click();
       await page.getByRole("button", { name: "Resend confirmation email" }).click();
+      await page.getByText("Confirmation email sent.", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Resend confirmation email" }).waitFor({ state: "hidden" });
+      const schedule = page.locator("#block-schedule");
+      if (!await schedule.isVisible()) await page.getByText("Schedule & confirmation", { exact: true }).click();
       await page.getByText("Confirmation email: sent.", { exact: true }).waitFor();
       await back.click();
       await queue.waitFor();
