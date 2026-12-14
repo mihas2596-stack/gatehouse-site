@@ -329,3 +329,73 @@ describe("fix round 2: reminder date gate (no reminder before the visit date)", 
     expect(subjects()).toEqual(["Reminder: your cleaning report is waiting"]);
   });
 });
+
+describe("one reminder per report publication and stage", () => {
+  function arrange(hours: number) {
+    const at = hoursAgo(hours);
+    store = [cust({ gh_report_sent_at: at })];
+    dbRows = [{ ...visitRow(at), visit_date: "2020-01-01" }];
+  }
+
+  function requests() {
+    return vi.mocked(fetch).mock.calls
+      .filter(([url]) => String(url) === "https://api.resend.com/emails")
+      .map(([, init]) => ({ key: new Headers(init?.headers).get("Idempotency-Key"), body: init?.body }));
+  }
+
+  it.each([5, 21, 25])("coalesces concurrent runs at %ih without charging", async hours => {
+    arrange(hours);
+    const results = [response(), response()];
+    await Promise.all(results.map(r => autoChargeHandler(cronReq(), r)));
+    expect(results.map(r => [r.code, r.body.charged])).toEqual([[200, 0], [200, 0]]);
+    expect(resendCalls).toHaveLength(1);
+    expect(requests()[0]?.key).toMatch(/^gh-reminder-[a-f0-9]{64}$/);
+    expect(dbEvents.filter(e => e.event === (hours < 20 ? "early_reminder_sent" : "reminder_sent"))).toHaveLength(1);
+  });
+
+  it.each([5, 21])("skips a sequential repeat at %ih", async hours => {
+    arrange(hours);
+    for (let i = 0; i < 2; i++) await autoChargeHandler(cronReq(), response());
+    expect(resendCalls).toHaveLength(1);
+  });
+
+  it("reuses the encrypted original and provider key if the acknowledgement was lost", async () => {
+    arrange(5);
+    const original = fetch;
+    let lost = true;
+    vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetch>) => {
+      const result = await original(...args);
+      if (String(args[0]) === "https://api.resend.com/emails" && lost) {
+        lost = false;
+        throw new Error("lost response");
+      }
+      return result;
+    }));
+    await autoChargeHandler(cronReq(), response());
+    expect(dbEvents.some(e => e.event === "early_reminder_sent")).toBe(false);
+    await autoChargeHandler(cronReq(), response());
+    const calls = requests();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(calls[0].body).toContain("#report");
+    expect(JSON.stringify(dbEvents)).not.toContain("?bt=");
+    expect(dbEvents.filter(e => e.event === "early_reminder_sent")).toHaveLength(1);
+  });
+
+  it.each([5, 21])("never sends a reminder to a mismatched address at %ih", async hours => {
+    arrange(hours);
+    dbRows[0].client_email = "different@example.com";
+    await autoChargeHandler(cronReq(), response());
+    expect(resendCalls).toHaveLength(0);
+  });
+
+  it("a verified bounce or a replacement report permits a distinct attempt", async () => {
+    arrange(5);
+    await autoChargeHandler(cronReq(), response());
+    dbEvents.push({ event: "early_reminder_bounced", created_at: hoursAgo(-0.001), booking_id: "bid-early" });
+    await autoChargeHandler(cronReq(), response());
+    arrange(6);
+    await autoChargeHandler(cronReq(), response());
+    expect(new Set(requests().map(call => call.key)).size).toBe(3);
+  });
+});
