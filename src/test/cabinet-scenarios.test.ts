@@ -992,6 +992,7 @@ describe("mobile visit through the real handlers", () => {
       owner.setDefaultTimeout(10000);
       await owner.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
       await owner.goto(origin + "/owner?visit=" + ROW_ID);
+      await owner.locator("#block-summary summary").filter({ hasText: "More actions" }).click();
       const accept = owner.getByRole("button", { name: "Accept request for scheduling" });
       await accept.click();
       await accept.waitFor({ state: "hidden" });
@@ -1001,6 +1002,7 @@ describe("mobile visit through the real handlers", () => {
       await schedule.getByLabel("Arrival start").fill("11:00");
       await schedule.getByLabel("Arrival end").fill("14:00");
       await owner.getByRole("button", { name: "Assign & confirm visit" }).click();
+      await owner.getByRole("button", { name: "View link & message" }).click();
       const link = owner.getByLabel("Cleaner link (full URL)");
       await link.waitFor();
       const assignedLink = new URL((await link.innerText()).trim());
