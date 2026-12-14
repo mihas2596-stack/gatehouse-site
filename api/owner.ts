@@ -188,7 +188,7 @@ async function dbSelectPaged<T>(
 
 const EMAIL_EVENTS = [
   "owner_notification", "owner_notification_failed",
-  "confirmation_email_sent", "confirmation_email_failed",
+  "confirmation_email_sent", "confirmation_email_failed", "confirmation_email_bounced",
 ] as const;
 type EmailStatus = "sent" | "failed" | null;
 type VisitEmailStatuses = { owner_notification: EmailStatus; confirmation_email: EmailStatus };
@@ -197,18 +197,22 @@ const NO_EMAIL_STATUSES: VisitEmailStatuses = { owner_notification: null, confir
 async function loadVisitEmailStatuses(ids: string[]) {
   const statuses = new Map<string, VisitEmailStatuses>();
   if (ids.length === 0) return { ok: true, truncated: false, statuses };
-  // Restrict the read to these four outcomes and never fetch message
-  // details. The event id breaks timestamp ties across pages.
-  const result = await dbSelectPaged<{ visit_id: string; event: typeof EMAIL_EVENTS[number] }>(
+  // Select only the provider id, never the full email details. A delayed
+  // failure of an older attempt must not override a newer confirmation.
+  const result = await dbSelectPaged<{ visit_id: string; event: typeof EMAIL_EVENTS[number]; email_id?: string | null }>(
     "gh_events",
-    `select=visit_id,event&visit_id=in.(${ids.join(",")})&event=in.(${EMAIL_EVENTS.join(",")})&order=created_at.desc,id.desc`,
+    `select=visit_id,event,email_id:detail->>email_id&visit_id=in.(${ids.join(",")})&event=in.(${EMAIL_EVENTS.join(",")})&order=created_at.desc,id.desc`,
   );
+  const bounced = new Set(result.rows
+    .filter(row => row.event === "confirmation_email_bounced" && row.email_id)
+    .map(row => row.visit_id + ":" + row.email_id));
   for (const row of result.rows) {
     const status = statuses.get(row.visit_id) ?? { ...NO_EMAIL_STATUSES };
     if (row.event === "owner_notification" || row.event === "owner_notification_failed") {
       status.owner_notification ??= row.event === "owner_notification" ? "sent" : "failed";
     } else if (row.event === "confirmation_email_sent" || row.event === "confirmation_email_failed") {
-      status.confirmation_email ??= row.event === "confirmation_email_sent" ? "sent" : "failed";
+      const failed = row.event === "confirmation_email_failed" || bounced.has(row.visit_id + ":" + row.email_id);
+      status.confirmation_email ??= failed ? "failed" : "sent";
     }
     statuses.set(row.visit_id, status);
   }

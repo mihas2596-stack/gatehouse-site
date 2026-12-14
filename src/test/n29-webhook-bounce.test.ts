@@ -170,3 +170,49 @@ describe("N29 non-report bounce matching", () => {
     expect(dbEvents).toHaveLength(3);
   });
 });
+
+describe("late visit confirmation delivery failures", () => {
+  const sent = { visit_id: "row-due", booking_id: "bid-due", event: "confirmation_email_sent", detail: { email_id: "confirm-1" } };
+  const deliver = async (type: string, extra = {}) => {
+    const r = res();
+    const data = { email_id: "confirm-1", ...extra };
+    await resendWebhookHandler(svixReq(JSON.stringify({ type, data })) as never, r as never);
+    return r;
+  };
+
+  it.each(["email.failed", "email.bounced"])("records %s once, without changing the report", async type => {
+    dbEvents.push(sent);
+    for (let i = 0; i < 2; i++) {
+      const r = await deliver(type);
+      expect(r.code).toBe(200);
+      expect(r.body).toMatchObject({ bounced: true, kind: "confirmation" });
+    }
+    expect(dbEvents.filter(e => e.event === "confirmation_email_bounced")).toEqual([
+      expect.objectContaining({ visit_id: sent.visit_id, booking_id: sent.booking_id, detail: sent.detail }),
+    ]);
+    expect(dbRows[0].report_bounced).toBe(false);
+  });
+
+  it("requests redelivery if the confirmation is not yet linked, never guesses from the subject", async () => {
+    expect((await deliver("email.failed", { tags: { gh_confirmation: "1" } })).code).toBe(503);
+    expect((await deliver("email.bounced", { subject: "Your cleaning is confirmed — Monday" })).code).toBe(503);
+    expect(dbEvents).toHaveLength(3);
+    dbEvents.push(sent);
+    expect((await deliver("email.failed")).body.kind).toBe("confirmation");
+  });
+
+  it("refuses to attribute one provider id to two visits", async () => {
+    dbEvents.push(sent, { ...sent, visit_id: "different" });
+    expect((await deliver("email.bounced")).code).toBe(503);
+    expect(dbEvents).toHaveLength(5);
+  });
+
+  it("asks for redelivery when the incident cannot be saved", async () => {
+    dbEvents.push(sent);
+    const normal = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) =>
+      String(init?.body).includes("confirmation_email_bounced") ? new Response(null, { status: 503 }) : normal(url, init));
+    expect((await deliver("email.bounced")).code).toBe(503);
+    expect(dbEvents).toHaveLength(4);
+  });
+});

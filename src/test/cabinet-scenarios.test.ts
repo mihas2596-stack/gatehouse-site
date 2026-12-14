@@ -247,7 +247,13 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     const table = u.pathname.split("/").pop() ?? "";
     if (method === "GET") {
       if (table === "gh_visits") return res(200, applyFilters(rows, u));
-      if (table === "gh_events") return res(200, applyFilters(evts, u));
+      if (table === "gh_events") {
+        const events = applyFilters(evts, u);
+        if (u.searchParams.get("select") === "visit_id,event,email_id:detail->>email_id") {
+          return res(200, events.map(e => ({ visit_id: e.visit_id, event: e.event, email_id: (e.detail as Row | null)?.email_id ?? null })));
+        }
+        return res(200, events);
+      }
       if (table === "gh_photos") return res(200, applyFilters(photos, u));
       if (table === "gh_cleaners") {
         const roster = [{ id: CLEANER_ID, name: "Ana Torres", active: true, phone: "+1 404 555 0100" }];
@@ -458,6 +464,7 @@ describe("full cabinet chain", () => {
       cleaner_id: CLEANER_ID, confirmed_date: VISIT_DATE, confirmed_window: "midday",
     });
     expect(assigned.code).toBe(200);
+    expect(evts.find(e => e.event === "confirmation_email_sent")?.detail).toEqual({ email_id: "email_1" });
     expect(rows[0]["status"]).toBe("confirmed");
     expect(rows[0]["cleaner_id"]).toBe(CLEANER_ID);
     const ct = String((assigned.body as Record<string, unknown>)["url"] ?? "").split("ct=")[1] ?? "";
@@ -917,6 +924,29 @@ function seedOwnerEmailFailures() {
   return { requestedId, requestedBooking };
 }
 
+it("shows the failure on list and detail only for the current confirmation, even after a late callback", async () => {
+  confirmedWorld();
+  const record = (id: number, event: string, email_id: string) => evts.push({
+    id, event, visit_id: ROW_ID, booking_id: BID, detail: { email_id }, created_at: "2026-12-14T11:00:00Z",
+  });
+  const check = async (expected: string) => {
+    for (const query of [{ view: "list" }, { view: "detail", visit_id: ROW_ID }]) {
+      const r = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH }, query });
+      expect(r.code).toBe(200);
+      const visit = r.body.visit ?? (r.body.visits as Row[]).find(v => v.id === ROW_ID);
+      expect(visit).toMatchObject({ confirmation_email: expected, visit_confirmed: true });
+    }
+  };
+  record(101, "confirmation_email_sent", "original");
+  record(102, "confirmation_email_bounced", "original");
+  await check("failed");
+  record(103, "confirmation_email_sent", "replacement");
+  record(104, "confirmation_email_bounced", "original");
+  await check("sent");
+  record(105, "confirmation_email_bounced", "replacement");
+  await check("failed");
+});
+
 it("reads both latest email outcomes through the real owner list and clears both on resend", async () => {
   const { requestedId, requestedBooking } = seedOwnerEmailFailures();
   const read = async (visitId?: string) => {
@@ -978,6 +1008,38 @@ describe("mobile visit through the real handlers", () => {
       await queue.waitFor();
       expect(await confirmationAction.count()).toBe(0);
       expect(resendSubjects).toHaveLength(2);
+      expect(piCalls).toHaveLength(0);
+    } finally {
+      await browser.close();
+    }
+  }, 45_000);
+
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows a late bounce on mobile and ignores it after a successful resend", async () => {
+    confirmedWorld();
+    rows[0].visit_date = nyDate(2);
+    rows[0].entry_method = "home";
+    const incident = { visit_id: ROW_ID, booking_id: BID, detail: { email_id: "previous-confirmation" } };
+    const created_at = new Date(Date.now() - 1000).toISOString();
+    evts.push({ ...incident, id: 10, event: "confirmation_email_sent", created_at },
+      { ...incident, id: 11, event: "confirmation_email_bounced", created_at });
+    const { browser, context, page, origin } = await mobileWorld();
+    try {
+      await context.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner");
+      const queue = page.getByRole("region", { name: "What needs your attention" });
+      const warning = queue.getByRole("button", { name: "Check confirmation email: Casey Client" });
+      await warning.click();
+      await page.getByText("Visit confirmed. Confirmation email failed.", { exact: true }).waitFor();
+      expect(resendSubjects).toHaveLength(0);
+      await page.getByRole("button", { name: "Resend confirmation email" }).click();
+      await page.getByText("Confirmation email sent.", { exact: true }).waitFor();
+      evts.push({ ...incident, id: 12, event: "confirmation_email_bounced", created_at: new Date().toISOString() });
+      await page.goto(origin + "/owner?visit=" + ROW_ID);
+      await page.getByRole("heading", { name: "Casey Client" }).waitFor();
+      if (!await page.locator("#block-schedule").isVisible()) await page.getByText("Schedule & confirmation", { exact: true }).click();
+      await page.getByText("Confirmation email: sent.", { exact: true }).waitFor();
+      expect(await page.getByRole("button", { name: "Resend confirmation email" }).count()).toBe(0);
+      expect(resendSubjects).toHaveLength(1);
       expect(piCalls).toHaveLength(0);
     } finally {
       await browser.close();

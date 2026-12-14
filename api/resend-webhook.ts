@@ -3,7 +3,7 @@
 
 import { createHmac, timingSafeEqual } from "crypto";
 import { handleQuoEvent } from "./_quo_webhook.js";
-import { dbSelectStrict, dbUpdateCount, logEvent } from "./_db.js";
+import { dbSelectStrict, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
 import { processReportReply, type ResendEmailData } from "./_report_reply.js";
 import { webhookEventSeen, recordWebhookEvent } from "./_webhook_dedup.js";
 
@@ -243,8 +243,29 @@ async function handleResendEvent(
       }
       return { status: 200, body: { ok: true, bounced: true, kind: other.kind, ...(already ? { already: true } : {}) } };
     }
-    // Resend can send a bounce before its send response is stored.
-    // Request redelivery for report events. Other emails are irrelevant.
+    // Confirmations can be resent. Attach a failure only to the exact
+    // provider message, never to an address or the most recent visit.
+    const confirmation = await dbSelectStrict<{
+      visit_id: string; booking_id: string; event: string; detail: { email_id?: string };
+    }>("gh_events", `event=in.(confirmation_email_sent,confirmation_email_bounced)&detail->>email_id=eq.${encodeURIComponent(emailId)}&select=visit_id,booking_id,event,detail&limit=3`);
+    if (!confirmation.ok) return { status: 503, body: { ok: false, error: "confirmation_lookup_unavailable" } };
+    const linked = confirmation.rows.filter(row => row.detail?.email_id === emailId);
+    const sends = linked.filter(row => row.event === "confirmation_email_sent");
+    if (sends.length) {
+      const send = sends[0];
+      if (sends.length !== 1 || !send.visit_id || !send.booking_id) {
+        return { status: 503, body: { ok: false, error: "confirmation_link_ambiguous" } };
+      }
+      const already = linked.some(row => row.event === "confirmation_email_bounced" && row.visit_id === send.visit_id);
+      if (!already && !await logEventStrict(send.visit_id, send.booking_id, "system", "confirmation_email_bounced", { email_id: emailId })) {
+        return { status: 503, body: { ok: false, error: "confirmation_failure_not_saved" } };
+      }
+      return { status: 200, body: { ok: true, bounced: true, kind: "confirmation", already } };
+    }
+    // Resend can notify us before the sending handler saves the id.
+    if (event.data?.tags?.gh_confirmation === "1" || event.data?.subject?.startsWith("Your cleaning is confirmed — ")) {
+      return { status: 503, body: { ok: false, error: "confirmation_email_not_linked" } };
+    }
     const isReport = event.data?.tags?.gh_report === "1" || event.data?.subject === "Your cleaning report is ready";
     return isReport
       ? { status: 503, body: { ok: false, error: "report_email_not_linked" } }
