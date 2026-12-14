@@ -145,6 +145,12 @@ describe("send-contact rooms and entry", () => {
     expect(r.code).toBe(200);
     const email = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"))!;
     expect(email).toBeDefined();
+    expect(email.from).toBe("Gatehouse Home Cleaning <info@gatehousehomecleaning.com>");
+    expect(email.reply_to).toBe("hello@gatehousehomecleaning.com");
+    expect(String(email.html).match(/<a /g)).toHaveLength(1);
+    expect(String(email.html)).toContain(">Save a card</a>");
+    expect(String(email.html).indexOf(">Save a card</a>")).toBeLessThan(String(email.html).indexOf("Requested date"));
+    expect(String(email.text)).toContain("Your visit is not confirmed yet. $0 due today.");
     expect(email.text).toContain("Friday, January 15, 2027");
     expect(email.text).toContain("11 AM–2 PM ET");
     expect(email.text).toContain("Frequency: Every other week");
@@ -241,6 +247,10 @@ describe("LB-04 — bad room counts are refused, big homes are a custom quote", 
     expect(notice?.text).toContain("before you choose a card");
     expect(notice?.text).not.toContain("/save-card");
     expect(notice?.html).not.toContain("Save my card");
+    for (const body of [notice?.html, notice?.text]) {
+      expect(body).toContain("No action needed now");
+      expect(body).not.toMatch(/24 hours|Report an issue|billing time|<a |Quoted price|\/visit\?/i);
+    }
 
   });
 });

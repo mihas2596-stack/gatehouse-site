@@ -1307,6 +1307,11 @@ export default async function handler(req: Req, res: Res) {
           }
           let sent = false;
           try {
+            const link = clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" });
+            const paragraphs = [
+              `${emailDate(r.visit_date ?? "")} · ${emailArrivalWindow(r.window ?? "")}\nCleaner: ${r.cleaner_name}`,
+              "Tell us who will let your cleaner in or add entry details on your visit page. Don’t email door codes.",
+            ];
             const resp = await fetch("https://api.resend.com/emails", {
               method: "POST",
               headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
@@ -1315,8 +1320,8 @@ export default async function handler(req: Req, res: Res) {
                 to: [r.client_email],
                 reply_to: "hello@gatehousehomecleaning.com",
                 subject: `Entry details for your cleaning on ${emailDate(r.visit_date ?? "")}`,
-                html: emailDocument({ firstName: (r.client_name ?? "there").split(/\s+/)[0], heading: "How should your cleaner get in?", paragraphs: [`Your visit: ${emailDate(r.visit_date ?? "")} · ${emailArrivalWindow(r.window ?? "")}. Cleaner: ${r.cleaner_name}.`, "Please open your visit page to add entry details or tell us who will let your cleaner in. Entry details are never included in this email."], action: { url: clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" }), label: "Arrange entry" } }),
-                text: `Hi there,\n\nYour cleaning is coming up on ${emailDate(r.visit_date ?? "")}${r.window ? ` (${emailArrivalWindow(r.window)})` : ""} with ${r.cleaner_name}.\n\nPlease open your visit page to add entry details or tell us who will let your cleaner in: ${clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" })}\n\nChoose one: you will be home, someone else will meet the cleaner, or you will arrange entry before the visit.\n\nIf you will be home, no codes are needed.\n\nGatehouse Home Cleaning\n`,
+                html: emailDocument({ firstName: (r.client_name ?? "there").split(/\s+/)[0], heading: "How should your cleaner get in?", paragraphs, action: { url: link, label: "Arrange entry" }, supportNote: false }),
+                text: `How should your cleaner get in?\n\n${paragraphs.join("\n\n")}\n\nArrange entry:\n${link}\n\nGatehouse Home Cleaning\n`,
               }),
               signal: AbortSignal.timeout(15000),
             });

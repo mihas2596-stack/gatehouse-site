@@ -241,6 +241,10 @@ describe("/api/visit", () => {
     expect(piCalls).toHaveLength(0);
     const clientEmail = resendCalls.find((mail) => mail["subject"] === "Your visit is cancelled");
     expect(clientEmail?.["text"]).toContain("Your cancellation is free.");
+    const link = String(clientEmail?.["html"]).match(/href="([^"]+\/visit\?bt=[^"]+)"/)?.[1];
+    expect(link).toBeTruthy();
+    expect(String(clientEmail?.["text"])).toContain(link);
+    expect(String(clientEmail?.["html"]).match(/Gatehouse Home Cleaning/g)).toHaveLength(1);
     expect(clientEmail?.["text"]).not.toMatch(/more than 48 hours|\$25/);
   });
 

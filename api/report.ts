@@ -1289,10 +1289,7 @@ export default async function handler(req: Req, res: Res) {
                     reply_to: "hello@gatehousehomecleaning.com",
                     subject: "We added your note to your open issue",
                     text:
-                      `Hi ${followupFirstName},\n\nThanks — we've added your note to your open issue. The payment is complete — nothing was reversed automatically. We'll review it right away and make it right (a re-clean or a refund) if the visit wasn't right.\n\nWe'll reply within one business day.\n\n` +
-                      (room ? `Room: ${room}\n` : "") +
-                      (reason ? `What you added: ${reason}\n\n` : "\n") +
-                      `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
+                      `Hi ${followupFirstName},\n\nWe added your note. Payment was already complete. No refund has been issued automatically.\n\nWe’ll reply within one business day. If the cleaning fell short, we’ll arrange a re-clean or a refund.\n\nGatehouse Home Cleaning\n`,
                   }),
                   signal: AbortSignal.timeout(15000),
                 });
@@ -1714,11 +1711,7 @@ export default async function handler(req: Req, res: Res) {
               reply_to: "hello@gatehousehomecleaning.com",
               subject: "We added your note to your open issue",
               text:
-                `Hi ${firstName},\n\nThanks — we've added your note to your open issue. The charge stays paused — nothing will be charged while we look into it, and it will not resume on its own.\n` +
-                `We'll reply within one business day.\n\n` +
-                (room ? `Room: ${room}\n` : "") +
-                (reason ? `What you added: ${reason}\n\n` : "\n") +
-                `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
+                `Hi ${firstName},\n\nWe added your note. Payment stays paused and won’t restart on its own.\n\nWe’ll reply within one business day.\n\nGatehouse Home Cleaning\n`,
             });
           }
         }
@@ -1845,10 +1838,7 @@ export default async function handler(req: Req, res: Res) {
             ? "We received your report — a payment was already in progress"
             : "We received your cleaning concern",
           text:
-            `Hi ${firstName},\n\n${paymentInFlight ? "A payment was already in progress when your report arrived, so it may still complete — we will review it right away and make it right (a re-clean or a refund) if the visit wasn't right.\n\nWe'll reply within one business day." : "We've received your message and paused payment for this visit.\n\nWe'll review your concern and reply within one business day. We aim to provide a decision within 72 hours.\n\nYour card won't be charged unless you approve the report."}\n\n` +
-            (room ? `Room: ${room}\n` : "") +
-            (reason ? `What you told us: ${reason}\n\n` : "\n") +
-            `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
+            `Hi ${firstName},\n\n${paymentInFlight ? "A payment was already in progress and may still go through. We’ll reply within one business day. If the cleaning fell short, we’ll arrange a re-clean or a refund." : "We've received your message and paused payment for this visit. Your card won't be charged unless you approve the report.\n\nWe'll reply within one business day. We aim to provide a decision within 72 hours."}\n\nGatehouse Home Cleaning\n`,
         });
       }
     }

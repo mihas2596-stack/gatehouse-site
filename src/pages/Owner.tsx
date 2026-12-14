@@ -19,7 +19,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { convertToJpeg } from "@/lib/imageConvert";
-import { cleanerJobMessage } from "@/lib/cleanerMessage";
+import { cleanerEmailDraft, cleanerJobMessage } from "@/lib/cleanerMessage";
 import ClientContact from "@/components/ClientContact";
 import { ZoomablePhoto } from "@/components/ReportContent";
 import {
@@ -2458,7 +2458,7 @@ const Owner = () => {
                           {" · "}Access expires {fmtDateET(v.cleaner_link_expires)}
                         </p>
                         <p className="text-xs text-muted-foreground mt-1">
-                          Opens WhatsApp or SMS with a ready message — you send it. Opening the link doesn’t mean the cleaner accepted the job.
+                          You send the message. For email, check the cleaner’s address before sending. Opening the link doesn’t mean the cleaner accepted the job.
                         </p>
                         <button type="button" className="text-sm underline text-muted-foreground mt-2" onClick={() => void toggleViewLink()}>
                           {viewLinkOpen ? "Hide link & message" : "View link & message"}
@@ -2505,6 +2505,9 @@ const Owner = () => {
                               </Button>
                               <Button variant="outline" size="sm" onClick={() => openShare("sms", cleanerMessage(viewLinkUrl), phone)}>
                                 SMS
+                              </Button>
+                              <Button type="button" variant="outline" size="sm" onClick={() => { window.location.href = cleanerEmailDraft(v, viewLinkUrl); }}>
+                                Draft email
                               </Button>
                             </div>
                           </div>
@@ -2647,8 +2650,8 @@ const Owner = () => {
                             pendingFocusRef.current = "cleaner";
                           }
                           if (j["already_confirmed"] === true) setActionMsg("Already assigned and confirmed — no duplicate email sent.");
-                          else if (j["email_sent"] === true) setActionMsg(`Cleaner assigned and visit confirmed. Confirmation email sent.${typeof j["url"] === "string" ? " The cleaner link is open in the Cleaner block above." : ""}`);
-                          else setActionMsg(`Cleaner assigned and visit confirmed. Confirmation email failed.${typeof j["url"] === "string" ? " The cleaner link is open in the Cleaner block above." : ""}`);
+                          else if (j["email_sent"] === true) setActionMsg(`Visit confirmed. Client email sent. Share the job link with the cleaner.${typeof j["url"] === "string" ? " See the Cleaner section above." : ""}`);
+                          else setActionMsg(`Visit confirmed. Client email failed.${typeof j["url"] === "string" ? " See the Cleaner section above." : ""}`);
                         })}>
                           Assign &amp; confirm visit
                         </Button>
