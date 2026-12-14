@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { emailArrivalWindow, emailDate, emailDocument, paymentEmailCopy, reportEmail, reportReminderEmail } from "../../api/_email_copy";
-import { cleanerJobMessage } from "../lib/cleanerMessage";
+import { emailArrivalWindow, emailDate, emailDocument, paymentEmailCopy, receiptEmail, reportEmail, reportReminderEmail } from "../../api/_email_copy";
+import { cleanerEmailDraft, cleanerJobMessage } from "../lib/cleanerMessage";
 
 describe("customer email clarity", () => {
   it("formats a date without changing the requested day and labels Atlanta arrival windows", () => {
@@ -61,6 +61,42 @@ describe("customer email clarity", () => {
     expect(active.text).toContain("won’t restart on its own");
     expect(ended.text).toContain("review period has ended");
     expect(ended.html).not.toContain("Review by");
+  });
+
+  it("shows one action, the same private link in both formats and the review deadline first", () => {
+    const link = "https://example.com/visit?bt=fixture#report";
+    const report = reportEmail({ firstName: "Lee", amount: "$189", deadline: "Fri, 3 PM ET", link, autoChargeBlocked: false });
+    for (const message of [report, receiptEmail("Lee", "Your cleaning is paid", "Amount paid: $189", link)]) {
+      expect(message.html.match(/<a /g)).toHaveLength(1);
+      expect(message.html).toContain(`href="${link}"`);
+      expect(message.html).not.toMatch(/mailto:|reply to this email/i);
+      expect(message.html.match(/Gatehouse Home Cleaning/g)).toHaveLength(1);
+      for (const body of [message.text, message.html]) {
+        expect(body.split(link)).toHaveLength(2);
+        expect(body).toContain("Report an issue");
+        expect(body).toContain("$189");
+      }
+    }
+    for (const body of [report.html, report.text]) {
+      expect(body.indexOf("Review by")).toBeLessThan(body.indexOf(link));
+      expect(body.indexOf(link)).toBeLessThan(body.indexOf("Approve "));
+      expect(body).toContain("24 hours");
+    }
+  });
+
+  it("opens a short unsent draft without a recipient, private notes or client address", () => {
+    const link = "https://example.com/cleaner?key=fixture&x=2#photos";
+    const draft = new URL(cleanerEmailDraft({ visit_date: "2027-01-15", window: "morning", address: "Private address" }, link));
+    expect(draft.protocol).toBe("mailto:");
+    expect(draft.pathname).toBe("");
+    expect([...draft.searchParams.keys()]).toEqual(["subject", "body"]);
+    expect(draft.searchParams.get("subject")).toContain("Jan 15, 2027");
+    const body = draft.searchParams.get("body")!;
+    expect(body).toContain("7–11 AM ET");
+    expect(body.split(link)).toHaveLength(2);
+    expect(body).toContain("Finish & send report");
+    expect(body).not.toMatch(/Private address|@|\$|client phone|door code/);
+    expect(body.split(/\s+/).length).toBeLessThan(50);
   });
 
   it("the manual cleaner message explains entry, room restrictions and when to finish", () => {

@@ -57,9 +57,11 @@ describe("group 1(c): cleaner link is shown whole and copied whole", () => {
     fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Test MaxHigh/ }));
     await screen.findByRole("heading", { name: "Test MaxHigh" });
+    expect(screen.queryByRole("button", { name: "Draft email" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "View link & message" }));
     // The whole token is on the page (wrapped), not in a truncating input.
     expect(await screen.findByText(LONG_URL)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Draft email" })).toBeEnabled();
     expect(screen.queryByLabelText(/Cleaner link \(select and copy/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
     expect(await screen.findByText("Link copied.")).toBeInTheDocument();

@@ -46,7 +46,7 @@ import { isOwnerAuth } from "./_owner_auth.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
-import { emailDate, emailArrivalWindow, emailDocument, emailReviewDeadline, reportEmail } from "./_email_copy.js";
+import { emailDate, emailArrivalWindow, emailDocument, emailReviewDeadline, reportEmail, receiptEmail } from "./_email_copy.js";
 import { ownerNotificationEmail, ownerRequestEmailBody } from "./_owner_email.js";
 import { paymentBasis, issueStateFrom, clientApprovedEvent, latestIssueDecision } from "./_payment_basis.js";
 import { activeVisitConfirmation, atlantaArrivalMs, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
@@ -316,7 +316,7 @@ export async function sendShortClientEmail(opts: {
       to: [email], reply_to: "hello@gatehousehomecleaning.com", subject: opts.subject,
       text: `Hi ${firstName},\n\n${opts.heading}.\n\n${bodyText}\n\n${opts.buttonLabel}:\n${link}\n\n` +
         `Questions? Email hello@gatehousehomecleaning.com.\n\nGatehouse Home Cleaning\n`,
-      html: emailDocument({ firstName, heading: opts.heading, paragraphs: opts.lines, action: { url: link, label: opts.buttonLabel } }),
+      html: emailDocument({ firstName, heading: opts.heading, paragraphs: opts.lines, action: { url: link, label: opts.buttonLabel }, linkNote: !opts.buttonUrl }),
     });
     if (opts.paymentFailureVisitId !== undefined) {
       const sent = await sendPreparedClientEmail({ secretKey: opts.secretKey, providerKey: key,
@@ -505,12 +505,8 @@ async function sendReceiptAfterClaim(
         to: [custEmail],
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your Gatehouse receipt — $${dollars}`,
-        text:
-          `Hi ${firstName},\n\nThank you — your cleaning is paid.\n\n` +
-          `Amount paid: ${priceWithFrequency(`$${dollars}`, frequency)}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}\n\n` +
-          `Your card on file was charged after your photo report, as agreed. ` +
-          `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
-          `Gatehouse Home Cleaning\n`,
+        ...receiptEmail(firstName, "Your cleaning is paid",
+          `Amount paid: ${priceWithFrequency(`$${dollars}`, frequency)}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}`, reportLink),
       }),
     });
     if (!sent.ok) return false;
@@ -591,13 +587,8 @@ export async function sendFeeReceiptEmailOnce(
         to: [custEmail],
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your Gatehouse receipt — late-cancellation fee $${dollars}`,
-        text:
-          `Hi ${firstName},\n\nThank you — your late-cancellation fee is paid.\n\n` +
-          `Amount paid: $${dollars}\nBooking: ${bookingId.slice(0, 8)}\n\n` +
-          `This fee applies because the visit was cancelled within 48 hours, as agreed. ` +
-          `It is separate from the cleaning itself — no cleaning charge was made for this booking.\n\n` +
-          `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
-          `Gatehouse Home Cleaning\n`,
+        ...receiptEmail(firstName, "Your late-cancellation fee is paid",
+          `Amount paid: $${dollars}\nBooking: ${bookingId.slice(0, 8)}\nYou cancelled less than 48 hours before the visit. We didn’t charge for cleaning.`, reportLink),
       }),
       signal: AbortSignal.timeout(15000),
     });
@@ -1267,10 +1258,10 @@ async function sendConfirmationEmail(args: {
   const paragraphs = [
     details,
     entry,
-    "Change or cancel on Your visit. Cancel free at least 48 hours ahead; later cancellations cost $25.",
+    "Cancel for free at least 48 hours before your visit. Later cancellations cost $25.",
   ];
   const renderedConfirmation = {
-    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
+    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\n`,
     html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "View your visit" } }),
   };
   try {
@@ -1465,7 +1456,7 @@ export default async function handler(req: Req, res: Res) {
       if (!journal.ok) return json(503, { ok: false, error: "status_unavailable" });
       const prior = journal.events.find((event) => event.event === "next_visit_invitation_sent");
       if (prior && Date.now() - Date.parse(prior.created_at) < 24 * 3600 * 1000) return json(200, { ok: true, email_sent: true, already_sent: true });
-      const sent = await sendShortClientEmail({ secretKey: STRIPE_SECRET_KEY, bookingId, customer: { email: visit.client_email ?? "", name: visit.client_name ?? "" }, subject: "Ready for your next clean? — Gatehouse Home Cleaning", heading: "Arrange your next visit", lines: ["Review your current price and request a date that works for you. We confirm each date, arrival window and cleaner by email.", "Sending a request does not charge your card. You review the current price, card choice and terms before the next visit is confirmed."], buttonLabel: "See price & request my next visit", buttonUrl: `${gatehouseSiteOrigin()}/quote?service=standard&frequency=every2weeks` });
+      const sent = await sendShortClientEmail({ secretKey: STRIPE_SECRET_KEY, bookingId, customer: { email: visit.client_email ?? "", name: visit.client_name ?? "" }, subject: "Ready for your next clean? — Gatehouse Home Cleaning", heading: "Arrange your next visit", lines: ["Check the price and choose a date. There’s no charge to request a visit.", "We’ll confirm your date, arrival window and cleaner by email."], buttonLabel: "Check price & dates", buttonUrl: `${gatehouseSiteOrigin()}/quote?service=standard&frequency=every2weeks` });
       if (sent) await logEvent(visit.id, bookingId, "owner", "next_visit_invitation_sent");
       else await logEvent(visit.id, bookingId, "owner", "notification_email_failed", { kind: "next_visit_invitation" });
       return json(200, { ok: true, email_sent: sent });
@@ -3945,6 +3936,12 @@ export default async function handler(req: Req, res: Res) {
           });
           const firstName = custName.trim().split(/\s+/)[0] || "there";
           try {
+            const link = `${gatehouseSiteOrigin()}/visit?bt=${token}`;
+            const paragraphs = [
+              "Your requested date is unavailable.",
+              alts.length ? `Available dates: ${alts.map(emailDate).join(", ")}.` : "",
+              "Choose another date or cancel for free. Your card stays on file. You haven’t been charged.",
+            ].filter(Boolean);
             const resp = await fetch("https://api.resend.com/emails", {
               method: "POST",
               headers: {
@@ -3956,11 +3953,8 @@ export default async function handler(req: Req, res: Res) {
                 to: [custEmail],
                 reply_to: "hello@gatehousehomecleaning.com",
                 subject: "About your requested date",
-                text:
-                  `Hi ${firstName},\n\nThanks for your request. The date you picked doesn't work on our side` +
-                  (alts.length ? ` — here are the closest dates we can do: ${alts.join(", ")}.` : ".") +
-                  `\n\nPick one of these, suggest another date, or cancel the request — all from your visit page (nothing to fill in again):\n\n${gatehouseSiteOrigin()}/visit?bt=${token}\n\n` +
-                  `Your card stays on file, and nothing is charged. If none of the dates work and you cancel, there is no fee for cancelling now.\n\nGatehouse Home Cleaning\n`,
+                text: `Hi ${firstName},\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${link}\n\nGatehouse Home Cleaning\n`,
+                html: emailDocument({ firstName, heading: "Please choose another date", paragraphs, action: { url: link, label: "View your visit" } }),
               }),
               signal: AbortSignal.timeout(15000),
             });

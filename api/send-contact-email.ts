@@ -1349,7 +1349,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           return Number.isFinite(n) ? `$${n.toFixed(2)}` : `$${v}`;
         };
         const priceDisplay = serverFirst ? fmtUsd(serverFirst) : price ? fmtUsd(price) : "—";
-        const testNote = testScale ? "\nThis is a test booking at reduced test prices for an owner payment check.\n" : "";
+        const testNote = testScale ? "\nTest booking with reduced prices.\n" : "";
         // Equal first and recurring prices collapse into one line — "$189 for
         // the first visit, then $189 per visit" reads like a typo.
         const sameVisitPrice = !!serverRecurring && !!serverFirst && serverFirst === serverRecurring && !firstVisitDeep;
@@ -1392,37 +1392,37 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         }
         const received = new Date();
         const deadline = needsCustomQuote ? confirmDeadlineLabel(received) : pendingVisitDeadline(date, received, received);
-        const scopeNote = scope_review
-          ? "One note: we may check a couple of scope details with you before confirming. The quoted price above won't change unless you agree to a change."
+        const scopeNote = scope_review && !needsCustomQuote
+          ? "We may ask about the work first. Your price won’t change without your approval."
           : "";
         const hasPrice = !needsCustomQuote && Boolean(serverFirst || price);
-        const requestLines =
-          `Requested date: ${date ? emailDate(date) : "To be confirmed"}${time ? `\nArrival preference: ${emailArrivalWindow(time)}` : ""}\nService: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}\n${hasPrice
-            ? `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`
-            : "Price: we'll confirm the exact price together with your visit confirmation — nothing is charged until after your cleaning."}`;
-        const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: "Your visit" } : undefined;
+        const requestLines = [
+          date && `Requested date: ${emailDate(date)}`,
+          time && `Arrival preference: ${emailArrivalWindow(time)}`,
+          `Service: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}`,
+          hasPrice && `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`,
+          !needsCustomQuote && !hasPrice && "We’ll confirm your price before booking.",
+        ].filter(Boolean).join("\n");
+        const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: cardOnFile ? "Choose a card" : "Save a card" } : undefined;
         const heading = needsCustomQuote ? "Custom quote requested" : "Cleaning request received";
         const nextStep = needsCustomQuote
-          ? "We’ll email you a custom price before you choose a card or confirm a visit. Nothing is charged today."
-          : cardOnFile
-          ? "Choose a card on Your visit. $0 today."
-          : "Save a card through Stripe on Your visit. $0 today.";
-        const payment = "After cleaning, approve the photo report to pay. If you don’t approve or report an issue within 24 hours, we’ll charge at the next scheduled billing time after that window. Choose \"Report an issue\" within 24 hours to stop automatic payment; closing the issue does not restart it.";
+          ? `We’ll email you about pricing by ${deadline}, before you choose a card. No action needed now.`
+          : action ? "Your visit is not confirmed yet. $0 due today."
+          : "Your visit is not confirmed yet. Reply to this email for help with your card.";
+        const payment = "After cleaning, you have 24 hours from the photo report to approve payment or report a problem. Otherwise, we’ll charge your card at the next scheduled billing time.\n\n“Report an issue” stops automatic payment for this visit (closing the issue does not restart it).";
         const paragraphs = [
           nextStep,
           requestLines,
-          needsCustomQuote ? `We’ll contact you about your quote by ${deadline}.` : deadline
-            ? `If your card is ready, we’ll email you an update by ${deadline}. Your visit is not confirmed yet.`
-            : PENDING_VISIT_EMAIL,
+          !needsCustomQuote && (deadline ? `If your card is ready, we’ll email you an update by ${deadline}.` : PENDING_VISIT_EMAIL),
           scopeNote,
           testNote.trim(),
           deepPara.trim(),
-          payment,
-        ].filter(Boolean);
+          !needsCustomQuote && payment,
+        ].filter((line): line is string => Boolean(line));
         const textBody = !isQuote
           ? `Hi ${firstName},\n\nThanks for your question. We’ll reply within one business day. This is a general inquiry, not a booking request.\n\nGatehouse Home Cleaning`
           : `Hi ${firstName},\n\n${heading}\n\n${nextStep}\n\n${action ? `${action.label}: ${action.url}\n\n` : ""}${paragraphs.slice(1).join("\n\n")}\n\nGatehouse Home Cleaning`;
-        const htmlBody = isQuote ? emailDocument({ firstName, heading, paragraphs, action }) : undefined;
+        const htmlBody = isQuote ? emailDocument({ firstName, heading, paragraphs, action, actionAfter: 1 }) : undefined;
 
         const auto = await sendEmail(RESEND_API_KEY, {
           from: FROM_AUTO,
