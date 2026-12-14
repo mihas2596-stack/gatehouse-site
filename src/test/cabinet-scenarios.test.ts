@@ -1014,6 +1014,38 @@ describe("mobile visit through the real handlers", () => {
     }
   }, 45_000);
 
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows a late bounce on mobile and ignores it after a successful resend", async () => {
+    confirmedWorld();
+    rows[0].visit_date = nyDate(2);
+    rows[0].entry_method = "home";
+    const incident = { visit_id: ROW_ID, booking_id: BID, detail: { email_id: "previous-confirmation" } };
+    const created_at = new Date(Date.now() - 1000).toISOString();
+    evts.push({ ...incident, id: 10, event: "confirmation_email_sent", created_at },
+      { ...incident, id: 11, event: "confirmation_email_bounced", created_at });
+    const { browser, context, page, origin } = await mobileWorld();
+    try {
+      await context.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner");
+      const queue = page.getByRole("region", { name: "What needs your attention" });
+      const warning = queue.getByRole("button", { name: "Check confirmation email: Casey Client" });
+      await warning.click();
+      await page.getByText("Visit confirmed. Confirmation email failed.", { exact: true }).waitFor();
+      expect(resendSubjects).toHaveLength(0);
+      await page.getByRole("button", { name: "Resend confirmation email" }).click();
+      await page.getByText("Confirmation email sent.", { exact: true }).waitFor();
+      evts.push({ ...incident, id: 12, event: "confirmation_email_bounced", created_at: new Date().toISOString() });
+      await page.goto(origin + "/owner?visit=" + ROW_ID);
+      await page.getByRole("heading", { name: "Casey Client" }).waitFor();
+      if (!await page.locator("#block-schedule").isVisible()) await page.getByText("Schedule & confirmation", { exact: true }).click();
+      await page.getByText("Confirmation email: sent.", { exact: true }).waitFor();
+      expect(await page.getByRole("button", { name: "Resend confirmation email" }).count()).toBe(0);
+      expect(resendSubjects).toHaveLength(1);
+      expect(piCalls).toHaveLength(0);
+    } finally {
+      await browser.close();
+    }
+  }, 45_000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("assigns a cleaner, sends a mixed visit and returns a written correction for customer approval", async () => {
     const scope = ["Kitchen", "Bedroom", "Bathroom", "Office"].map((name) => ({
       name, items: [{ label: "Check " + name.toLowerCase() + " surfaces", done: false }],
