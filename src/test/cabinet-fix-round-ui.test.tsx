@@ -257,12 +257,14 @@ describe("cabinet header: minimal on /visit and /report", () => {
     expect(screen.queryByRole("link", { name: "See My Price" })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
   });
-  it("/cleaner stays minimal, /owner keeps the full header", () => {
+  it("keeps both /cleaner and /owner free of marketing navigation", () => {
     openHeader("/cleaner?ct=test-cleaner-token");
     expect(screen.queryByRole("link", { name: "See My Price" })).not.toBeInTheDocument();
     cleanup();
     openHeader("/owner");
-    expect(screen.getByRole("link", { name: "See My Price" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "See My Price" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Gatehouse Home Cleaning" })).toHaveAttribute("href", "/");
   });
 });
 

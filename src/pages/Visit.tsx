@@ -6,7 +6,7 @@ import { fmtPrice } from "@/config/calculator";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
+import { AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
@@ -1038,7 +1038,7 @@ const Visit = () => {
   // duplicate date/window in the lower service and payment details.
   if (data?.state !== "confirmed") {
     if (b.confirmed_date) rows.push(["Visit date (confirmed)", fmtDateUS(b.confirmed_date)]);
-    else if (b.requested_date) rows.push([data?.state === "date_passed" ? "Requested date (already passed)" : "Requested date — not confirmed yet", fmtDateUS(b.requested_date)]);
+    else if (b.requested_date) rows.push([data?.state === "date_passed" ? "Requested date (already passed)" : "Requested date", fmtDateUS(b.requested_date)]);
     if (b.window) rows.push(["Arrival window (Atlanta time)", formatArrivalWindow(b.window)]);
   }
   if (b.first) rows.push(["This visit", priceWithFrequency(b.first, b.frequency)]);
@@ -1052,6 +1052,17 @@ const Visit = () => {
   if (data?.has_card && data.card_confirmed && data.card_last4 && data.state !== "cancelled" && data.state !== "report_sent") {
     rows.push(["Payment method", `${data.card_brand ? data.card_brand.replace(/\b\w/g, (c) => c.toUpperCase()) : "Card"} on file ••••${data.card_last4}`]);
   }
+
+  const bookingDetails = rows.length > 0 && (
+    <dl className={data?.state === "confirmed" ? "mt-3 space-y-2 border-t border-border pt-3" : "space-y-2"}>
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex justify-between gap-3 text-sm">
+          <dt className="max-w-[48%] text-muted-foreground">{label}</dt>
+          <dd className="text-right font-semibold">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 
   const cleanerProfile = data?.cleaner ? (
     <div className="flex items-center gap-4">
@@ -1069,10 +1080,6 @@ const Visit = () => {
             <a className="underline" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
           </p>
         )}
-        <p className="text-sm text-muted-foreground">
-          An independent cleaning professional matched to your home by Gatehouse. If your
-          cleaner ever changes, we tell you before the visit — never a surprise stranger.
-        </p>
       </div>
     </div>
   ) : null;
@@ -1085,7 +1092,7 @@ const Visit = () => {
         description="Check your visit status and your cleaner, and reschedule or cancel your date without filling out the form again."
         noindex
       />
-      <div className="container max-w-2xl py-12 pb-24 md:pb-12">
+      <div className="container max-w-2xl pt-5 pb-10 [overflow-wrap:anywhere]">
         {/* MB-31: a small Refresh, reusing load() — the client waits on
             the owner's confirmation and should not have to reload the
             page (or leave the tab) to see it. */}
@@ -1137,12 +1144,12 @@ const Visit = () => {
 
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
-            <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4 text-center">
+            <h1 className="font-heading text-3xl md:text-4xl font-bold mb-4 text-center">
               {STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
             {data.state === "confirmed" && (
-              <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-5 mb-6 text-left">
-                <dl className="grid gap-3 sm:grid-cols-2 mb-4">
+              <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
+                <dl className="grid gap-3 sm:grid-cols-2 border-b border-border mb-3 pb-3">
                   <div>
                     <dt className="text-sm text-muted-foreground">Visit date (confirmed)</dt>
                     <dd className="font-heading text-xl font-bold">{b.confirmed_date ? fmtDateUS(b.confirmed_date) : "To be confirmed"}</dd>
@@ -1158,6 +1165,7 @@ const Visit = () => {
                     <p className="text-sm text-foreground">We’ll email you when your cleaner is assigned. If your visit is approaching and no cleaner is shown here, <a className="underline" href="mailto:hello@gatehousehomecleaning.com">contact Gatehouse</a>.</p>
                   </div>
                 )}
+                {bookingDetails}
               </section>
             )}
             {cardChoiceNeeded && (
@@ -1188,23 +1196,8 @@ const Visit = () => {
                     : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
-                <div className="mt-4">
-                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
-                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Optional. Share a note with your assigned cleaner and Gatehouse. Keep codes out of this note; use encrypted Entry details under entry settings.</p>
-                  <textarea
-                    id="v-entry-note" value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
-                    aria-describedby="v-entry-note-help"
-                    className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
-                    placeholder="e.g. The dog will be in the yard. Please clean the office last."
-                  />
-                  <Button variant="outline" disabled={busy} onClick={() => {
-                    setNoteSaved(false);
-                    void post({ action: "update_access", notes: entryNote }).then((ok) => setNoteSaved(ok));
-                  }}>Save note</Button>
-                  {noteSaved && <p className="mt-2 text-sm text-sage-foreground" role="status">Your note is saved for this visit.</p>}
-                </div>
                 <Button
-                  ref={entryToggleRef} className="mt-3 min-h-[44px]" variant={entryReady ? "outline" : "hero"}
+                  ref={entryToggleRef} className="mt-3 w-full min-h-12" variant={entryReady ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
                   onClick={() => setEntryEditorOpen((open) => !open)}
                 >
@@ -1296,23 +1289,24 @@ const Visit = () => {
                 </details>
                 </div>
                 {entrySaved && entryEditorOpen && <p className="mt-3 text-sm text-sage-foreground" role="status">Entry preference saved.</p>}
+                <details className="mt-3 border-t border-border">
+                  <summary className="cursor-pointer pt-3 pb-2 font-medium">{entryNote.trim() ? "Your note for the cleaner" : "Add a note for your cleaner"}</summary>
+                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
+                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Gatehouse and your cleaner can see this note. Put codes in encrypted Entry details only.</p>
+                  <textarea
+                    id="v-entry-note" value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
+                    aria-describedby="v-entry-note-help"
+                    className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
+                    placeholder="e.g. The dog will be in the yard. Please clean the office last."
+                  />
+                  <Button variant="outline" disabled={busy} onClick={() => {
+                    setNoteSaved(false);
+                    void post({ action: "update_access", notes: entryNote }).then((ok) => setNoteSaved(ok));
+                  }}>Save note</Button>
+                  {noteSaved && <p className="mt-2 text-sm text-sage-foreground" role="status">Your note is saved for this visit.</p>}
+                </details>
               </section>
             )}
-            {data.state !== "cancelled" && (
-              <JourneySteps
-                current={
-                  // A paid visit is finished — every step is done, none is
-                  // current. (current past the last index marks all done.)
-                  ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
-                  : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed"].includes(data.state) ? 0
-                  : data.state === "confirmed" && isCleaningDay ? 2
-                  : ["confirmed", "date_declined"].includes(data.state) ? 1
-                  : data.report_preparing ? 3
-                  : 4
-                }
-              />
-            )}
-
             {data.state === "card_needed" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 We have your request. Nothing is booked or charged yet — the next step is saving
@@ -1324,13 +1318,6 @@ const Visit = () => {
                 The date for this visit has already passed, so nothing is booked for that day and
                 no card is needed. Pick a new date below or review your cancellation options.
                 If you have any questions, email us and we&apos;ll reply within one business day.
-              </p>
-            )}
-            {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
-              <p className="text-lg text-foreground mb-6 text-center">
-                Your requested date is{" "}
-                <strong>not confirmed yet</strong>. {pendingVisitUpdate(data.confirm_by)}
-                If it doesn&apos;t work, we&apos;ll offer alternatives here — no forms to refill.
               </p>
             )}
             {data.state === "card_failed" && (
@@ -1366,6 +1353,7 @@ const Visit = () => {
             {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
               <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
                 <p className="text-foreground font-semibold mb-1">Next step is ours.</p>
+                <p className="mb-2">{pendingVisitUpdate(data.confirm_by)}</p>
                 <p className="text-sm text-muted-foreground">
                   Your card is saved — $0 charged today.
                 </p>
@@ -1401,16 +1389,9 @@ const Visit = () => {
             )}
 
 
-            {rows.length > 0 && !["report_sent", "issue_open", "approved", "paid", "payment_issue", "payment_unknown", "waived", "refunded"].includes(data.state) && (
+            {rows.length > 0 && !["confirmed", "report_sent", "issue_open", "approved", "paid", "payment_issue", "payment_unknown", "waived", "refunded"].includes(data.state) && (
               <div className="rounded-xl border border-border bg-card p-4 text-left mb-6">
-                <dl className="space-y-1.5">
-                  {rows.map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-4 text-sm">
-                      <dt className="text-muted-foreground">{k}</dt>
-                      <dd className="font-semibold text-right">{v}</dd>
-                    </div>
-                  ))}
-                </dl>
+                {bookingDetails}
               </div>
             )}
 
@@ -1445,8 +1426,8 @@ const Visit = () => {
             )}
 
             {manageable && (data.state !== "confirmed" || !data.entry_available) && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">Entry</h2>
+              <details open={data.entry_choice?.method === "decide_later"} className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
+                <summary className="cursor-pointer font-semibold">Entry</summary>
                 {data.state === "confirmed" ? (
                   <p className="text-sm text-foreground">You&apos;ll arrange entry here once your cleaner is assigned. You don&apos;t need to share any entry details before then.</p>
                 ) : (
@@ -1455,14 +1436,11 @@ const Visit = () => {
                 {data.entry_choice?.method === "decide_later" && (
                   <p className="mt-2 text-sm text-foreground">You chose to decide later — we will email you to help arrange entry before your visit.</p>
                 )}
-              </div>
+              </details>
             )}
             {manageable && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">
-                  <CalendarClock className="inline w-5 h-5 mr-1 -mt-1" aria-hidden="true" />
-                  Rooms you&apos;d rather we skip in photos
-                </h2>
+              <details className="rounded-xl border border-border bg-card text-left mb-3 px-4">
+                <summary className="cursor-pointer font-semibold py-3">Photo preferences</summary>
                 <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">
                   Rooms you&apos;d rather we skip in photos (optional) — e.g. kids&apos; bedrooms.
                 </label>
@@ -1485,7 +1463,7 @@ const Visit = () => {
                   Save
                 </Button>
                 {accessSaved && <span className="ml-3 text-sm text-sage-foreground">Saved.</span>}
-              </div>
+              </details>
             )}
 
             {canReschedule && (
@@ -1502,8 +1480,8 @@ const Visit = () => {
                     </div>
                   </div>
                 )}
-                <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                  <h2 className="font-heading text-lg font-bold mb-3">Need a different date?</h2>
+                <details className="rounded-xl border border-border bg-card px-4 mb-3 text-left" open={data.state === "date_passed" || data.state === "date_declined" || !!data.proposed_pending || window.location.hash === "#choose-date"}>
+                  <summary className="cursor-pointer font-semibold py-3">Need a different date?</summary>
                   <div className="flex flex-col sm:flex-row gap-3">
                     <input
                       type="date"
@@ -1517,7 +1495,7 @@ const Visit = () => {
                       Request this date
                     </Button>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-2">
+                  <p className="text-xs text-muted-foreground mt-2 mb-4">
                     {data.state === "date_passed"
                       ? "Your old date has already passed — pick any future date and we'll confirm it within one business day."
                       : "We confirm or offer the closest alternative within one business day. Your old date stays until the new one is confirmed."}
@@ -1528,15 +1506,14 @@ const Visit = () => {
                       {b.confirmed_date ? <> Your confirmed date {fmtDateUS(b.confirmed_date)} stays until the new one is confirmed.</> : " Your request stays as it is until the new date is confirmed."}
                     </p>
                   )}
-                </div>
+                </details>
               </section>
             )}
 
             {canCancel && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">Cancel</h2>
+              <div className="mb-4 text-left">
                 {reviewedCancelFee === null ? (
-                  <Button variant="outline" disabled={busy} onClick={() => { setReviewedCancelFee(fee); setError(""); }}>
+                  <Button variant="link" className="px-1" disabled={busy} onClick={() => { setReviewedCancelFee(fee); setError(""); }}>
                     Cancel options…
                   </Button>
                 ) : (
@@ -1572,15 +1549,22 @@ const Visit = () => {
             )}
 
             {error && <p className="text-sm text-destructive mb-4 text-center" role="alert">{error}</p>}
-
-            {/* C: the "Questions about your visit? Email hello@…" line
-                is gone — the same address already sits in the page
-                footer, so it duplicated it. */}
-            {data.state === "confirmed" && (
-              <p className="text-center mt-4">
-                <CheckCircle className="inline w-4 h-4 text-sage-foreground mr-1" aria-hidden="true" />
-                <span className="text-sm">You&apos;re all set. See you soon.</span>
-              </p>
+            {data.state !== "cancelled" && (
+              <details className="mt-3 border-t border-border text-left">
+                <summary className="py-3 cursor-pointer font-medium">Visit progress</summary>
+              <JourneySteps
+                current={
+                  // A paid visit is finished — every step is done, none is
+                  // current. (current past the last index marks all done.)
+                  ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
+                  : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed"].includes(data.state) ? 0
+                  : data.state === "confirmed" && isCleaningDay ? 2
+                  : ["confirmed", "date_declined"].includes(data.state) ? 1
+                  : data.report_preparing ? 3
+                  : 4
+                }
+              />
+              </details>
             )}
           </div>
         )}

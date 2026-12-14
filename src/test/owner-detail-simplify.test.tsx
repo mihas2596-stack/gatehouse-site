@@ -108,11 +108,13 @@ describe("owner detail simplification", () => {
     await screen.findByRole("heading", { name: "Blair Bank" });
     expect(screen.getByText(/you cannot complete this for them/)).toBeInTheDocument();
   });
-  it("leads with Accept request for scheduling and tucks Copy / Cancel / Delete / issue into More actions (requested)", async () => {
+  it("leads with combined assignment and confirmation, with optional actions under More actions", async () => {
     await openVisit("Dana Requested");
-    // Approve is the primary action and is not inside a disclosure.
+    const assign = screen.getByRole("button", { name: "Assign & confirm visit" });
+    expect(assign.closest("details")).toHaveAttribute("open");
+    expect(screen.getByLabelText("Cleaner")).toBeVisible();
     const approve = screen.getByRole("button", { name: "Accept request for scheduling" });
-    expect(approve.closest("details")).toBeNull();
+    expectInCardMoreActions(approve);
     // The rarely-used controls live in the card-level More actions.
     expectInCardMoreActions(screen.getByText("Copy client link (visit + payment)"));
     expectInCardMoreActions(screen.getByText("Gatehouse needs to cancel"));

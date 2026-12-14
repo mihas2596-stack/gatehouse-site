@@ -73,7 +73,10 @@ describe("owner open issues", () => {
   it("lists open issues with amount, reason, elapsed time and decision", async () => {
     open();
     fireEvent.click(await screen.findByRole("button", { name: "All visits (2)" }));
-    expect(await screen.findByRole("heading", { name: "Open issues (1)" })).toBeInTheDocument();
+    const heading = await screen.findByRole("heading", { name: "Open issues (1)" });
+    expect(heading.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(heading);
+    expect(heading.closest("details")).toHaveAttribute("open");
     expect(screen.getByText(/Streaks on the floor/)).toBeInTheDocument();
     expect(screen.getByText(/Payment requested/)).toBeInTheDocument();
     expect(screen.getByText(/4 photos/)).toBeInTheDocument();

@@ -172,7 +172,7 @@ describe("MB-04: owner polling while a visit card is open", () => {
   it("live-run #5: Copy cleaner link only copies — no new tab, confirmation shown", async () => {
     openOwner();
     await openCard();
-    fireEvent.click(screen.getByRole("button", { name: "Copy cleaner link (job + photos)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy cleaner link" }));
     expect(await screen.findByText("Cleaner link copied.")).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(LONG_URL);
     expect(openSpy).not.toHaveBeenCalled();

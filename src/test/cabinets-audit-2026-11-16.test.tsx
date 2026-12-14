@@ -247,7 +247,8 @@ describe("owner dispute decisions (cabinets audit B1)", () => {
     expect(screen.queryByText(/Report sent to the client · Email/)).not.toBeInTheDocument();
     // The summary line no longer repeats "Issue open" — the red issue
     // block below it is the single indicator.
-    const summary = screen.getByText((_, el) => el?.tagName === "P" && (el.textContent ?? "").startsWith("Visit:"));
+    const summary = screen.getByLabelText("Visit status");
+    expect(summary).toBeVisible();
     expect(summary.textContent).not.toContain("Issue open");
   });
 

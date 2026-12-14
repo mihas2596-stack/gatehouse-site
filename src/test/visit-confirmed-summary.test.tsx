@@ -57,7 +57,7 @@ describe("confirmed visit summary", () => {
       booking: { service: "Standard", requested_date: "2099-11-30", window: "midday", first: "$189" } });
     await screen.findByRole("heading", { level: 1, name: "Requested — not confirmed yet" });
     expect(screen.queryByRole("region", { name: "Confirmed visit details" })).not.toBeInTheDocument();
-    expect(screen.getByText("Requested date — not confirmed yet")).toBeInTheDocument();
+    expect(screen.getByText("Requested date")).toBeInTheDocument();
     expect(screen.getByText("Nov 30, 2099")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Home entry" })).not.toBeInTheDocument();
   });
