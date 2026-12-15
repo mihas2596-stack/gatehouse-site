@@ -7,6 +7,8 @@
 // listed" — never a hardcoded room list (a hardcoded "Bathroom" next to
 // the report's "Bathrooms" / "Bathroom 1" would let the client pick a
 // room that isn't in the report).
+import { useRef, useState } from "react";
+import { convertToJpeg } from "@/lib/imageConvert";
 import { Button } from "@/components/ui/button";
 
 export type IssueFormProps = {
@@ -15,16 +17,55 @@ export type IssueFormProps = {
   onRoom: (v: string) => void;
   text: string;
   onText: (v: string) => void;
-  photoNote: string;
-  onPhotoPick: (file: File | null) => void;
   busy: boolean;
   submitLabel: string;
   helper: string;
-  onSubmit: () => void;
+  onSubmit: (photo: string) => void;
   onCancel: () => void;
 };
 
-export function IssueForm({ rooms, room, onRoom, text, onText, photoNote, onPhotoPick, busy, submitLabel, helper, onSubmit, onCancel }: IssueFormProps) {
+type Attachment =
+  | { status: "empty" | "preparing" | "failed" }
+  | { status: "ready"; data: string };
+
+function readPhoto(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => typeof reader.result === "string" && reader.result ? resolve(reader.result) : reject();
+    reader.onerror = reader.onabort = () => reject();
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function IssueForm({ rooms, room, onRoom, text, onText, busy, submitLabel, helper, onSubmit, onCancel }: IssueFormProps) {
+  // Keep the bytes with the file input. Closing the form discards both.
+  const [photo, setPhoto] = useState<Attachment>({ status: "empty" });
+  const input = useRef<HTMLInputElement>(null);
+  const selection = useRef(0);
+
+  const pick = async (file: File | null) => {
+    const current = ++selection.current;
+    if (!file) {
+      setPhoto({ status: "empty" });
+      return;
+    }
+    setPhoto({ status: "preparing" });
+    try {
+      // /api/report accepts up to 1,400,000 characters including the data URL prefix.
+      for (const side of [2048, 1280, 900]) {
+        const jpeg = await convertToJpeg(file, side);
+        if (current !== selection.current) return;
+        if (jpeg.size > 1_000_000) continue;
+        const data = await readPhoto(jpeg);
+        if (current === selection.current) setPhoto({ status: "ready", data });
+        return;
+      }
+    } catch {
+      // The client can still send the issue without a photo.
+    }
+    if (current === selection.current) setPhoto({ status: "failed" });
+  };
+
   return (
     <div className="text-left">
       <label htmlFor="issue-room" className="block font-semibold mb-2">
@@ -61,21 +102,34 @@ export function IssueForm({ rooms, room, onRoom, text, onText, photoNote, onPhot
         id="issue-photo"
         type="file"
         accept="image/*"
-        onChange={(e) => onPhotoPick(e.target.files?.[0] ?? null)}
+        ref={input}
+        disabled={busy}
+        onChange={(e) => void pick(e.target.files?.[0] ?? null)}
         className="w-full text-sm mb-1"
       />
       <p className="text-xs text-muted-foreground mb-2">
-        Up to 15 MB per photo. Issue photos are available for 90 days after upload.
+        Up to 15 MB per photo. We compress it before sending. Issue photos are available for 90 days after upload.
       </p>
-      {photoNote && (
-        <p className="text-xs text-muted-foreground mb-2">{photoNote}</p>
+      <div role="status" className="text-sm">
+        {photo.status === "preparing" && "Preparing photo…"}
+        {photo.status === "ready" && "Photo attached."}
+        {photo.status === "failed" && "We couldn’t attach this photo. Choose another or send without a photo."}
+      </div>
+      {photo.status !== "empty" && (
+        <Button type="button" variant="link" disabled={busy} onClick={() => {
+          if (input.current) input.current.value = "";
+          void pick(null);
+        }}>
+          Remove photo
+        </Button>
       )}
       <p className="text-xs text-muted-foreground mb-3">
         {helper}
       </p>
       <div className="flex flex-col sm:flex-row gap-3">
-        <Button variant="hero" size="lg" disabled={busy || !text.trim()} onClick={onSubmit}>
-          {busy ? "Sending…" : submitLabel}
+        <Button variant="hero" size="lg" disabled={busy || photo.status === "preparing" || !text.trim()}
+          onClick={() => onSubmit(photo.status === "ready" ? photo.data : "")}>
+          {busy ? "Sending…" : photo.status === "failed" ? "Send without photo" : submitLabel}
         </Button>
         <Button variant="outline" size="lg" disabled={busy} onClick={onCancel}>
           Back

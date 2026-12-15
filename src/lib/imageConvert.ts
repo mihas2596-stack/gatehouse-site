@@ -4,7 +4,7 @@
  * - The canvas re-encode strips EXIF, including GPS location.
  * - HEIC/HEIF: Safari can usually decode it (the canvas path then works);
  *   browsers that cannot decode HEIC get a plain-English explanation. */
-export async function convertToJpeg(file: File): Promise<Blob> {
+export async function convertToJpeg(file: File, maxSide = 2048): Promise<Blob> {
   let bitmap: ImageBitmap | null = null;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
@@ -30,7 +30,6 @@ export async function convertToJpeg(file: File): Promise<Blob> {
     if (["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("We couldn’t safely process this photo. Please take another photo or choose a different JPG/PNG from your gallery.");
     throw new Error("This file isn't a photo we can use. Please take a photo or pick a JPG/PNG from the gallery.");
   }
-  const maxSide = 2048;
   const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
