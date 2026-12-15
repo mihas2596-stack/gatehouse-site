@@ -94,6 +94,9 @@ const Cleaner = () => {
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  const [removingPhoto, setRemovingPhoto] = useState(false);
+  const [verifyRemoval, setVerifyRemoval] = useState(false);
+  const uncertainPhoto = useRef<string | null>(null);
   const [submitError, setSubmitError] = useState("");
   const [missing, setMissing] = useState<string[]>([]);
   // K06: visible autosave status — "Saved" only after the server confirms.
@@ -206,6 +209,12 @@ const Cleaner = () => {
       for (const u of optimisticBlobUrls.current) URL.revokeObjectURL(u);
       optimisticBlobUrls.current.clear();
       setPhotos(j.photos ?? []);
+      if (uncertainPhoto.current && !j.degraded) {
+        const stillThere = j.photos?.some((p) => p.id === uncertainPhoto.current);
+        setDeleteError(stillThere ? "The photo is still in the report. Remove it again if needed." : "");
+        uncertainPhoto.current = null;
+        setVerifyRemoval(false);
+      }
     } catch {
       // Same as above: a failed refetch never wipes a loaded page.
       if (id === loadId.current) {
@@ -369,10 +378,23 @@ const Cleaner = () => {
     // MB-30: the actual delete runs only after the in-page confirm
     // (see the AlertDialog below) — a stray tap on the trash icon
     // never deletes a photo on its own.
+    if (sending.current || uncertainPhoto.current) return;
+    sending.current = true;
+    setRemovingPhoto(true);
+    setBusy(true);
     setDeleteError("");
     try {
-      const r = await post({ action: "photo_delete", photo_id: photo.id });
+      // Deletion advances the same revision as checklist saves.
+      if (!await saver.flush()) {
+        setDeleteError("The photo is still here. Save the checklist before removing it.");
+        return;
+      }
+      const r = await post({ action: "photo_delete", photo_id: photo.id,
+        ...(revisionRef.current ? { checklist_revision: revisionRef.current } : {}) });
       if (!r.ok) throw new Error("photo_delete");
+      // Reads started before the commit may still contain this photo.
+      ++loadId.current;
+      if (typeof r.checklist_revision === "string") revisionRef.current = r.checklist_revision;
 
       if (photo.url && photo.url.startsWith("blob:")) {
         URL.revokeObjectURL(photo.url);
@@ -383,13 +405,19 @@ const Cleaner = () => {
       }
       setPhotos((list) => list.filter((p) => p.id !== photo.id));
     } catch {
-      setDeleteError("We couldn't confirm that the photo was removed. Refresh and check before trying again.");
+      uncertainPhoto.current = photo.id;
+      setVerifyRemoval(true);
+      setDeleteError("We couldn’t confirm the removal. Refresh the photos before sending.");
       await load();
+    } finally {
+      sending.current = false;
+      setBusy(false);
+      setRemovingPhoto(false);
     }
   };
 
   const submit = async () => {
-    if (staleRef.current) return;
+    if (staleRef.current || uncertainPhoto.current) return;
     // C3: never submit while a photo is still uploading — a photo_register
     // landing after submit would hit report_locked and be lost from the
     // published report.
@@ -950,7 +978,7 @@ const Cleaner = () => {
           return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
             photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} concerns={checklist.concerns ?? []}
-            busy={busy} awaitingOwner={roomAwaitingOwner(room)} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
+            busy={busy || verifyRemoval} awaitingOwner={roomAwaitingOwner(room)} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
             upload={(kind, file) => void uploadPhoto(room.name, kind, file)} uploads={uploads} retry={retryUpload} dismiss={dismissUpload}
             remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
         })}
@@ -972,7 +1000,9 @@ const Cleaner = () => {
                 onChange={(e) => saveChecklist({ ...checklist, problem_note: e.target.value })}
               />
             </details>
-            {deleteError && <p className="text-base text-destructive mt-4" role="alert">{deleteError}</p>}
+            {deleteError && <p className="text-base text-destructive mt-4" role="alert">{deleteError}
+              {verifyRemoval && <button type="button" className="min-h-11 px-2 underline" disabled={busy} onClick={() => void load()}>Refresh photos</button>}
+            </p>}
             {submitError && (
               <p className="text-base text-destructive mt-4" role="alert">
                 {submitError}
@@ -1007,12 +1037,12 @@ const Cleaner = () => {
               {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</button></p>)}
               {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
+              {allRoomsReady && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
-              {busy
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
+              {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
                 ? "Sending report…"
                 : isFutureVisit
                   ? `Finish unlocks on ${fmtDateShort(workDate)}`

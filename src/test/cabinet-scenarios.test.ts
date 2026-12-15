@@ -244,6 +244,20 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
       const tail = u.pathname.split("/object/sign/")[1] ?? "x.jpg";
       return res(200, { signedURL: `/object/sign/${tail}?token=stub` });
     }
+    if (u.pathname.endsWith("/rpc/gh_cleaner_remove_photo") && method === "POST") {
+      const args = JSON.parse(String(init?.body));
+      const visit = rows.find((r) => r.id === args.p_visit);
+      const idx = photos.findIndex((p) => p.visit_id === args.p_visit && p.id === args.p_photo && p.storage_path === args.p_path);
+      if (!visit || idx < 0 || args.p_token_hash !== visit.cleaner_token_hash || args.p_revision !== visit.updated_at ||
+        !["none", "draft", "returned"].includes(String(visit.report_status))) return res(200, { removed: false });
+      photos.splice(idx, 1);
+      visit.updated_at = new Date(Date.now() + 1).toISOString();
+      return res(200, { removed: true, revision: visit.updated_at });
+    }
+    if (u.pathname.includes("/storage/v1/object/") && method === "DELETE") {
+      for (const key of JSON.parse(String(init?.body)).prefixes) storedImages.delete(key);
+      return res(200, {});
+    }
     const table = u.pathname.split("/").pop() ?? "";
     if (method === "GET") {
       if (table === "gh_visits") return res(200, applyFilters(rows, u));
@@ -447,6 +461,53 @@ describe("full cabinet chain", () => {
       expect(result.body.error).toBe("confirmed_window_required");
     }
     expect(rows[0].status).toBe("requested");
+  });
+
+  it("protects the published photo if another tab was already removing it", async () => {
+    const ct = confirmedWorld();
+    rows[0].updated_at = new Date(Date.now() - 1000).toISOString();
+    let release!: () => void, started!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const deleting = new Promise<void>((resolve) => { started = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetchMock>) => {
+      if (args[0].includes("/rpc/gh_cleaner_remove_photo") ||
+        (args[1]?.method === "DELETE" && args[0].includes("/gh_photos?"))) {
+        started();
+        await gate;
+      }
+      return fetchMock(...args);
+    }));
+    const removal = CL({ ct, action: "photo_delete", photo_id: "ph1" });
+    await deleting;
+    const sent = await CL({ ct, action: "submit", checklist: checklist() });
+    release();
+    expect(sent.body.published).toBe(true);
+    expect((await removal).code).toBe(409);
+    expect(photos.some((p) => p.id === "ph1")).toBe(true);
+    const report = await RPGET();
+    expect(report.body.photo_items).toContainEqual(expect.objectContaining({ room: "Kitchen", kind: "after" }));
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("does not publish an old photo snapshot if removal finishes before the submit update", async () => {
+    const ct = confirmedWorld();
+    rows[0].updated_at = new Date(Date.now() - 1000).toISOString();
+    let removed = false;
+    vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetchMock>) => {
+      if (!removed && args[1]?.method === "PATCH" && args[0].includes("/gh_visits?") &&
+        JSON.parse(String(args[1].body)).report_status === "submitted") {
+        removed = true;
+        expect((await CL({ ct, action: "photo_delete", photo_id: "ph1" })).body.ok).toBe(true);
+      }
+      return fetchMock(...args);
+    }));
+    const sent = await CL({ ct, action: "submit", checklist: checklist() });
+    expect(removed).toBe(true);
+    expect(sent.code).toBe(409);
+    expect(photos.some((p) => p.id === "ph1")).toBe(false);
+    expect((await CL({ ct, action: "submit", checklist: checklist() })).body.error).toBe("rooms_incomplete");
+    expect(acceptedEmails.size).toBe(0);
+    expect(piCalls).toHaveLength(0);
   });
 
   it("request -> approve -> assign & confirm -> cleaner finish -> publish -> client approve -> paid, no double charge", async () => {
@@ -1111,6 +1172,13 @@ describe("mobile visit through the real handlers", () => {
       await kitchen.getByLabel("Complete", { exact: true }).check();
       await kitchen.getByLabel("Gallery (after)").setInputFiles(file);
       await kitchen.getByRole("button", { name: "Retry", exact: true }).click();
+      await kitchen.getByAltText("Kitchen after").waitFor();
+      // A replacement must be uploadable, including the same file after removal.
+      await kitchen.getByRole("button", { name: "Remove photo" }).click();
+      await page.getByRole("alertdialog").getByRole("button", { name: "Remove photo" }).click();
+      await kitchen.getByAltText("Kitchen after").waitFor({ state: "detached" });
+      expect(photos.filter((p) => p.room === "Kitchen")).toHaveLength(0);
+      await kitchen.getByLabel("Gallery (after)").setInputFiles(file);
       await kitchen.getByAltText("Kitchen after").waitFor();
       const bath = await openRoom("Bathroom");
       await bath.getByLabel("Partially complete").check();
