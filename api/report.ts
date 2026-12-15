@@ -643,6 +643,7 @@ export default async function handler(req: Req, res: Res) {
     let reason = "";
     let room = "";
     let photoB64 = "";
+    let photoSupplied = false;
     let seenPublicationId = "";
     let visitIdForRequest = "";
     let resolveIssue = false;
@@ -667,6 +668,7 @@ export default async function handler(req: Req, res: Res) {
       }
       // Optional photo from the client (data URL or raw base64, ~1MB cap).
       // A failed or oversized photo NEVER blocks the issue itself.
+      photoSupplied = typeof body["photo"] === "string" && body["photo"].length > 0;
       if (typeof body["photo"] === "string" && body["photo"].length <= 1_400_000) {
         photoB64 = body["photo"].replace(/^data:image\/[a-zA-Z]+;base64,/, "");
         if (!/^[A-Za-z0-9+/=\s]+$/.test(photoB64)) photoB64 = "";
@@ -840,7 +842,7 @@ export default async function handler(req: Req, res: Res) {
     // report as if the cleaning had no photos.
     let dbPhotosFailed = false;
     let photosExpired = false;
-    let photoSaveFailed = Boolean(photoB64 && !row);
+    let photoSaveFailed = photoSupplied && (!photoB64 || !row);
     const zones = row?.no_photo_zones ?? meta["gh_no_photo_zones"] ?? "";
     const previous = row?.report_status !== "sent" && row?.report_sent_at ? row.checklist?.previous_report : null;
     const canReadReport = payload.preview === true || Boolean(meta["gh_report_sent_at"]);
@@ -1217,7 +1219,7 @@ export default async function handler(req: Req, res: Res) {
         /* The complaint stays recorded; the response asks the client to retry the photo. */
       }
     };
-    const issuePhotoNotice = () => !photoB64 ? "No photo supplied.\n"
+    const issuePhotoNotice = () => !photoSupplied ? "No photo supplied.\n"
       : photoSaveFailed ? "The client supplied a photo, but saving it was not confirmed. Ask them to retry from their report.\n"
       : "The client’s photo is available in the private owner view below.\n";
     if (state === "paid" && action === "issue") {

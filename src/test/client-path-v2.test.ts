@@ -428,6 +428,7 @@ describe("report issue with room + photo", () => {
       photo: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
     }) as never, res as never);
     expect(res.body["state"]).toBe("issue_open");
+    expect(res.body["photo_save_failed"]).toBe(true);
     expect(res.body["issue_room"]).toBe("Kitchen");
     const ownerMail = resendCalls.find((c) => (c["to"] as string[]).includes("nikolajmihasenok@gmail.com"));
     expect(ownerMail).toBeTruthy();

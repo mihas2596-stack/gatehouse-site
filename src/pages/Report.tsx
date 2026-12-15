@@ -8,7 +8,6 @@ import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBloc
 import { IssueForm } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
-import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
 import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
@@ -139,8 +138,6 @@ const Report = () => {
   const [issueText, setIssueText] = useState("");
   const [issueRoom, setIssueRoom] = useState("");
   const [failedPhotos, setFailedPhotos] = useState<Set<string>>(new Set());
-  const [issuePhoto, setIssuePhoto] = useState("");
-  const [issuePhotoNote, setIssuePhotoNote] = useState("");
 
   // G6: a failed refetch must not wipe a loaded report, and a network
   // failure must never be labeled an invalid link.
@@ -189,37 +186,6 @@ const Report = () => {
     void load();
   }, [load]);
 
-  // MB-33: compress on the phone (same convertToJpeg as the cleaner)
-  // instead of dropping anything over 1 MB — the server accepts up to
-  // 15 MB, and a phone photo is almost always over 1 MB. When
-  // compression itself fails, a small photo still goes through as-is;
-  // a large one gets an honest note and the message still goes through.
-  const onPhotoPick = async (file: File | null) => {
-    setIssuePhoto("");
-    setIssuePhotoNote("");
-    if (!file) return;
-    const readAsDataUrl = (blob: Blob | File) => {
-      const reader = new FileReader();
-      reader.onload = () => setIssuePhoto(typeof reader.result === "string" ? reader.result : "");
-      reader.onerror = () => setIssuePhotoNote("We couldn't attach that photo — your message will still be sent.");
-      reader.readAsDataURL(blob);
-    };
-    try {
-      const blob = await convertToJpeg(file);
-      if (blob.size > 15_000_000) {
-        setIssuePhotoNote("That photo is too large to send — please pick a smaller one.");
-        return;
-      }
-      readAsDataUrl(blob);
-    } catch (err) {
-      if (file.size <= 1_000_000) {
-        readAsDataUrl(file);
-      } else {
-        setIssuePhotoNote(err instanceof Error ? err.message : "That photo is large, so we'll send your message without it.");
-      }
-    }
-  };
-
   // 3DS (H1): complete the cardholder authentication for a PaymentIntent
   // the server already confirmed and left in requires_action. Returns
   // true when the challenge finished without error; the caller then
@@ -256,7 +222,7 @@ const Report = () => {
     return true;
   };
 
-  const act = async (action: "approve" | "issue", resolveIssue = false) => {
+  const act = async (action: "approve" | "issue", { resolveIssue = false, issuePhoto = "" } = {}) => {
     if (action === "issue") {
       const fingerprint = JSON.stringify([issueText, issueRoom, issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
@@ -340,8 +306,6 @@ const Report = () => {
           setFollowupOpen(false);
           setIssueText("");
           setIssueRoom("");
-          setIssuePhoto("");
-          setIssuePhotoNote("");
         } else if (j.already === true && !j.issue_replayed) {
           // Already open but the follow-up was NOT recorded — keep the
           // form open and say so honestly instead of pretending it went
@@ -352,8 +316,6 @@ const Report = () => {
           setFollowupOpen(false);
           setIssueText("");
           setIssueRoom("");
-          setIssuePhoto("");
-          setIssuePhotoNote("");
         }
         if (j.error === "report_changed") {
           setActionError("This report was updated since you opened it — please review the latest version before approving. No charge was made.");
@@ -704,12 +666,10 @@ const Report = () => {
                 onRoom={setIssueRoom}
                 text={issueText}
                 onText={setIssueText}
-                photoNote={issuePhotoNote}
-                onPhotoPick={onPhotoPick}
                 busy={busy}
                 submitLabel="Send — pause payment"
                 helper="Sending this blocks the automatic charge for this visit. We&apos;ll confirm by email and reply within one business day."
-                onSubmit={() => void act("issue")}
+                onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
                 onCancel={() => setIssueOpen(false)}
               />
             )}
@@ -818,7 +778,7 @@ const Report = () => {
               {!isPreview && !isFutureVisit && !data.payment_in_flight && (
                 <>
                   <p id="issue-payment-effect" className="mb-3 text-sm text-muted-foreground">Approving closes your concern and charges your saved card.</p>
-                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", true)}>
+                  <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", { resolveIssue: true })}>
                     {busy ? "Processing payment…" : data.issue_decision?.decision === "payment_requested" && data.amount ? `Approve & Pay ${data.amount}` : data.amount ? `Resolve issue & pay ${data.amount}` : "Everything is fine now — approve"}
                   </Button>
                 </>
@@ -843,12 +803,10 @@ const Report = () => {
                   onRoom={setIssueRoom}
                   text={issueText}
                   onText={setIssueText}
-                  photoNote={issuePhotoNote}
-                  onPhotoPick={onPhotoPick}
                   busy={busy}
                   submitLabel="Send"
                   helper="This adds to your open issue — the charge stays blocked, and we'll reply within one business day."
-                  onSubmit={() => void act("issue")}
+                  onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
                   onCancel={() => setFollowupOpen(false)}
                 />
               )}
@@ -1039,12 +997,10 @@ const Report = () => {
                   onRoom={setIssueRoom}
                   text={issueText}
                   onText={setIssueText}
-                  photoNote={issuePhotoNote}
-                  onPhotoPick={onPhotoPick}
                   busy={busy}
                   submitLabel="Send"
                   helper="This adds to your visit record — we'll review it and reply by email within one business day."
-                  onSubmit={() => void act("issue")}
+                  onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
                   onCancel={() => setPaidIssueOpen(false)}
                 />
               </div>

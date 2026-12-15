@@ -150,6 +150,7 @@ describe("shared issue form on /visit (idea 3)", () => {
     const input = await screen.findByLabelText(/Add a photo/) as HTMLInputElement;
     const big = new File(["x".repeat(1_000_001)], "big.jpg", { type: "image/jpeg" });
     fireEvent.change(input, { target: { files: [big] } });
+    await screen.findByText("Photo attached.");
     // No "too large" note: the photo was compressed instead of dropped.
     await waitFor(() => expect(screen.queryByText(/That photo is large/)).not.toBeInTheDocument());
     fireEvent.change(await screen.findByLabelText("What isn't right?"), { target: { value: "The floor is still dirty." } });

@@ -14,7 +14,6 @@ import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBloc
 import { IssueForm } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
-import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
 import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
 import { toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
@@ -206,40 +205,6 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   const [issueRoom, setIssueRoom] = useState("");
   const [showIssue, setShowIssue] = useState(false);
   const issueRequest = useRef<{ fingerprint: string; id: string } | null>(null);
-  const [issuePhoto, setIssuePhoto] = useState("");
-  const [issuePhotoNote, setIssuePhotoNote] = useState("");
-
-  // Photo for the issue form: compress on the phone (same convertToJpeg
-  // as the cleaner) instead of dropping anything over 1 MB — the
-  // server accepts up to 15 MB, and a phone photo is almost always
-  // over 1 MB (MB-33). When compression itself fails, a small photo
-  // still goes through as-is; a large one gets an honest note and the
-  // message itself still goes through.
-  const onPhotoPick = async (file: File | null) => {
-    setIssuePhoto("");
-    setIssuePhotoNote("");
-    if (!file) return;
-    const readAsDataUrl = (blob: Blob | File) => {
-      const reader = new FileReader();
-      reader.onload = () => setIssuePhoto(typeof reader.result === "string" ? reader.result : "");
-      reader.onerror = () => setIssuePhotoNote("We couldn't attach that photo — your message will still be sent.");
-      reader.readAsDataURL(blob);
-    };
-    try {
-      const blob = await convertToJpeg(file);
-      if (blob.size > 15_000_000) {
-        setIssuePhotoNote("That photo is too large to send — please pick a smaller one.");
-        return;
-      }
-      readAsDataUrl(blob);
-    } catch (err) {
-      if (file.size <= 1_000_000) {
-        readAsDataUrl(file);
-      } else {
-        setIssuePhotoNote(err instanceof Error ? err.message : "That photo is large, so we'll send your message without it.");
-      }
-    }
-  };
 
   // M7: the report fetch, refetchable — an unavailable photo tile
   // offers "Try again" (same as /report) instead of a dead end.
@@ -305,7 +270,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
     return true;
   };
 
-  const act = async (payload: Record<string, unknown>) => {
+  const act = async (payload: Record<string, unknown>, issuePhoto = "") => {
     if (payload.action === "issue") {
       const fingerprint = JSON.stringify([payload.reason ?? "", payload.room ?? "", issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
@@ -373,8 +338,6 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             setShowIssue(false);
             setIssueText("");
             setIssueRoom("");
-            setIssuePhoto("");
-            setIssuePhotoNote("");
           } else {
             setErr("We couldn't save your note. Your existing issue stays open. Please try again or email hello@gatehousehomecleaning.com.");
           }
@@ -782,12 +745,10 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             onRoom={setIssueRoom}
             text={issueText}
             onText={setIssueText}
-            photoNote={issuePhotoNote}
-            onPhotoPick={onPhotoPick}
             busy={busy}
             submitLabel="Send issue — pause payment"
             helper="Sending this pauses the automatic charge for this visit. We'll confirm by email and reply within one business day."
-            onSubmit={() => void act({ action: "issue", reason: issueText.trim(), room: issueRoom.trim() })}
+            onSubmit={(photo) => void act({ action: "issue", reason: issueText.trim(), room: issueRoom.trim() }, photo)}
             onCancel={() => setShowIssue(false)}
           />
         </div>

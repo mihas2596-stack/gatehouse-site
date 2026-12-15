@@ -232,6 +232,10 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     if (u.pathname.includes("/storage/v1/object/upload/sign/") && method === "POST") {
       return res(200, { url: u.pathname.slice("/storage/v1".length) + "?token=fixture" });
     }
+    if (u.pathname.includes("/storage/v1/object/upload/sign/report-photos/") && method === "PUT") {
+      storedImages.set(u.pathname.split("/report-photos/")[1], Buffer.from(init?.body as Uint8Array));
+      return res(200, {});
+    }
     if (u.pathname.includes("/storage/v1/object/list/")) return res(200, []);
     if (u.pathname.includes("/storage/v1/object/") && (method === "GET" || method === "HEAD")) {
       const bytes = storedImages.get(u.pathname.split("/report-photos/")[1]);
@@ -1036,6 +1040,26 @@ it("reads both latest email outcomes through the real owner list and clears both
   expect(piCalls).toHaveLength(0);
 });
 
+it("keeps only an accepted client JPEG and blocks automatic payment", async () => {
+  sentWorld();
+  const response = await RP({ action: "issue", reason: "Missed counter", room: "Kitchen",
+    photo: "data:image/jpeg;base64,/9j/2Q==", issue_request_id: "test-client-jpeg" });
+  expect(response.body).toMatchObject({ state: "issue_open", photo_save_failed: false, charge_timer_blocked: true });
+  const attached = photos.filter(p => p.kind === "client");
+  expect(attached).toHaveLength(1);
+  expect(storedImages.get(String(attached[0].storage_path))).toEqual(Buffer.from("/9j/2Q==", "base64"));
+  expect(piCalls).toHaveLength(0);
+});
+
+it("records a complaint and flags an attachment over the API limit", async () => {
+  sentWorld();
+  const response = await RP({ action: "issue", reason: "Missed counter", room: "Kitchen",
+    photo: "data:image/jpeg;base64,/9j/" + "a".repeat(1_400_000), issue_request_id: "test-large-jpeg" });
+  expect(response.body).toMatchObject({ state: "issue_open", photo_save_failed: true, charge_timer_blocked: true });
+  expect(photos.filter(p => p.kind === "client")).toHaveLength(0);
+  expect(piCalls).toHaveLength(0);
+});
+
 describe("mobile visit through the real handlers", () => {
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows both email failure actions and clears them after the owner resends", async () => {
     seedOwnerEmailFailures();
@@ -1323,4 +1347,50 @@ describe("mobile visit through the real handlers", () => {
       expect(piCalls).toHaveLength(0);
     } finally { await browser.close(); }
   }, 35000);
+
+  for (const path of ["visit", "report"]) {
+    it.runIf(process.env.GATEHOUSE_MOBILE_URL)("saves the selected issue photo on /" + path, async () => {
+      sentWorld();
+      customers[0].metadata.gh_rp_source = "db";
+      const { browser, page, origin } = await mobileWorld();
+      try {
+        await page.goto(origin + "/" + path + "?bt=" + bt());
+        const openIssue = page.getByRole("button", { name: "Report an issue", exact: true });
+        await openIssue.click();
+        await page.getByLabel("Which room?").selectOption("Kitchen");
+        await page.getByLabel("What isn't right?").fill("Please check the counter.");
+        const image = await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 160;
+          canvas.height = 120;
+          canvas.getContext("2d")!.fillRect(0, 0, 160, 120);
+          return canvas.toDataURL("image/png").split(",")[1];
+        });
+        const file = { name: "counter.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") };
+        const picker = page.getByLabel(/Add a photo/);
+        const attached = page.getByText("Photo attached.", { exact: true });
+        await picker.setInputFiles(file);
+        await attached.waitFor();
+        await page.getByRole("button", { name: "Back", exact: true }).click();
+        await openIssue.click();
+        expect(await picker.inputValue()).toBe("");
+        expect(await attached.count()).toBe(0);
+        await picker.setInputFiles(file);
+        await attached.waitFor();
+        for (const width of [320, 430, 820, 1440, 390]) {
+          await page.setViewportSize({ width, height: 844 });
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        }
+        await page.getByRole("button", { name: /^Send.*pause payment$/ }).click();
+        await vi.waitFor(() => expect(evts.some(e => e.event === "client_photo_stored")).toBe(true));
+        const clientPhotos = photos.filter(p => p.kind === "client");
+        expect(clientPhotos).toHaveLength(1);
+        expect(clientPhotos[0]).toMatchObject({ room: "Kitchen", visit_id: ROW_ID });
+        const bytes = storedImages.get(String(clientPhotos[0].storage_path));
+        expect(bytes?.subarray(0, 3).toString("hex")).toBe("ffd8ff");
+        expect((await RPGET()).body).toMatchObject({ state: "issue_open", charge_timer_blocked: true });
+        expect(piCalls).toHaveLength(0);
+      } finally { await browser.close(); }
+    }, 35000);
+  }
 });
