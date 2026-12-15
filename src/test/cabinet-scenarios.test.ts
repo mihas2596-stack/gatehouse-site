@@ -1061,6 +1061,57 @@ it("records a complaint and flags an attachment over the API limit", async () =>
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("updates open owner and customer pages and shows one cleaner contact without sending a text", async () => {
+    const { browser, context, page: owner, origin } = await mobileWorld();
+    try {
+      await context.clock.install();
+      await owner.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await owner.goto(origin + "/owner");
+      await owner.getByText("No action needed in the visits shown.").waitFor();
+      const date = nyDate(5);
+      rows = [baseRow({ visit_date: date })];
+      customers = [baseCustomer()];
+      for (const event of ["card_confirmed", "client_contact"]) {
+        evts.push({ visit_id: ROW_ID, booking_id: BID, event, created_at: new Date().toISOString(),
+          detail: event === "client_contact" ? { phone: "4045550102" } : {} });
+      }
+      const customer = await context.newPage();
+      customer.setDefaultTimeout(8000);
+      await customer.goto(origin + "/visit?bt=" + bt());
+      await customer.getByRole("heading", { name: "Requested — not confirmed yet" }).waitFor();
+      await customer.getByText("Photo preferences", { exact: true }).click();
+      await customer.locator("#v-zones").fill("Nursery");
+      await context.clock.fastForward(46_000);
+      await owner.getByRole("button", { name: "Review card-ready request: Casey Client" }).click();
+      const schedule = owner.locator("#block-schedule");
+      await schedule.getByLabel("Cleaner", { exact: true }).selectOption(CLEANER_ID);
+      await schedule.getByLabel("Confirmed visit date").fill(date);
+      await schedule.getByLabel("Arrival start").fill("11:00");
+      await schedule.getByLabel("Arrival end").fill("14:00");
+      await owner.getByRole("button", { name: "Assign & confirm visit" }).click();
+      await owner.getByText("Next: Send the cleaner link if you haven’t already").waitFor();
+      await owner.getByRole("button", { name: "View link & message" }).click();
+      const link = new URL((await owner.getByLabel("Cleaner link (full URL)").innerText()).trim());
+      await context.clock.fastForward(46_000);
+      await customer.getByRole("region", { name: "Confirmed visit details" }).getByText("Ana Torres", { exact: true }).waitFor();
+      expect(await customer.locator("#v-zones").inputValue()).toBe("Nursery");
+      const cleaner = await context.newPage();
+      cleaner.setDefaultTimeout(8000);
+      await cleaner.goto(origin + link.pathname + link.search);
+      await cleaner.getByText(/Entry arrangements are still missing/).waitFor();
+      await cleaner.getByRole("link", { name: /Call client/ }).waitFor();
+      expect(await cleaner.getByRole("link", { name: /Text client/ }).count()).toBe(1);
+      expect(await cleaner.getByRole("button", { name: "Copy number" }).count()).toBe(1);
+      await context.clock.fastForward(46_000);
+      await owner.getByText("Next: Waiting for the cleaner’s report").waitFor();
+      expect(rows).toHaveLength(1);
+      expect(evts.filter(e => e.event === "visit_confirmed")).toHaveLength(1);
+      expect(piCalls).toHaveLength(0);
+    } finally {
+      await browser.close();
+    }
+  }, 55_000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows both email failure actions and clears them after the owner resends", async () => {
     seedOwnerEmailFailures();
     const { browser, context, page, origin } = await mobileWorld();

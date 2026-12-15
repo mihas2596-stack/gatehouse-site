@@ -77,10 +77,13 @@ for (const width of [320, 390, 430, 820, 1440]) {
     await page.getByRole("button", { name: "Assign & confirm visit" }).click();
     const copy = page.getByRole("button", { name: /Copy cleaner link/ });
     await expect(copy).toBeVisible();
+    await expect(page.getByText("Next: Send the cleaner link if you haven’t already")).toBeVisible();
+    await expect(page.getByText("Copy the link and send it privately to Sam. Gatehouse doesn’t send it automatically.")).toBeVisible();
     await expect(page.getByLabel("Cleaner link (full URL)")).toBeHidden();
     await copy.click();
     await expect(page.getByText("Cleaner link copied.")).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(cleanerUrl);
+    await expect(page.getByText(/Not opened yet/)).toBeVisible();
     expect(actions).toEqual(["assign_confirm", "get_cleaner_link"]);
     await fits(page);
     await page.goto("/visit?bt=fixture-customer");

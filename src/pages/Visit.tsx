@@ -804,7 +804,10 @@ const Visit = () => {
   const [entryEditorOpen, setEntryEditorOpen] = useState(false);
   const entryToggleRef = useRef<HTMLButtonElement>(null);
 
-  const load = useCallback(async (refreshReport = true) => {
+  const [confirmingCard, setConfirmingCard] = useState(false);
+  const visitRead = useRef(0);
+  const load = useCallback(async (refreshReport = true, background = false) => {
+    const read = ++visitRead.current;
     if (!bt) {
       setData({ ok: false, state: "invalid_link" });
       setLoading(false);
@@ -824,6 +827,7 @@ const Visit = () => {
       } catch {
         throw new Error("unparsable");
       }
+      if (read !== visitRead.current) return;
       if (!r.ok || j.ok === false) {
         if (j.state === "invalid_link") {
           setData({ ok: false, state: "invalid_link" });
@@ -833,17 +837,24 @@ const Visit = () => {
       } else {
         setData(j);
         if (refreshReport) setRefreshVersion((version) => version + 1);
-        setZones(j.no_photo_zones ?? "");
-        // Pre-fill from the booking choice when no visit-form choice
-        // was saved yet (the quote-time method survives to /visit).
-        setEntryMethod(j.entry?.method ?? toVisitMethod(j.entry_choice?.method ?? null));
-        setEntryNote(j.entry?.note ?? j.entry_choice?.notes ?? "");
-        setEntrySecret("");
-        setEntrySaved(false);
-        setNoteSaved(false);
+        // A confirmation can arrive while the customer is typing.
+        // Refresh untouched fields only. Never refill a private code.
+        const previous = background ? dataRef.current : null;
+        const method = (v: VisitData) => v.entry?.method ?? toVisitMethod(v.entry_choice?.method ?? null);
+        const note = (v: VisitData) => v.entry?.note ?? v.entry_choice?.notes ?? "";
+        setZones(value => previous && value !== (previous.no_photo_zones ?? "") ? value : j.no_photo_zones ?? "");
+        setEntryMethod(value => previous && value !== method(previous) ? value : method(j));
+        setEntryNote(value => previous && value !== note(previous) ? value : note(j));
+        if (!previous || previous.state !== j.state) setEntrySecret("");
+        if (!previous) {
+          setEntrySaved(false);
+          setNoteSaved(false);
+        }
       }
     } catch {
+      if (read !== visitRead.current) return;
       const prev = dataRef.current;
+      if (background && prev?.state === "awaiting_confirmation") return;
       if (prev && prev.state !== "invalid_link" && prev.state !== "transient_error") {
         setError("Couldn't refresh your visit — showing the last loaded version. Try again in a moment.");
       } else {
@@ -857,20 +868,26 @@ const Visit = () => {
     void load();
   }, [load]);
 
-  // An already-open client page must pick up the owner's confirmation
-  // without a manual reload: refetch when the tab becomes visible again.
-  // No polling, no extra infrastructure — one fetch on return.
+  // Poll only while waiting for confirmation. Keep the single refresh
+  // on tab return for later states (including a published report).
   useEffect(() => {
+    if (busy || confirmingCard) return;
     const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(true, true);
     };
+    const timer = data?.state === "awaiting_confirmation" && !data.preview
+      ? window.setInterval(onVisible, 45_000) : undefined;
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [load]);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, [load, data?.state, data?.preview, busy, confirmingCard]);
 
   // V7: returns whether the write actually landed, so callers never
   // show a success note after a failed save.
   const post = async (payload: Record<string, unknown>): Promise<boolean> => {
+    visitRead.current++; // A late GET must not undo a successful write.
     setBusy(true);
     setError("");
     try {
@@ -916,9 +933,9 @@ const Visit = () => {
     }
   };
 
-  const [confirmingCard, setConfirmingCard] = useState(false);
   const confirmCard = async () => {
     if (!bt || confirmingCard) return;
+    visitRead.current++;
     setConfirmingCard(true);
     setError("");
     try {

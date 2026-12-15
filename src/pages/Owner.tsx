@@ -25,6 +25,7 @@ import { ZoomablePhoto } from "@/components/ReportContent";
 import {
   attentionItems,
   pendingSameCleaner,
+  checkCleanerLink,
   nextActionFor,
   isClosedVisit,
   isPastUnfinishedVisit,
@@ -141,6 +142,7 @@ const topQueueAction = (v: Visit): QueueAction | null => {
   if (attentionItems(v).some((item) => item.label === "Open: entry not agreed")) {
     return { order: 3, label: "Review entry instructions", reason: "The visit is coming up and entry is not settled.", focus: "summary" };
   }
+  if (checkCleanerLink(v)) return { order: 5, label: "Check cleaner link", reason: "Link not opened yet. Send it privately if you haven’t already.", focus: "cleaner" };
   return null;
 };
 
@@ -528,6 +530,8 @@ const Owner = () => {
   const operationSeqRef = useRef(0);
   // A visit epoch alone cannot distinguish two reads of the same visit.
   const listReadRef = useRef(0);
+  const readingList = useRef(false);
+  const loadedOlder = useRef(false);
   const detailReadRef = useRef(0);
   const openingRef = useRef<number | null>(null);
   const isCurrentVisit = (id: string | null, epoch: number) => selectedIdRef.current === id && visitEpochRef.current === epoch;
@@ -588,6 +592,7 @@ const Owner = () => {
     setRoster([]);
     setRosterLoaded(false);
     linkSessionRef.current = null;
+    loadedOlder.current = false;
     setVisits([]);
   }, []);
 
@@ -601,8 +606,10 @@ const Owner = () => {
   // error line on every tick.
   const loadList = useCallback(async (opts?: { silent?: boolean }): Promise<Visit[] | null> => {
     if (!token) return null;
-    const read = ++listReadRef.current;
     const silent = opts?.silent === true;
+    if (silent && readingList.current) return null;
+    const read = ++listReadRef.current;
+    readingList.current = true;
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
@@ -616,17 +623,29 @@ const Owner = () => {
         if (!silent) setError(j.error === "unauthorized" ? "Please sign in again to open your visits." : j.error === "db_not_configured" ? "Database isn't connected yet (SUPABASE env vars missing)." : "Couldn't load visits.");
         return null;
       } else {
-        setVisits(j.visits ?? []);
+        const latest = j.visits ?? [];
         setSmsUnavailable(j.sms_status_unavailable === true);
-        setNextOffset(j.next_offset ?? null);
-        return j.visits ?? [];
+        if (silent && loadedOlder.current && j.next_offset != null) {
+          // New requests can push rows onto page two. Keep the loaded
+          // history and cursor, deduplicating by id on the next page.
+          const ids = new Set(latest.map((v) => v.id));
+          setVisits(current => [...latest, ...current.filter(v => !ids.has(v.id))]);
+        } else {
+          loadedOlder.current = false;
+          setVisits(latest);
+          setNextOffset(j.next_offset ?? null);
+        }
+        return latest;
       }
     } catch {
       if (tokenRef.current !== token || read !== listReadRef.current) return null;
       if (!silent) setError("Network error while loading visits.");
       return null;
     } finally {
-      if (read === listReadRef.current) setLoading(false);
+      if (read === listReadRef.current) {
+        readingList.current = false;
+        setLoading(false);
+      }
     }
   }, [token, headers, clearSession]);
 
@@ -653,38 +672,22 @@ const Owner = () => {
     } catch { /* silent: the Refresh button is still there */ }
   }, [token, headers, syncSchedule]);
 
-  // A3: same pattern as the cleaner cabinet — when the owner returns
-  // to the tab, re-read the list and (when a card is open) its detail,
-  // so a report the cleaner just submitted no longer needs a manual
-  // Refresh. The polling effect below covers the tab staying open.
+  // Watch for incoming requests even on the empty queue. Detail
+  // refreshes are guarded separately so they never open a card.
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      void loadList();
-      void refreshSelected();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [loadList, refreshSelected]);
-
-  // MB-04 (DA-12): poll while a visit card is open — an open owner
-  // tab now picks up the cleaner's submission, the client's issue or
-  // a payment without waiting for a tab switch. Every 45 seconds,
-  // only while the tab is visible and a card is open; silent, so the
-  // spinner never flashes and a transient failure never wipes the
-  // list (see loadList silent). The interval restarts when the card
-  // opens or closes.
-  useEffect(() => {
-    if (!selected) return;
+    if (!token) return;
     const tick = () => {
       if (document.visibilityState !== "visible") return;
-      if (!selectedIdRef.current) return;
       void loadList({ silent: true });
       void refreshSelected();
     };
+    document.addEventListener("visibilitychange", tick);
     const id = window.setInterval(tick, 45_000);
-    return () => window.clearInterval(id);
-  }, [selected, loadList, refreshSelected]);
+    return () => {
+      document.removeEventListener("visibilitychange", tick);
+      window.clearInterval(id);
+    };
+  }, [token, loadList, refreshSelected]);
 
   const loadMore = async () => {
     if (nextOffset === null || loadingMore || !token) return;
@@ -695,6 +698,7 @@ const Owner = () => {
       const data = await response.json();
       if (tokenRef.current !== session) return;
       if (!response.ok || !data.ok) throw new Error("list");
+      loadedOlder.current = true;
       setVisits((current) => { const ids = new Set(current.map((v) => v.id)); return [...current, ...(data.visits ?? []).filter((v: Visit) => !ids.has(v.id))]; });
       setNextOffset(data.next_offset ?? null);
     } catch { if (tokenRef.current === session) setError("Couldn't load more visits. Please try again."); }
@@ -719,6 +723,7 @@ const Owner = () => {
         const data = await response.json();
         if (tokenRef.current !== session) return;
         if (!response.ok || !data.ok) throw new Error("list");
+        loadedOlder.current = true;
         setVisits((current) => { const ids = new Set(current.map((v) => v.id)); return [...current, ...(data.visits ?? []).filter((v: Visit) => !ids.has(v.id))]; });
         const next = (data.next_offset ?? null) as number | null;
         setNextOffset(next);
@@ -2001,7 +2006,7 @@ const Owner = () => {
                 </dl>
                 {noStripeCustomer && <p className="text-destructive font-semibold">No Stripe customer</p>}
                 {!noStripeCustomer && cardMethod === "none" && v.card_confirmed && <p role="status">No saved card on file.</p>}
-                {(!routineVisit || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (
+                {(!routineVisit || v.visit_confirmed || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (
                   <p className="text-sm font-medium mt-1">Next: {nextAction}</p>
                 )}
                 {v.same_cleaner_requested_at && <div className="my-3 rounded-lg border border-border p-3">
@@ -2493,7 +2498,9 @@ const Owner = () => {
                             message field inside "View link & message"
                             below. The second set that sat here next to
                             the copy button duplicated it. */}
-                        <p className="text-xs text-muted-foreground mb-2">Send this private link only to the assigned cleaner.</p>
+                        {!v.cleaner_link_opened_at && (
+                          <p className="text-base mb-2">Copy the link and send it privately to {v.cleaner_name}. Gatehouse doesn’t send it automatically.</p>
+                        )}
                         <p className="text-sm">
                           {v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
                           {" · "}Access expires {fmtDateET(v.cleaner_link_expires)}

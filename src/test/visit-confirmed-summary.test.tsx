@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Visit from "@/pages/Visit";
 
 vi.mock("@/components/SEO", () => ({ default: () => null }));
-afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); sessionStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const profile = { name: "Taylor Morgan", photo: "/cleaner-taylor-fixture.jpg", phone: "(770) 555-0111" };
 const confirmed = {
@@ -50,6 +50,44 @@ describe("confirmed visit summary", () => {
     expect(within(summary).queryByText(profile.name)).not.toBeInTheDocument();
     expect(within(summary).getByText("Dec 1, 2099")).toBeVisible();
     expect(within(summary).getByText("11 AM–2 PM ET")).toBeVisible();
+  });
+
+  it("updates an open request, preserves unsaved preferences and stops polling after confirmation", async () => {
+    const timer = vi.spyOn(window, "setInterval");
+    const stop = vi.spyOn(window, "clearInterval");
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    open({ ...confirmed, state: "awaiting_confirmation", cleaner: null, entry_available: false });
+    const heading = await screen.findByRole("heading", { name: "Requested — not confirmed yet" });
+    const index = timer.mock.calls.findIndex(c => c[1] === 45_000);
+    const tick = timer.mock.calls[index][0] as () => void;
+    const zones = screen.getByLabelText(/Rooms you.*skip in photos/);
+    fireEvent.change(zones, { target: { value: "Nursery" } });
+    vi.mocked(fetch).mockClear().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ ok: true, json: async () => confirmed } as Response);
+    visibility.mockReturnValue("hidden");
+    await act(async () => tick());
+    expect(fetch).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    await act(async () => tick());
+    expect(heading).toBeVisible();
+    await act(async () => tick());
+    expect(screen.getByRole("heading", { name: "Visit confirmed" })).toBeVisible();
+    expect(screen.getByLabelText(/Rooms you.*skip in photos/)).toHaveValue("Nursery");
+    expect(stop).toHaveBeenCalledWith(timer.mock.results[index].value);
+  });
+
+  it("ignores a late pending response after a newer confirmation", async () => {
+    const pending = { ...confirmed, state: "awaiting_confirmation", cleaner: null };
+    open(pending);
+    await screen.findByRole("heading", { name: "Requested — not confirmed yet" });
+    let release!: (r: Response) => void;
+    vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+      .mockResolvedValue({ ok: true, json: async () => confirmed } as Response);
+    fireEvent(document, new Event("visibilitychange"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByRole("heading", { name: "Visit confirmed" });
+    await act(async () => release({ ok: true, json: async () => pending } as Response));
+    expect(screen.getByRole("heading", { name: "Visit confirmed" })).toBeVisible();
   });
 
   it("keeps the requested state and existing requested-date details before confirmation", async () => {
