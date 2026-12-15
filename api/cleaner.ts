@@ -26,7 +26,6 @@ import {
   dbUpdate,
   dbUpdateCount,
   dbUpdateReturning,
-  dbDeleteCount,
   logEvent,
   storageSignUpload,
   storageSignDownload,
@@ -1319,13 +1318,17 @@ export default async function handler(req: Req, res: Res) {
       if (!isCleanerPhotoKind(target.kind) || visit.checklist?.previous_report?.paths.includes(target.storage_path)) {
         return json(403, { ok: false, error: "photo_not_allowed" });
       }
-      // MB-08: both results are checked — the old code awaited them
-      // and always answered ok:true. The counted delete proves the
-      // row is gone (a 2xx that matched nothing is not a deletion);
-      // bytes left behind by a failed storage remove become orphans
-      // for the periodic cleanup.
-      const rowGone = await dbDeleteCount("gh_photos", `id=eq.${target.id}&visit_id=eq.${visit.id}`);
-      if (rowGone < 1) return json(502, { ok: false, error: "db_error" });
+      // Serialize with submit on the visit row. Never remove storage bytes
+      // if another tab submitted the report or changed the visit first.
+      if (checklistRevisionStale(visit.updated_at, body["checklist_revision"])) {
+        return json(409, { ok: false, error: "checklist_stale" });
+      }
+      const result = await dbRpc<{ removed: boolean; revision?: string }>("gh_cleaner_remove_photo", {
+        p_visit: visit.id, p_photo: target.id, p_path: target.storage_path,
+        p_revision: visit.updated_at, p_token_hash: hashToken(ct),
+      });
+      if (result?.removed === false) return json(409, { ok: false, error: "report_changed" });
+      if (result?.removed !== true || !result.revision) return json(502, { ok: false, error: "db_error" });
       if (!(await storageRemove(target.storage_path))) {
         return json(502, { ok: false, error: "storage_error" });
       }
@@ -1334,7 +1337,7 @@ export default async function handler(req: Req, res: Res) {
       await logEvent(visit.id, visit.booking_id, "cleaner", "photo_deleted", {
         photo_id: target.id, room: target.room, kind: target.kind,
       });
-      return json(200, { ok: true });
+      return json(200, { ok: true, checklist_revision: result.revision });
     }
 
     if (action === "submit") {

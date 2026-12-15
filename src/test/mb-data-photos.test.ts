@@ -504,15 +504,17 @@ function makeCleanerEnv2(opts: {
         const limit = Number(qs.get("limit") ?? "0");
         return okRes(limit > 0 ? out.slice(0, limit) : out);
       }
+      if (u.includes("/rest/v1/rpc/gh_cleaner_remove_photo") && method === "POST") {
+        if (opts.deletePhotoFails) return okRes({ message: "db down" }, 500);
+        const args = JSON.parse(String(init?.body));
+        const idx = photos.findIndex((p) => p.id === args.p_photo && p.storage_path === args.p_path);
+        if (idx < 0 || args.p_visit !== row.id || args.p_token_hash !== row.cleaner_token_hash ||
+          args.p_revision !== row.updated_at || row.report_status !== "draft") return okRes({ removed: false });
+        photos.splice(idx, 1);
+        row.updated_at = "2026-11-13T11:00:00.000Z";
+        return okRes({ removed: true, revision: row.updated_at });
+      }
       if (u.includes("/rest/v1/gh_photos")) {
-        if (method === "DELETE") {
-          if (opts.deletePhotoFails) return okRes({ message: "db down" }, 500);
-          const m = /id=eq\.([^&]+)/.exec(u);
-          const id = m ? decodeURIComponent(m[1]) : "";
-          const idx = photos.findIndex((p) => p.id === id);
-          const removed = idx >= 0 ? photos.splice(idx, 1) : [];
-          return okRes(removed);
-        }
         if (method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as CPhoto;
           const existing = photos.find((p) => p.storage_path === body.storage_path);

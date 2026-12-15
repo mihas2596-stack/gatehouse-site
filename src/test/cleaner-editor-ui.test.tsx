@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
 import Cleaner from "@/pages/Cleaner";
@@ -131,5 +131,68 @@ describe("cleaner editor with delayed network responses", () => {
     await waitFor(() => expect(posts.filter((p) => p.action === "submit")).toHaveLength(1));
     const submitted = posts.find((p) => p.action === "submit") as { checklist: ReturnType<typeof view>["checklist"] };
     expect(submitted.checklist.rooms[0].result).toBe("complete");
+  });
+});
+
+describe("removing a required after photo", () => {
+  async function removeKitchenPhoto() {
+    fireEvent.click(await screen.findByRole("button", { name: "Remove photo" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove photo" }));
+  }
+
+  it("waits for deletion, then requires a replacement before sending", async () => {
+    const original = globalThis.fetch;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (JSON.parse(String(init?.body ?? "{}")).action === "photo_delete") await pending;
+      return original(url, init);
+    }));
+    open();
+    fireEvent.click((await screen.findAllByRole("radio", { name: "Complete" }))[0]);
+    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
+    await removeKitchenPhoto();
+    const finish = screen.getByRole("button", { name: "Removing photo…" });
+    expect(finish).toBeDisabled();
+    fireEvent.click(finish);
+    await act(async () => { release(); });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
+    expect(posts.some((p) => p.action === "submit")).toBe(false);
+  });
+
+  it("discards a delayed refresh from before the removal", async () => {
+    open();
+    await screen.findByRole("button", { name: "Remove photo" });
+    const original = globalThis.fetch;
+    let release!: () => void;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (!init?.method) await new Promise<void>((resolve) => { release = resolve; });
+      return original(url, init);
+    }));
+    fireEvent(document, new Event("visibilitychange"));
+    await removeKitchenPhoto();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull());
+    await act(async () => { release(); });
+    expect(screen.queryByRole("button", { name: "Remove photo" })).toBeNull();
+  });
+
+  it("blocks Finish until a lost removal response can be checked", async () => {
+    open();
+    fireEvent.click((await screen.findAllByRole("radio", { name: "Complete" }))[0]);
+    const original = globalThis.fetch;
+    let offline = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (offline && (!init?.method || JSON.parse(String(init.body)).action === "photo_delete")) throw new Error("offline");
+      return original(url, init);
+    }));
+    await removeKitchenPhoto();
+    expect(await screen.findByRole("button", { name: "Refresh photos before sending" })).toBeDisabled();
+    offline = false;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh photos" }));
+    expect(await screen.findByText(/The photo is still in the report/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove photo" })).toBeEnabled();
+    expect(posts.some((p) => p.action === "submit")).toBe(false);
   });
 });
