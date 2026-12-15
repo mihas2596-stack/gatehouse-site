@@ -441,6 +441,20 @@ const Owner = () => {
   const [confirmDate, setConfirmDate] = useState("");
   const [windowTimes, setWindowTimes] = useState({ start: "", end: "" });
   const confirmWindow = confirmedWindowValue(windowTimes);
+  const [scheduleRead, setScheduleRead] = useState<"loading" | "ready" | "failed">("loading");
+  const [scheduleChanged, setScheduleChanged] = useState(false);
+  const scheduleSource = useRef("");
+  // Only replace a draft when the server schedule actually changes.
+  // A list row is provisional until its detail request succeeds.
+  const syncSchedule = useCallback((visit: Visit, reset = false) => {
+    const date = visit.proposed_pending && visit.proposed_date ? visit.proposed_date : (visit.visit_date ?? "");
+    const source = JSON.stringify([visit.id, date, visit.window, visit.visit_date, !!visit.proposed_pending]);
+    if (!reset && source === scheduleSource.current) return;
+    scheduleSource.current = source;
+    setConfirmDate(date);
+    setWindowTimes(parseArrivalWindow(visit.window) ?? { start: "", end: "" });
+    setScheduleChanged(!reset);
+  }, []);
   const [acting, setActing] = useState("");
   // B3 (extension audit): the owner panel used native window.confirm
   // for every dangerous action — in the user's real Chrome that blocks
@@ -512,6 +526,10 @@ const Owner = () => {
   const selectedIdRef = useRef<string | null>(null);
   const visitEpochRef = useRef(0);
   const operationSeqRef = useRef(0);
+  // A visit epoch alone cannot distinguish two reads of the same visit.
+  const listReadRef = useRef(0);
+  const detailReadRef = useRef(0);
+  const openingRef = useRef<number | null>(null);
   const isCurrentVisit = (id: string | null, epoch: number) => selectedIdRef.current === id && visitEpochRef.current === epoch;
   // Invalidate outstanding detail/action continuations when this Owner
   // screen unmounts. This also fences the previous StrictMode effect cycle.
@@ -583,13 +601,14 @@ const Owner = () => {
   // error line on every tick.
   const loadList = useCallback(async (opts?: { silent?: boolean }): Promise<Visit[] | null> => {
     if (!token) return null;
+    const read = ++listReadRef.current;
     const silent = opts?.silent === true;
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
       const r = await fetch("/api/owner?view=list", { headers: headers() });
       const j = (await r.json()) as { ok: boolean; visits?: Visit[]; error?: string; next_offset?: number | null; sms_status_unavailable?: boolean };
-      if (tokenRef.current !== token) return null;
+      if (tokenRef.current !== token || read !== listReadRef.current) return null;
       if (!j.ok) {
         if (j.error === "unauthorized") {
           clearSession();
@@ -603,11 +622,11 @@ const Owner = () => {
         return j.visits ?? [];
       }
     } catch {
-      if (tokenRef.current !== token) return null;
+      if (tokenRef.current !== token || read !== listReadRef.current) return null;
       if (!silent) setError("Network error while loading visits.");
       return null;
     } finally {
-      if (!silent) setLoading(false);
+      if (read === listReadRef.current) setLoading(false);
     }
   }, [token, headers, clearSession]);
 
@@ -617,19 +636,22 @@ const Owner = () => {
   // clobber an edit in progress. A visibility refresh must be silent.
   const refreshSelected = useCallback(async () => {
     const visitId = selectedIdRef.current;
-    if (!visitId || !token) return;
+    if (!visitId || !token || openingRef.current !== null) return;
+    const read = ++detailReadRef.current;
     const visitEpoch = visitEpochRef.current;
     try {
       const r = await fetch(`/api/owner?view=detail&visit_id=${visitId}`, { headers: headers() });
       const j = (await r.json()) as { ok: boolean; visit?: Visit; photos?: Photo[]; events?: GhEvent[] };
-      if (!isCurrentVisit(visitId, visitEpoch)) return;
-      if (j.ok && j.visit) {
+      if (!isCurrentVisit(visitId, visitEpoch) || read !== detailReadRef.current) return;
+      if (j.ok && j.visit?.id === visitId) {
+        syncSchedule(j.visit);
+        setScheduleRead("ready");
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
       }
     } catch { /* silent: the Refresh button is still there */ }
-  }, [token, headers]);
+  }, [token, headers, syncSchedule]);
 
   // A3: same pattern as the cleaner cabinet — when the owner returns
   // to the tab, re-read the list and (when a card is open) its detail,
@@ -783,6 +805,8 @@ const Owner = () => {
 
   const openVisit = useCallback(async (v: Visit, focus?: FocusBlock, loaded?: OwnerDetail) => {
     scrolledIdRef.current = null;
+    const read = ++detailReadRef.current;
+    openingRef.current = read;
     const sameVisit = selectedIdRef.current === v.id;
     if (!sameVisit) visitEpochRef.current++;
     const visitEpoch = visitEpochRef.current;
@@ -822,15 +846,15 @@ const Owner = () => {
       setCleanerChanging(false);
       setChangeCleanerId("");
     }
-    // Audit fix (§5): when the client proposed a date, confirming
-    // defaults to the proposed date — the owner no longer re-types it
-    // from the banner above (re-typing invited a wrong-date confirm).
-    setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? ""));
-    setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" });
+    syncSchedule(v, true);
+    setScheduleRead("loading");
     try {
       const j: OwnerDetail = loaded ?? await fetch(`/api/owner?view=detail&visit_id=${v.id}`, { headers: headers() }).then(r => r.json());
-      if (!isCurrentVisit(v.id, visitEpoch)) return;
-      if (j.ok && j.visit) {
+      if (!isCurrentVisit(v.id, visitEpoch) || read !== detailReadRef.current) return;
+      openingRef.current = null;
+      if (j.ok && j.visit?.id === v.id) {
+        syncSchedule(j.visit);
+        setScheduleRead("ready");
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
@@ -838,6 +862,8 @@ const Owner = () => {
         setCleanerEditing(!j.visit.cleaner_name);
         setFormPhone(j.visit.cleaner_profile?.phone ?? "");
         setFormPhoto(j.visit.cleaner_profile?.photo ?? "");
+      } else {
+        setScheduleRead("failed");
       }
       const sr = await fetch("/api/booking-action", {
         method: "POST",
@@ -871,9 +897,14 @@ const Owner = () => {
         setNoStripeCustomer(true);
       }
     } catch {
-      if (isCurrentVisit(v.id, visitEpoch)) setActionMsg("Couldn't load the visit details.");
+      if (isCurrentVisit(v.id, visitEpoch) && read === detailReadRef.current) {
+        if (openingRef.current === read) setScheduleRead("failed");
+        setActionMsg("Couldn't load the visit details.");
+      }
+    } finally {
+      if (openingRef.current === read) openingRef.current = null;
     }
-  }, [headers]);
+  }, [headers, syncSchedule]);
 
   // Email links load the exact visit after login, even beyond the first list page.
   useEffect(() => {
@@ -2583,7 +2614,7 @@ const Owner = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
-                      <Button variant="outline" size="sm" onClick={() => { setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? "")); setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" }); setScheduleEditing(true); }}>
+                      <Button variant="outline" size="sm" onClick={() => { syncSchedule(v, true); setScheduleEditing(true); }}>
                         Change
                       </Button>
                     </div>
@@ -2631,6 +2662,16 @@ const Owner = () => {
                         {rosterLoaded && roster.length === 0 && <p className="text-xs text-muted-foreground mt-1">No cleaners in the directory yet — add one in the Cleaners section on the visits list.</p>}
                       </div>
                     )}
+                    {scheduleRead === "loading" && <p role="status">Checking the schedule…</p>}
+                    {scheduleRead === "failed" && (
+                      <div role="alert">
+                        Couldn’t check the schedule.{" "}
+                        <button type="button" className="min-h-11 underline" onClick={() => void openVisit(v)}>Try again</button>
+                      </div>
+                    )}
+                    {scheduleRead === "ready" && scheduleChanged && (
+                      <p role="status">The schedule changed. Check the date and arrival time before confirming.</p>
+                    )}
                     <div className="grid gap-3 sm:grid-cols-[2fr_3fr] sm:items-end">
                       <label className="min-w-0 text-sm font-medium">Visit date
                         <input type="date" aria-label="Confirmed visit date" className="block w-full min-w-0 min-h-11 border border-border rounded-lg px-3 py-2 bg-background text-base" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />
@@ -2646,7 +2687,7 @@ const Owner = () => {
                         {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="col-span-2 text-sm text-destructive">Choose an end time after the start time.</p>}
                       </fieldset>
                       {!assigned ? (
-                        <Button variant="hero" className="col-span-full min-h-12" disabled={acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
+                        <Button variant="hero" className="col-span-full min-h-12" disabled={scheduleRead !== "ready" || acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
                           // Only reveal the URL on explicit request.
                           if (typeof j["url"] === "string") {
@@ -2664,7 +2705,7 @@ const Owner = () => {
                           Assign &amp; confirm visit
                         </Button>
                       ) : (
-                        <Button variant="hero" className="col-span-full min-h-12" disabled={acting !== "" || !confirmDate || !confirmWindow} onClick={() => void runAction("Confirm visit & notify customer", { action: "confirm", booking_id: v.booking_id, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
+                        <Button variant="hero" className="col-span-full min-h-12" disabled={scheduleRead !== "ready" || acting !== "" || !confirmDate || !confirmWindow} onClick={() => void runAction("Confirm visit & notify customer", { action: "confirm", booking_id: v.booking_id, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
                           if (j["already_confirmed"] === true) setActionMsg("Already confirmed — no duplicate email sent.");
                           else if (j["email_sent"] === true) setActionMsg("Visit confirmed. Confirmation email sent.");
