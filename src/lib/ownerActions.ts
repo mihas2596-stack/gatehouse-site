@@ -17,6 +17,10 @@ export type AttentionVisit = {
   visit_confirmed?: boolean;
   request_approved?: boolean;
   cleaner_name?: string | null;
+  cleaner_link_issued?: boolean;
+  cleaner_link_active?: boolean;
+  cleaner_link_reusable?: boolean;
+  cleaner_link_opened_at?: string | null;
   report_status?: string;
   payment_failed?: boolean;
   payment_requires_action?: boolean;
@@ -110,6 +114,14 @@ export const stripeLabel = (s: string): string => {
   }
 };
 
+// Copying is not delivery. Only an opening of the current link clears
+// the reminder. An opening alone does not establish job acceptance.
+export const checkCleanerLink = (v: AttentionVisit): boolean => Boolean(
+  v.status === "confirmed" && v.visit_confirmed && v.cleaner_name &&
+  (!v.report_status || v.report_status === "none") && !isPastUnfinishedVisit(v) &&
+  v.cleaner_link_issued && v.cleaner_link_active && v.cleaner_link_reusable && !v.cleaner_link_opened_at
+);
+
 // One action line for a list row and the detail card summary.
 // Confirmation proof is the visit_confirmed event, never the row status:
 // after a report is published the row moves to report_sent, and deriving
@@ -137,6 +149,7 @@ export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string
   // would be a lie — the next step is a re-send, not patience.
   if (v.report_bounced) return "Resend the report";
   if (needsEntry(v)) return "Arrange entry with the client";
+  if (checkCleanerLink(v)) return "Send the cleaner link if you haven’t already";
   if (v.report_status === "sent") return "Waiting for the customer’s review";
   if (v.report_status === "none" || v.report_status === "draft" || v.report_status === "returned") return "Waiting for the cleaner’s report";
   return "No action needed";

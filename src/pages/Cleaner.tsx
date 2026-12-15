@@ -732,15 +732,9 @@ const Cleaner = () => {
             </div>
           )}
           {!locked && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
-          {/* Item 9: one "Getting in" card — the agreed way in when it
-              exists, a plain "contact the client" state when the code
-              or the arrangement is still missing. The client's number
-              sits inside the card for the missing states, so the
-              cleaner does not have to hunt for it. */}
           <div className="rounded-xl border border-border bg-card p-4">
             <p className="font-heading text-lg font-bold mb-2">Getting in</p>
             {(() => {
-              const contact = !locked ? <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} compact /> : null;
               // A preparation note alone does not replace an agreed entry
               // choice or imply that an entry code is required.
               if (v.entry && (v.entry.method || v.entry.secret || v.entry.secret_undecryptable)) {
@@ -764,12 +758,10 @@ const Cleaner = () => {
                 );
                 if (v.entry.secret_undecryptable) return <div className="text-base space-y-1">
                   <p>The saved entry code couldn’t be read. Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse.</p>
-                  {contact}
                 </div>;
                 return (
                   <div className="text-base space-y-1">
                     <p>No entry code has been provided. Contact the client before you leave.</p>
-                    {contact}
                     {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
                   </div>
                 );
@@ -791,7 +783,6 @@ const Cleaner = () => {
                 return (
                   <div className="text-base space-y-1">
                     <p>No entry code has been provided. Contact the client before you leave.</p>
-                    {contact}
                     {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
                   </div>
                 );
@@ -799,7 +790,6 @@ const Cleaner = () => {
               return (
                 <div className="text-base space-y-1">
                   <p>Entry arrangements are still missing. Contact the client before you leave.</p>
-                  {contact}
                   {choice?.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
                 </div>
               );
