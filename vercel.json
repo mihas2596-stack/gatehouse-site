@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node scripts/stripe17.mjs && npm run build",
+  "buildCommand": "npx --no-install esbuild scripts/stripe17.ts --bundle --platform=node --format=esm --packages=external --outfile=.stripe17.mjs && node .stripe17.mjs && npm run build",
   "crons": [
     {
       "path": "/api/auto-charge",
