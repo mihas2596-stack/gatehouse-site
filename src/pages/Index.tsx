@@ -3,7 +3,8 @@ import { Helmet } from "react-helmet-async";
 import { Link } from "react-router-dom";
 import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
-import ReportShowcase from "@/components/ReportShowcase";
+import { ArrowDownRight, Check } from "lucide-react";
+import ReportShowcase, { bedroomPreview } from "@/components/ReportShowcase";
 import heroImage from "@/assets/hero-real-bedroom.webp";
 
 import { CITIES } from "@/config/cities";
@@ -74,34 +75,50 @@ const Index = () => {
       })}</script>
     </Helmet>
 
-    {/* 1. HERO — one headline, one sentence, one action. */}
-    <section className="hero-section border-b border-border/60 bg-background pt-6 pb-7 md:py-10 lg:py-14">
-      <div className="container max-w-[1320px]">
-        <div className="grid grid-cols-1 items-center gap-8 md:grid-cols-[0.9fr_1.1fr] md:gap-10 lg:gap-14">
-          <div className="text-center md:text-left">
-            <p className="mb-3 text-sm font-semibold tracking-wide text-primary">HOUSE CLEANING IN NORTH ATLANTA</p>
-            <h1 className="hero-h1 font-heading text-[34px] font-extrabold leading-[1.18] text-sage-foreground md:text-[44px] lg:text-[60px]">
-              A cleaner home.<br />More time for you.
-            </h1>
-            <p className="mt-4 max-w-md mx-auto md:mx-0 text-lg leading-relaxed text-foreground">
-              One-time, recurring, and deep cleaning. Review your private photo report before you pay.
-            </p>
-            <Button asChild variant="hero" size="lg" className="mt-5 min-h-12 w-full rounded-full px-8 sm:w-auto">
-              <Link to="/quote" data-main-cta>See My Price</Link>
-            </Button>
-            <p className="mt-2 text-sm text-muted-foreground">No email or card needed to see your price.</p>
-            <a ref={sampleLinkRef} href="#sample-report" aria-expanded={sampleOpen} aria-controls="home-sample-report" onClick={() => setSampleOpen(true)} className="mt-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">See a sample photo report</a>
-          </div>
-          <figure id="work-photo" className="scroll-mt-24">
-            <img
-              src={heroImage}
-              alt="Freshly cleaned bedroom — real photo from a Gatehouse clean"
-              loading="eager"
-              className="aspect-[16/10] w-full rounded-2xl object-cover object-[center_35%] shadow-warm"
-            />
-            <figcaption className="sr-only">A bedroom after a Gatehouse cleaning.</figcaption>
-          </figure>
+    <section className="hero-section border-b border-border/60 bg-background pt-5 pb-6 md:py-10 lg:py-12">
+      <div className="container grid max-w-[1280px] items-center gap-5 md:grid-cols-[0.94fr_1.06fr] md:gap-8 lg:gap-14">
+        <div className="text-center md:text-left">
+          <p className="mb-2 text-sm font-semibold tracking-wide text-primary md:mb-3">HOUSE CLEANING IN NORTH ATLANTA</p>
+          <h1 className="hero-h1 font-heading text-[34px] font-bold leading-[1.12] tracking-[-0.02em] text-sage-foreground md:text-[clamp(2.5rem,4.9vw,4rem)]">
+            A cleaner home.{" "}
+            <span className="block">See the results</span>{" "}
+            <em className="block font-medium">before you pay.</em>
+          </h1>
+          <p className="mx-auto mt-3 max-w-md text-balance text-lg leading-relaxed text-foreground md:mx-0 md:mt-5">
+            One-time, recurring, and deep cleaning. Review your private photo report room by room.
+          </p>
+          <Button asChild variant="hero" size="lg" className="mt-4 min-h-12 w-full rounded-full px-8 sm:w-auto md:mt-6">
+            <Link to="/quote" data-main-cta>See My Price</Link>
+          </Button>
+          <p className="mt-2 text-sm text-muted-foreground">No email or card needed to see your price.</p>
         </div>
+        <figure id="work-photo" className="mx-auto w-full max-w-lg scroll-mt-24 rounded-2xl bg-card shadow-warm ring-1 ring-border/70 md:max-w-none">
+          <img
+            src={heroImage}
+            alt="Freshly cleaned bedroom — real photo from a Gatehouse clean"
+            loading="eager"
+            className="aspect-[16/9] w-full rounded-t-2xl object-cover object-[center_35%] md:aspect-[5/4] lg:aspect-[16/10]"
+          />
+          <figcaption className="px-4 pt-1 pb-4 md:px-5 md:pt-2 lg:px-6 lg:pb-5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2">
+              <span className="font-heading text-[1.25rem] font-bold text-sage-foreground lg:text-2xl">Bedroom</span>
+              <a ref={sampleLinkRef} href="#sample-report" aria-label="See a sample photo report" aria-expanded={sampleOpen} aria-controls="home-sample-report"
+                onClick={() => setSampleOpen(true)}
+                className="inline-flex min-h-11 items-center gap-1 rounded text-sm font-semibold text-primary underline underline-offset-4 focus-visible:outline-offset-4 lg:text-base">
+                Sample photo report
+                <ArrowDownRight className="h-4 w-4" aria-hidden="true" />
+              </a>
+            </div>
+            <ul aria-label="Example of completed tasks" className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-foreground lg:gap-x-6 lg:text-base">
+              {bedroomPreview.map(label => (
+                <li key={label} className="flex items-center gap-1.5">
+                  <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-sage-foreground" strokeWidth={2.5} />
+                  {label}
+                </li>
+              ))}
+            </ul>
+          </figcaption>
+        </figure>
       </div>
     </section>
 

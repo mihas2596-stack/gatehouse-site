@@ -11,13 +11,14 @@ type DemoCheck = { label: string; done: boolean; note?: string };
 // Reuse only the already published bedroom photo. Its floor/baseboard
 // detail is a crop of the same image, not another room or another clean.
 // The checklist and reason are illustrative, not records of that visit.
+export const bedroomPreview = ["Surfaces dusted", "Bed neatly made"];
+
 const reportRooms: { name: string; photo?: { src: string; alt: string; caption: string }; checks: DemoCheck[] }[] = [
   {
     name: "Bedroom",
     photo: { src: bedroomPhoto, alt: "Bedroom floor and baseboard — detail from the homepage photo", caption: "Floor and baseboard detail from our homepage photo." },
     checks: [
-      { label: "Surfaces dusted", done: true },
-      { label: "Bed neatly made", done: true },
+      ...bedroomPreview.map(label => ({ label, done: true })),
       { label: "Trash removed", done: false, note: "There was no wastebasket in this room." },
     ],
   },
