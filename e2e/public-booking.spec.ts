@@ -205,6 +205,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(oven).not.toBeChecked();
       await expect(page.getByText("First visit: $189", { exact: true })).toBeVisible();
       await expect(page.getByText(/Then \$189 per visit/)).toBeVisible();
+      await expect(page.getByText(/Previous selection: Inside oven/)).toBeVisible();
+      await page.getByRole("radio", { name: "One-time", exact: true }).click();
+      await expect(oven).not.toBeChecked();
+      await page.getByRole("button", { name: "Restore one-time extras" }).click();
+      await expect(oven).toBeChecked();
+      await expect(page.getByText("$254", { exact: true })).toBeVisible();
+      await page.getByRole("radio", { name: "Every other week", exact: true }).click();
+      await expect(oven).not.toBeChecked();
       for (const [name, price] of [[/^Deep A deeper reset/i, "$329"], [/^Move-in.*For an empty home/i, "$369"]] as const) {
         await page.getByRole("radio", { name }).click();
         await expect(page.getByRole("group", { name: "How often" })).toHaveCount(0);
@@ -258,7 +266,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       }
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ zip: "30518", half_baths: "1", service_key: "standard",
-        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-08" });
+        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-17" });
       expect(requests[0]).not.toHaveProperty("entry_method");
       expect(await countLeads(page)).toBe(1);
       expect(checkoutTokens).toHaveLength(0);

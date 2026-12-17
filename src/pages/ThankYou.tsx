@@ -394,7 +394,6 @@ const ThankYou = () => {
           {requestStatusLine}
           {emailNotice}
         </div>
-        {summaryCard}
         <div className="mb-6 rounded-xl bg-sage/15 p-5">
           <h2 className="font-heading text-xl font-bold">Next: save a card with Stripe</h2>
           <p className="mt-2 text-base">If you have a saved card, you can choose it instead.</p>
@@ -405,6 +404,7 @@ const ThankYou = () => {
           </p>
           {(unavailable || card.slow) && <Button variant="hero" size="lg" className="mt-3" onClick={checkCard}>Check again</Button>}
         </div>
+        {summaryCard}
         <p className="text-center"><Link reloadDocument className="font-semibold underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link></p>
         <p className="mt-4 text-center text-sm"><a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a></p>
       </>,
@@ -602,6 +602,7 @@ const ThankYou = () => {
           {failed ? "Your card wasn't saved" : visitConfirmed ? "Your visit is confirmed" : "Request received"}
         </h1>
         {(!failed || visitConfirmed) && requestStatusLine}
+        {!failed && <p className="mb-5 font-semibold">Save your card with Stripe to continue.</p>}
         {emailNotice}
       </div>
 
@@ -614,9 +615,8 @@ const ThankYou = () => {
         </p>
       ) : (
         <p className="mb-8 text-base leading-relaxed">
-          Save your card with Stripe so you won’t need to enter it again after your cleaning.
-          Approve your photo report to pay, or report an issue to pause payment. If you take no action within 24 hours
-          of receiving the report, we’ll charge your card at the next scheduled billing time.
+          Approve your photo report to pay, or send an issue to pause payment. If you take no action within 24 hours
+          after we send your report, we’ll charge your card at the next scheduled billing time.
         </p>
       )}
 

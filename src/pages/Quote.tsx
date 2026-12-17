@@ -191,9 +191,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     [insideOven, insideFridge, insideCabinets, interiorWindows, pets]
   );
 
-  const [extrasResetNotice, setExtrasResetNotice] = useState(false);
+  const [removedExtras, setRemovedExtras] = useState<{ label: string; selection: typeof addons } | null>(null);
   const resetPaidExtras = () => {
-    if (insideOven || insideFridge || insideCabinets || interiorWindows || pets) setExtrasResetNotice(true);
+    setRemovedExtras(extrasSummary ? { label: extrasSummary, selection: addons } : null);
     setInsideOven(false);
     setInsideFridge(false);
     setInsideCabinets(false);
@@ -202,11 +202,12 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   };
   const pickService = (next: CalcServiceKey) => {
     if (service !== "standard" && next === "standard" && frequency === "every2weeks") resetPaidExtras();
+    if (service !== next && next !== "standard") setRemovedExtras(null);
     setService(next);
   };
   const pickFrequency = (next: FrequencyKey) => {
     if (frequency === "onetime" && next === "every2weeks") resetPaidExtras();
-    if (next === "onetime") setExtrasResetNotice(false);
+    if (next === "onetime" && removedExtras && (insideOven || insideFridge || insideCabinets || interiorWindows || pets)) setRemovedExtras(null);
     setFrequency(next);
   };
 
@@ -889,6 +890,23 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </div>
               </fieldset>
             )}
+            {removedExtras && service === "standard" && (isRecurring || !extrasSummary) && (
+              <div className="mt-2 rounded-lg bg-sage/15 p-3 text-sm" role="status">
+                {isRecurring ? <>Your one-time add-ons were removed. Choose any add-ons you want on every visit. Previous selection: {removedExtras.label}.</>
+                  : !extrasSummary && <>
+                    <p>Previous one-time extras: {removedExtras.label}.</p>
+                    <button type="button" className="min-h-11 font-semibold underline" onClick={() => {
+                      const saved = removedExtras.selection;
+                      setInsideOven(saved.insideOven);
+                      setInsideFridge(saved.insideFridge);
+                      setInsideCabinets(saved.insideCabinets);
+                      setInteriorWindows(saved.interiorWindows);
+                      setPets(saved.pets);
+                      setRemovedExtras(null);
+                    }}>Restore one-time extras</button>
+                  </>}
+              </div>
+            )}
             {/* Add-ons — collapsed by default so the price form stays short. */}
             <div className="mt-2">
               <button
@@ -1007,7 +1025,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                       {priceBlockAddons.map((item) => <li key={item}>{item}</li>)}
                     </ul>
                   )}
-                  {extrasResetNotice && isRecurring && <p className="mt-2 text-sm" role="status">Your one-time add-ons were removed. Choose any add-ons you want on every visit.</p>}
+
                   {showPrice && capNote}
 
                 </div>
@@ -1041,6 +1059,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               className="scroll-mt-24"
             >
               {step === 2 && (<fieldset disabled={isSubmitting} className="min-w-0">
+              {!isLargeHome && <p className="mb-2 font-medium">Next, save or choose a card with Stripe. $0 charged today.</p>}
               <p className="text-sm text-muted-foreground mb-3">Fields marked * are required.</p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-4">
                 <div className="min-w-0 sm:col-span-2">
@@ -1165,7 +1184,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : (
                 <div className="mt-5 border-t border-border pt-4 text-sm leading-relaxed">
                   <h2 className="mb-2 font-heading text-xl font-bold">When you pay</h2>
-                  <p>After cleaning, you have 24 hours to approve your report or report an issue. If you don’t approve or report an issue, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
+                  <p>After we send your photo report, you have 24 hours to approve your report or report an issue. If you don’t approve or report an issue, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
                 </div>
               )}
               <p className="mt-4 text-base leading-relaxed">{CANCELLATION_POLICY_SUMMARY}</p>
@@ -1185,18 +1204,6 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
               <p className="mt-2 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
-              <div className="mt-6 rounded-xl border border-border bg-background p-4">
-                <div className="mb-2">
-                  <h2 className="font-heading text-xl font-bold">Your request</h2>
-                </div>
-                <p className="text-sm">{serviceAndFrequency}</p>
-                <p className="text-sm">{homeSummary} · ZIP {zip}</p>
-                {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-1 space-y-1 text-sm">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
-                <p className="mt-2 text-sm">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : "Choose an available date above"}</strong></p>
-                <p className="mt-2 text-lg"><strong>Your price:</strong> {reviewPrice}</p>
-                {capNote}
-                <p className="mt-1 font-semibold">$0 charged today</p>
-              </div>
               {showSmsChoice && (
                 <div className="mt-5">
                   <p className="mb-2 text-sm font-medium">{import.meta.env.VITE_QUO_QUOTE_ACTIVE ? "We’ll email you about this request. You can also opt in to text updates for this visit." : "We’ll email you about this request. Text updates aren’t available yet."}</p>
@@ -1216,6 +1223,18 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   </p>
                 </div>
               )}
+              <div className="mt-6 rounded-xl border border-border bg-background p-4">
+                <div className="mb-2">
+                  <h2 className="font-heading text-xl font-bold">Your request</h2>
+                </div>
+                <p className="text-sm">{serviceAndFrequency}</p>
+                <p className="text-sm">{homeSummary} · ZIP {zip}</p>
+                {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-1 space-y-1 text-sm">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
+                <p className="mt-2 text-sm">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="underline min-h-11" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
+                <p className="mt-2 text-lg"><strong>Your price:</strong> {reviewPrice}</p>
+                {capNote}
+                <p className="mt-1 font-semibold">$0 charged today</p>
+              </div>
               <div className="mt-4">
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting

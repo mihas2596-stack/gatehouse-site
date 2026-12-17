@@ -481,8 +481,8 @@ describe("MB-29 + K1-UI + MB-31: /visit dates, deadline wording, Refresh", () =>
     expect(await screen.findByRole("button", { name: "Nov 20, 2026" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Nov 21, 2026" })).toBeInTheDocument();
     expect(screen.queryByText("2026-11-20")).not.toBeInTheDocument();
-    expect(screen.getByText(/You asked for/).textContent).toContain("Nov 22, 2026");
-    expect(screen.getByText(/You asked for/).textContent).toContain("Nov 18, 2026");
+    expect(screen.getByText(/Requested change:/).textContent).toContain("Nov 22, 2026");
+    expect(screen.getByText(/Requested change:/).textContent).toContain("Nov 18, 2026");
     expect(screen.queryByText("2026-11-22")).not.toBeInTheDocument();
   });
 

@@ -970,7 +970,12 @@ export default async function handler(req: Req, res: Res) {
       const deadlineMs = sentAt && !timerBounced
         ? autoChargeDeadlineMs(sentAt, meta["gh_confirmed_date"] || row?.visit_date || "")
         : null;
-      const issueDeadlineMs = timerBounced ? null : reportIssueWindowEnds(row?.report_sent_at ?? sentAt);
+      // Mirror both POST windows without using the customer's device clock.
+      const published = row?.report_sent_at ?? sentAt;
+      const reportEnd = reportIssueWindowEnds(published);
+      const damageEnd = damageClaimWindowEnds(row, published);
+      const issueDeadlineMs = timerBounced ? null : reportEnd;
+      const now = Date.now();
       const deadline = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
       // Never fall back to metadata URLs after a failed database/history read.
       // Legacy URL reports have no upload timestamps: their first known
@@ -1026,6 +1031,9 @@ export default async function handler(req: Req, res: Res) {
         amount: Number.isFinite(amountCents) && amountCents > 0 ? money(String(amountCents)) : null,
         amount_cents: Number.isFinite(amountCents) && amountCents > 0 ? amountCents : null,
         report_sent_at: sentAt,
+        issue_window_closed: (reportEnd !== null || damageEnd !== null) &&
+          now > Math.max(reportEnd ?? 0, damageEnd ?? 0),
+        review_elapsed: issueDeadlineMs !== null && now > issueDeadlineMs,
         report_window_ends: issueDeadlineMs !== null ? new Date(issueDeadlineMs).toISOString() : null,
         deadline,
         delivery_failed: meta["gh_report_bounced"] === "1",
@@ -1371,7 +1379,7 @@ export default async function handler(req: Req, res: Res) {
           });
         } catch { /* the issue is recorded server-side regardless */ }
       }
-      res.status(200).json({ ...view(), postpay: true });
+      res.status(200).json({ ...view(), postpay: true, postpay_issue: true });
       return;
     }
     if (!meta["gh_report_sent_at"]) {

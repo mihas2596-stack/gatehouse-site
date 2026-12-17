@@ -150,7 +150,7 @@ const Index = () => {
             <p className="mt-3 max-w-[60ch] text-base leading-relaxed text-foreground sm:text-lg">
               See your photo report before payment. Approve to pay, or report an issue.{" "}
               <br />
-              You have 24 hours to review your report. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
+              You have 24 hours to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
             </p>
           </section>
           <div id="sample-report" className="mt-3 scroll-mt-24 lg:col-span-2">

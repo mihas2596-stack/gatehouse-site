@@ -1,4 +1,4 @@
-import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
+import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
@@ -551,7 +551,7 @@ const ContactSchema = z.object({
   }).optional(),
   source: z.enum(["quote", "contact"]).default("contact"),
   terms_consent: z.boolean().optional(),
-  terms_version: z.literal(RECLEAN_TERMS_VERSION).optional(),
+  terms_version: z.enum(RECLEAN_TERMS_VERSIONS).optional(),
   reviewed_price_cents: z.number().int().nonnegative().optional(),
   photo_consent: z.boolean().optional(),
   sms_consent: z.boolean().optional(),

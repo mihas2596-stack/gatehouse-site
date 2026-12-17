@@ -167,8 +167,11 @@ describe("shared issue form on /visit (idea 3)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Report an issue" }));
     fireEvent.change(await screen.findByLabelText("What isn't right?"), { target: { value: "The floor is still dirty." } });
     fireEvent.click(screen.getByRole("button", { name: "Send issue — pause payment" }));
-    await waitFor(() => expect(screen.getByText(/The 24-hour window for reporting an issue on this report has passed/)).toBeInTheDocument());
-    expect(screen.getByText(/email us at hello@gatehousehomecleaning.com/)).toBeInTheDocument();
+    expect(await screen.findByText(/The reporting window has closed/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "hello@gatehousehomecleaning.com" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+    expect(screen.getByLabelText("What isn't right?")).toHaveValue("The floor is still dirty.");
+    expect(screen.queryByRole("button", { name: /pause payment/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Approve & pay/ })).toBeNull();
     expect(posts).toHaveLength(1);
     expect(posts[0]["action"]).toBe("issue");
   });

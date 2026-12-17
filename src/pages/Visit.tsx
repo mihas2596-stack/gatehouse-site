@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
 import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
-import { IssueForm } from "@/components/IssueForm";
+import { IssueForm, IssueContact, draftHelp, damageHelp, paidHelp, ReceiptStatus, support } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -136,6 +136,9 @@ type ReportData = {
   charge_timer_blocked?: boolean;
   charge_timer_block_reason?: string | null;
   receipt_sent?: boolean;
+  postpay_issue?: boolean;
+  issue_window_closed?: boolean;
+  review_elapsed?: boolean;
   payment_in_flight?: boolean;
   already?: boolean;
   followup_recorded?: boolean;
@@ -189,7 +192,7 @@ const fmtDeadline = (iso: string): string => {
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
 // page, anchored at #report (the report email links straight here).
-function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; refreshVersion: number; visitState: string; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
+function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; refreshVersion: number; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
   const [rep, setRep] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -216,7 +219,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   // fetch that fails before anything loaded shows not_ready, and then
   // with a retry button.
   const reload = useCallback(() => {
-    readCustomerPage("report", bt)
+    return readCustomerPage("report", bt)
       .then(async (r) => {
         const j = (await r.json()) as ReportData;
         if (!r.ok || j.ok === false) throw new Error("bad");
@@ -274,6 +277,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   };
 
   const act = async (payload: Record<string, unknown>, issuePhoto = "") => {
+    if (busy || (payload.action === "approve" && (showIssue || rep?.state === "payment_unknown"))) return;
     if (payload.action === "issue") {
       const fingerprint = JSON.stringify([payload.reason ?? "", payload.room ?? "", issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
@@ -326,10 +330,9 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         } else {
           setErr("You can approve the report after your scheduled visit.");
         }
-      } else if (j && j.error === "issue_window_expired") {
-        setErr("The 24-hour window for reporting an issue on this report has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
-      } else if (j && j.error === "claim_window_expired") {
-        setErr("The window for reporting an issue after this visit has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
+      } else if (j?.error === "issue_window_expired" || j?.error === "claim_window_expired") {
+        setRep((current) => current ? { ...current, issue_window_closed: true } : current);
+        setErr("Your message wasn’t sent. You can copy it below and email us.");
       } else if (j && j.state && j.state !== "invalid_link") {
         setRep(j);
         if (payload.action === "issue" && j.photo_save_failed) setIssuePhotoWarning(ISSUE_PHOTO_SAVE_FAILED);
@@ -370,13 +373,13 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         // not have gone through. Never show this as approved; the
         // retry re-checks the payment status first.
         if (j.error === "payment_unknown" || j.error === "payment_unconfirmed") {
-          setErr("We couldn't confirm whether your payment went through — please try again. You won't be charged twice; we'll check the payment status first.");
+          setErr("We haven’t confirmed the payment yet. Check its status before taking any other action.");
         }
       } else {
-        setErr("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+        setErr(payload.action === "issue" ? "We couldn’t confirm your message was received. Keep this page open and retry, or email hello@gatehousehomecleaning.com." : "Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
       }
     } catch {
-      setErr("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      setErr(payload.action === "issue" ? "We couldn’t confirm your message was received. Keep this page open and retry, or email hello@gatehousehomecleaning.com." : "Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
     }
     setBusy(false);
   };
@@ -417,8 +420,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       </div>
     );
   }
-  // H1: an unknown charge outcome is actionable — the client must be
-  // able to retry (the retry re-checks the payment status first).
+  // Unknown payments can only be checked, never retried from this state.
   // P0-4: preview mode is read-only — the server refuses every action
   // for preview tokens; the buttons hide here too.
   const isPreview = rep?.preview === true;
@@ -431,12 +433,18 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     return d > today;
   })();
-  const cardActionable = !isPreview && (visitState === "report_sent" || visitState === "issue_open" || visitState === "payment_issue" || visitState === "payment_unknown");
+  const cardActionable = !isPreview && !showIssue && (rep.state === "awaiting" || rep.state === "issue_open" || rep.state === "payment_issue");
   // A waived visit is closed without a charge: no card line, no
   // "Change card", no Approve — the banner below says so plainly.
   const isWaived = rep.state === "waived";
   // Rooms that appear in the report, for the issue-form room picker —
   // only real rooms, plus "Other / not listed" (shared IssueForm).
+  const paid = rep.state === "paid";
+  const uncertain = rep.state === "payment_unknown" || rep.payment_in_flight;
+  const issueAction = isPreview || showIssue ? null
+    : paid && rep.postpay_issue ? <p role="status">Your issue has been received. We’ll reply by email within one business day.</p>
+    : rep.issue_window_closed ? <IssueContact />
+    : <Button variant={paid ? "link" : "outline"} disabled={busy} onClick={() => setShowIssue(true)}>Report an issue</Button>;
   const reportRooms = Array.from(new Set([...(rep.checklist?.rooms ?? []).map((r) => r.name), ...(rep.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
   // H17: "before" photos may be absent (e.g. QA-era reports) — say so
   // instead of letting the client compare a "before" that isn't there.
@@ -520,7 +528,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
               {/* Cabinets audit (fix 1): while a dispute is open the
                   card is on file, not "to be charged" — the top block
                   already says the payment is paused. */}
-              <dt className="text-muted-foreground">{visitState === "paid" ? "Card charged" : visitState === "issue_open" ? "Card on file" : "Card we'll charge"}</dt>
+              <dt className="text-muted-foreground">{rep.state === "paid" ? "Card charged" : rep.state === "issue_open" || rep.state === "payment_unknown" ? "Card on file" : "Card we'll charge"}</dt>
               <dd className="font-semibold text-right">
                 {cardLabel}
                 {cardActionable && (
@@ -534,7 +542,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       {rep.amount && (
         <p className="text-sm text-muted-foreground">Price confirmed for this visit.</p>
       )}
-      {canAct && rep.state !== "awaiting" && (
+      {canAct && !showIssue && rep.state !== "awaiting" && (
         <div className="mb-4 rounded-xl border border-primary/40 bg-primary/5 p-4">
           {rep.state === "payment_issue" ? (
             <>
@@ -553,29 +561,20 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
                 <Button variant="outline" asChild>
                   <Link to={`/save-card?bt=${encodeURIComponent(bt)}&mode=change`}>Change card</Link>
                 </Button>
-                <Button variant="outline" disabled={busy} onClick={() => setShowIssue((v) => !v)}>
-                  Report an issue
-                </Button>
+                {issueAction}
               </div>
             </>
           ) : (
             <>
-              <p className="font-semibold mb-1">We couldn&apos;t confirm your payment.</p>
-              <p className="text-sm mb-3">
-                Your payment may or may not have gone through — we don&apos;t know yet, so we&apos;re not showing
-                this as paid or approved. Trying again first checks the payment status; you won&apos;t be charged twice.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {/* B: no retry charge for a future visit. */}
-                {!isFutureVisit && (
-                <Button variant="hero" disabled={busy} onClick={() => void act({ action: "approve" })}>
-                  {busy ? "Checking payment…" : rep.amount ? `Try charging ${rep.amount} again` : "Try the charge again"}
-                </Button>
-                )}
-                <Button variant="outline" asChild>
-                  <Link to={`/save-card?bt=${encodeURIComponent(bt)}&mode=change`}>Change card</Link>
-                </Button>
-              </div>
+              <p className="text-sm mb-3">Checking the status won’t charge your card. If it stays unconfirmed, contact {support}.</p>
+              <Button variant="hero" disabled={busy} onClick={async () => {
+                setBusy(true);
+                setErr("");
+                try { await reload(); onChanged(); } finally { setBusy(false); }
+              }}>
+                {busy ? "Checking payment…" : "Check payment status"}
+              </Button>
+              {issueAction}
             </>
           )}
         </div>
@@ -633,7 +632,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       )}
       {rep.state === "paid" && (
         <p className="mb-3 rounded-lg bg-sage/20 border border-sage/40 p-3 text-sm font-semibold">
-          Paid — thank you. {rep.receipt_sent ? "A receipt was emailed to you." : "Your receipt is on its way to your email."}
+          Paid — thank you. <ReceiptStatus report={rep} />
         </p>
       )}
       {rep.state === "cancelled" && (
@@ -646,6 +645,12 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           Refunded — no charge stands for this visit. If you have any questions, reply to your receipt email or contact us.
         </p>
       )}
+      {rep.state === "awaiting" && !rep.review_elapsed && fmtDeadline(rep.report_window_ends ?? (!rep.charge_timer_blocked ? rep.deadline ?? "" : "")) && (
+        <p className="mb-3 text-sm">
+          Review by <strong>{fmtDeadline(rep.report_window_ends ?? rep.deadline ?? "")}</strong> (Atlanta time).
+        </p>
+      )}
+      {rep.review_elapsed && !rep.issue_window_closed && !showIssue && (paid || canAct) && <p className="mb-3 text-sm">{damageHelp} Contact {support}.</p>}
       <ReportContent
         photoItems={rep.photo_items ?? []}
         checklist={rep.checklist}
@@ -698,19 +703,14 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (
         <p className="mb-3 text-sm">Automatic payment is paused for this visit because an issue was reported.</p>
       )}
-      {rep.state === "awaiting" && fmtDeadline(rep.report_window_ends ?? (!rep.charge_timer_blocked ? rep.deadline ?? "" : "")) && (
+      {rep.deadline && !rep.review_elapsed && rep.state === "awaiting" && !rep.charge_timer_blocked && (
         <p className="mb-3 text-sm">
-          Review by <strong>{fmtDeadline(rep.report_window_ends ?? rep.deadline ?? "")}</strong> (Atlanta time).
-        </p>
-      )}
-      {rep.deadline && rep.state === "awaiting" && !rep.charge_timer_blocked && (
-        <p className="mb-3 text-sm">
-          If you don’t approve or report an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
+          If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
         </p>
       )}
       {issuePhotoWarning && <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">{issuePhotoWarning}</p>}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
-      {needsCardChoice && (
+      {!showIssue && needsCardChoice && (
         <p className="mb-3 text-sm">
           <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
         </p>
@@ -719,7 +719,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           future date cannot be approved or paid. The server rejects an
           early Approve; this explains why the button is gone. */}
       {isFutureVisit && canAct && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
-      {canAct && rep.state === "awaiting" && (
+      {canAct && !showIssue && rep.state === "awaiting" && (
         <div className="flex flex-wrap gap-2">
           {/* B: the Approve button is gone for a future visit (see the
               note above); "Report an issue" stays — the client can
@@ -729,18 +729,14 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             {busy ? "Processing payment…" : rep.amount ? `Approve & pay ${rep.amount}` : "Approve & pay"}
           </Button>
           )}
-          <Button variant="outline" disabled={busy} onClick={() => setShowIssue((v) => !v)}>
-            Report an issue
-          </Button>
+          {issueAction}
         </div>
       )}
-      {canAct && rep.state === "awaiting" && (
+      {canAct && !showIssue && !isFutureVisit && rep.state === "awaiting" && (
         <p className="mt-2 text-sm text-muted-foreground">Approving charges your saved card.</p>
       )}
-      {canAct && rep.state === "awaiting" && (
-        <p className="mt-2 text-sm text-muted-foreground">Not happy? Report an issue — the automatic charge is blocked until you approve again.</p>
-      )}
-      {canAct && showIssue && (
+      {paid && issueAction}
+      {!isPreview && (canAct || paid) && showIssue && (
         <div className="mt-4">
           <IssueForm
             rooms={reportRooms}
@@ -749,8 +745,9 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             text={issueText}
             onText={setIssueText}
             busy={busy}
-            submitLabel="Send issue — pause payment"
-            helper="Sending this pauses the automatic charge for this visit. We'll confirm by email and reply within one business day."
+            closed={rep.issue_window_closed}
+            submitLabel={paid || uncertain || rep.review_elapsed ? "Send issue" : "Send issue — pause payment"}
+            helper={paid ? paidHelp : uncertain ? "A payment may already be in progress. Sending your issue won’t reverse it." : rep.review_elapsed ? damageHelp : draftHelp}
             onSubmit={(photo) => void act({ action: "issue", reason: issueText.trim(), room: issueRoom.trim() }, photo)}
             onCancel={() => setShowIssue(false)}
           />
@@ -1181,7 +1178,7 @@ const Visit = () => {
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
                   {entryReady ? "Entry instructions saved."
-                    : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
+                    : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
                 {!entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
@@ -1212,7 +1209,7 @@ const Visit = () => {
                     { key: "arrange", label: "I’ll arrange entry before the visit." },
                   ].map((o) => (
                     <label key={o.key} className="flex min-h-[44px] items-center gap-2 text-sm">
-                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} onChange={() => { setEntryMethod(o.key); if (o.key !== "arrange") setLockupDate(null); setEntrySaved(false); }} className="h-5 w-5" />
+                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} disabled={busy} onChange={() => { if (o.key !== "arrange" && entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return; if (o.key !== "arrange") setEntrySecret(""); setEntryMethod(o.key); if (o.key !== "arrange") setLockupDate(null); setEntrySaved(false); }} className="h-5 w-5" />
                       {o.label}
                     </label>
                   ))}
@@ -1232,7 +1229,7 @@ const Visit = () => {
                     )}
                     <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (optional — you can add these later)</label>
                     <input
-                      id="v-entry-secret" value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
+                      id="v-entry-secret" disabled={busy} value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
                       className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
                       placeholder="e.g. Temporary guest code, lockbox location"
                     />
@@ -1244,28 +1241,26 @@ const Visit = () => {
                     variant="hero" disabled={busy || !entryMethod}
                     onClick={() => {
                       setEntrySaved(false);
-                      void post({ action: "save_entry", method: entryMethod, lockup_on: entryMethod === "arrange" ? lockupDate ?? undefined : undefined, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
+                      const arrange = entryMethod === "arrange";
+                      const details = arrange && entrySecret.trim() ? entrySecret : "";
+                      void post({ action: "save_entry", method: entryMethod, lockup_on: arrange ? lockupDate ?? undefined : undefined, note: entryNote, secret: details, secret_action: arrange ? (details ? "replace" : "keep") : undefined }).then((ok) => {
+                        if (!ok) return;
+                        setEntrySaved(true);
+                        setEntrySecret("");
+                        setEntryEditorOpen(false);
+                        entryToggleRef.current?.focus();
+                      });
                     }}
                   >
-                    {entryMethod === "arrange" ? "Add entry details" : "Save entry choice"}
+                    {entryMethod !== "arrange" ? "Save entry choice" : entrySecret.trim() ? "Save entry details" : data.entry?.has_secret ? "Keep saved details" : "Add later"}
                   </Button>
-                  {entryMethod === "arrange" && (
-                    <Button
-                      variant="outline" disabled={busy}
-                      onClick={() => {
-                        setEntrySaved(false);
-                        void post({ action: "save_entry", method: "arrange", lockup_on: lockupDate ?? undefined, note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
-                      }}
-                    >
-                      Add later
-                    </Button>
-                  )}
                   {data.entry?.method && (
                     <Button
                       variant="outline" disabled={busy}
                       onClick={() => {
                         setEntrySaved(false);
-                        void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
+                        if (entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return;
+                      void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
                       }}
                     >
                       Remove entry arrangement
@@ -1275,6 +1270,7 @@ const Visit = () => {
                     variant="outline" disabled={busy}
                     onClick={() => {
                       setEntrySaved(false);
+                      if (entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return;
                       void post({ action: "set_entry_choice", method: "decide_later" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
                     }}
                   >
@@ -1333,13 +1329,6 @@ const Visit = () => {
                 nothing is charged.
               </p>
             )}
-            {data.state === "payment_unknown" && (
-              <p className="text-lg text-foreground mb-6 text-center">
-                We couldn&apos;t confirm whether your payment went through — your visit isn&apos;t
-                shown as approved or paid. Try again in the report section below: checking first
-                makes sure you won&apos;t be charged twice.
-              </p>
-            )}
             {data.state === "cancelled" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 {data.cancelled_scope === "stop"
@@ -1384,7 +1373,7 @@ const Visit = () => {
 
             {(data.state === "report_sent" || data.state === "issue_open" || data.state === "approved" || data.state === "paid" || data.state === "payment_issue" || data.state === "payment_unknown" || data.state === "waived" || data.state === "refunded") && (
               <section ref={focusReport} id="report" className="scroll-mt-28">
-                <ReportSection bt={bt} refreshVersion={refreshVersion} visitState={data.state} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
+                <ReportSection bt={bt} refreshVersion={refreshVersion} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
               </section>
             )}
 
@@ -1438,8 +1427,8 @@ const Visit = () => {
                   </p>
                   {data.proposed_pending && data.proposed_date && (
                     <p className="text-sm mt-3" role="status">
-                      You asked for <strong>{fmtDateUS(data.proposed_date)}</strong> — we&apos;re checking it.
-                      {b.confirmed_date ? <> Your confirmed date {fmtDateUS(b.confirmed_date)} stays until the new one is confirmed.</> : " Your request stays as it is until the new date is confirmed."}
+                      Requested change: <strong>{fmtDateUS(data.proposed_date)}</strong>. We’re checking availability.
+                      {b.confirmed_date ? <> Current visit: <strong>{fmtDateUS(b.confirmed_date)}</strong>. This stays scheduled until we confirm the change.</> : " Your request stays as it is until the new date is confirmed."}
                     </p>
                   )}
                 </details>
