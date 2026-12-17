@@ -1190,7 +1190,12 @@ describe("mobile visit through the real handlers", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(visitTime);
       const ct = new URL(String(assignment.body.url)).searchParams.get("ct");
-      expect((await CL({ ct, action: "submit", checklist: checklist() })).body.published).toBe(true);
+      const submission = { ct, action: "submit", checklist: checklist() };
+      expect((await CL(submission)).body.error).toBe("rooms_incomplete");
+      expect(reportEmailLink).toBe("");
+      expect(piCalls).toHaveLength(0);
+      photos = basePhotos().filter(photo => photo.kind === "after");
+      expect((await CL(submission)).body).toMatchObject({ published: true, email_sent: true });
       const link = new URL(reportEmailLink);
       await page.goto(origin + link.pathname + link.search + link.hash);
       const pay = page.getByRole("button", { name: /Approve & pay.*219/i });
