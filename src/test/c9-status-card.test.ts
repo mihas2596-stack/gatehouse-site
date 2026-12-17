@@ -136,3 +136,30 @@ describe("C9 status returns card brand/last4", () => {
     expect(r.body["card_used_for_booking"]).toBe(false);
   });
 });
+
+describe("Payment result for a customer who changed cards", () => {
+  for (const result of ["payment_failed", "payment_requires_action", "paid", "payment_pending"]) {
+    it("shows the booking card and " + result + " independently of approval", async () => {
+      const ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
+      if (result === "paid" || result === "payment_pending") row.status = result;
+      storeMeta.gh_payment_method = "pm_old";
+      storeMeta.gh_state = "approved";
+      liveCards = [
+        { id: "pm_old", card: { brand: "Visa", last4: "4242" } },
+        { id: "pm_new", card: { brand: "Visa", last4: "3184" } },
+      ];
+      events = [
+        { event: "card_confirmed", detail: { payment_method_id: "pm_old" }, created_at: ago(360) },
+        { event: "report_sent", detail: { version: 1, email_sent: true }, created_at: ago(300) },
+        { event: "report_approved", detail: {}, created_at: ago(150) },
+        { event: "card_confirmed", detail: { payment_method_id: "pm_new" }, created_at: ago(120) },
+        { event: result === "paid" ? "payment_succeeded" : result, detail: {}, created_at: ago(60) },
+      ];
+      const r = await call();
+      expect(r.code).toBe(200);
+      expect.soft(r.body.card_last4).toBe("3184");
+      expect.soft(r.body.state).toBe(result);
+      expect(storeMeta.gh_payment_method).toBe("pm_old");
+    });
+  }
+});

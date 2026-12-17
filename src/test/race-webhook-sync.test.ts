@@ -250,3 +250,96 @@ describe("webhook vs synchronous paid write", () => {
     expect(rows[0]["payment_intent_id"]).toBe("pi_wh_1");
   });
 });
+
+describe("Out-of-order events before a successful charge has been recorded", () => {
+  let seq = 0;
+  function prepare(linked: boolean) {
+    sentWorld();
+    Object.assign(rows[0], { status: "payment_pending", stripe_customer_id: "cus_wh_1",
+      payment_intent_id: linked ? "pi_wh_1" : null });
+    custMeta.gh_state = "payment_pending";
+    evts.push({ visit_id: ROW_ID, booking_id: BID, event: "report_approved",
+      created_at: new Date(Date.now() - 120000).toISOString(), detail: { version: 1 } });
+    piCalls.push({ id: "pi_wh_1", amount: "20000" });
+    const key = "evt_delivery_" + (++seq);
+    return {
+      success: succeededEvent(key + "_paid", "pi_wh_1"),
+      refund: { id: key + "_refund", type: "charge.refunded",
+        data: { object: { id: "ch_test", payment_intent: "pi_wh_1", amount: 20000, amount_refunded: 20000, refunded: true } } },
+      dispute: { id: key + "_dispute", type: "charge.dispute.created",
+        data: { object: { id: "dp_test", payment_intent: "pi_wh_1", charge: "ch_test", amount: 20000 } } },
+    };
+  }
+  async function deliver(e: Record<string, unknown>) {
+    const r = response();
+    await webhookHandler(signedReq({ livemode: false, ...e }), r as never);
+    return r.code;
+  }
+  for (const linked of [false, true]) {
+    for (const kind of ["refund", "dispute"] as const) {
+      it("handles early " + kind + " and replay, linked=" + linked, async () => {
+        const data = prepare(linked);
+        expect(await deliver(data[kind])).toBe(200);
+        expect(await deliver(data.success)).toBe(200);
+        expect(await deliver(data[kind])).toBe(200);
+        expect(piCalls).toHaveLength(1);
+        const name = kind === "refund" ? "payment_refunded" : "payment_disputed";
+        expect(evts.filter(e => e.event === name)).toHaveLength(1);
+        if (kind === "refund") {
+          expect(rows[0].status).toBe("refunded");
+          expect(resendSubjects).toHaveLength(0);
+          expect(evts.some(e => e.event === "payment_succeeded")).toBe(false);
+        } else {
+          expect(rows[0].status).toBe("paid");
+          expect(rows[0].issue_open).toBe(true);
+        }
+      });
+    }
+  }
+  it("leaves the event retryable if the intent cannot yet be verified", async () => {
+    const data = prepare(false);
+    piCalls = [];
+    expect(await deliver(data.refund)).toBeGreaterThanOrEqual(500);
+    expect(rows[0].status).toBe("payment_pending");
+    piCalls.push({ id: "pi_wh_1", amount: "20000" });
+    expect(await deliver(data.refund)).toBe(200);
+    expect(rows[0].status).toBe("refunded");
+  });
+  it("never assigns a foreign customer's payment to a booking", async () => {
+    const data = prepare(false);
+    rows[0].stripe_customer_id = "cus_other";
+    expect(await deliver(data.dispute)).toBeGreaterThanOrEqual(500);
+    expect(rows[0].payment_intent_id).toBeNull();
+    expect(evts.some(e => e.event === "payment_disputed")).toBe(false);
+  });
+});
+
+for (const kind of ["dispute", "refund"]) it("mid-approval " + kind + " survives a concurrent synchronous write", async () => {
+  const sentAt = sentWorld();
+  rows[0].stripe_customer_id = "cus_wh_1";
+  const bt = signBooking("link-secret", { bid: BID, email: EMAIL, name: "Casey Client" }).token;
+  let release!: () => void;
+  blockPaidPatch = new Promise<void>(r => { release = r; });
+  const approval = response();
+  const pending = reportHandler({ method: "POST", headers: {}, body: { bt, action: "approve", seen_publication_id: sentAt } }, approval as never);
+  try {
+    await waitFor(() => paidPatchReached, "charge in progress");
+    const wh = response();
+    await webhookHandler(signedReq({ id: "evt_sync_early_" + kind,
+      type: kind === "refund" ? "charge.refunded" : "charge.dispute.created",
+      data: { object: { id: kind === "refund" ? "ch_sync" : "dp_sync", payment_intent: "pi_wh_1", amount: 20000,
+        ...(kind === "refund" ? { refunded: true, amount_refunded: 20000 } : {}) } } }), wh as never);
+    expect(wh.code).toBe(200);
+  } finally {
+    release();
+    await pending;
+  }
+  if (kind === "refund") {
+    expect(rows[0].status).toBe("refunded");
+    expect(resendSubjects).toHaveLength(0);
+  } else {
+    expect(rows[0].status).toBe("paid");
+    expect(rows[0].issue_open).toBe(true);
+  }
+  expect(piCalls).toHaveLength(1);
+});

@@ -25,7 +25,7 @@
 //     write surfaces as payment_unconfirmed, never as success.
 
 import {
-  dbSelectStrict, dbUpdateCount, logEvent, logEventStrict,
+  applyEarlierDispute, dbSelectStrict, dbUpdateCount, logEvent, logEventStrict,
 } from "./_db.js";
 import {
   paymentBasis, issueStateFrom, clientApprovedEvent, everWaivedDecision,
@@ -648,6 +648,9 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
         payment_intent: piId, source,
       });
       return { outcome: "unknown", error: "payment_unconfirmed", payment_intent: piId };
+    }
+    if (!(await applyEarlierDispute(row.id, piId))) {
+      await logEvent(row.id, bookingId, "system", "payment_sync_needed", { payment_intent: piId, source });
     }
     try {
       await deps.setCustomerMeta({
