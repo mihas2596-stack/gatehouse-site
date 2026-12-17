@@ -70,6 +70,9 @@ type VisitData = {
   access_notes?: string;
   entry?: { available: boolean; method: string | null; note: string; has_secret: boolean; expires_at: string | null } | null;
   entry_available?: boolean;
+  entry_date?: string | null;
+  lockup_requested?: boolean;
+  locked_on?: string | null;
   entry_choice?: { method: EntryMethodChoice | null; detail: EntryDetailChoice | null; notes: string | null } | null;
   no_photo_zones?: string;
   has_card?: boolean;
@@ -800,6 +803,7 @@ const Visit = () => {
   const [entryNote, setEntryNote] = useState("");
   const [noteSaved, setNoteSaved] = useState(false);
   const [entrySecret, setEntrySecret] = useState("");
+  const [lockupDate, setLockupDate] = useState<string | null>(null);
   const [entrySaved, setEntrySaved] = useState(false);
   const [entryEditorOpen, setEntryEditorOpen] = useState(false);
   const entryToggleRef = useRef<HTMLButtonElement>(null);
@@ -843,6 +847,9 @@ const Visit = () => {
         const method = (v: VisitData) => v.entry?.method ?? toVisitMethod(v.entry_choice?.method ?? null);
         const note = (v: VisitData) => v.entry?.note ?? v.entry_choice?.notes ?? "";
         setZones(value => previous && value !== (previous.no_photo_zones ?? "") ? value : j.no_photo_zones ?? "");
+        setLockupDate(value => previous && previous.entry_date === j.entry_date &&
+          value !== (previous.lockup_requested ? previous.entry_date : null)
+          ? value : j.lockup_requested ? j.entry_date ?? null : null);
         setEntryMethod(value => previous && value !== method(previous) ? value : method(j));
         setEntryNote(value => previous && value !== note(previous) ? value : note(j));
         if (!previous || previous.state !== j.state) setEntrySecret("");
@@ -908,6 +915,9 @@ const Visit = () => {
       }
       if (r.ok && j && j.ok !== false && j.state && j.state !== "invalid_link") {
         setData(j);
+        if (["save_entry", "delete_entry", "set_entry_choice"].includes(String(payload.action))) {
+          setLockupDate(j.lockup_requested ? j.entry_date ?? null : null);
+        }
         setReviewedCancelFee(null);
         return true;
       }
@@ -919,6 +929,8 @@ const Visit = () => {
         setError(j.error === "date_not_offered"
           ? "That date is no longer available. Refresh your visit or request a different date."
           : "Please choose a valid future date. That date is no longer available.");
+      } else if (j.error === "entry_sync_failed" || j.error === "entry_date_changed") {
+        setError("We couldn’t confirm your entry settings. Refresh and check them before your visit.");
       } else if (j.error === "proposal_not_saved") {
         setError("We couldn't save your date request. Your current date has not changed. Please try again.");
       } else {
@@ -1165,6 +1177,11 @@ const Visit = () => {
                 {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
               </div>
             )}
+            {!isPreview && data.locked_on && (
+              <p role="status" className="mb-5 rounded-xl bg-sage p-4 text-sage-foreground">
+                Your cleaner confirmed they locked up and left your home on {fmtDateUS(data.locked_on)}.
+              </p>
+            )}
             {!isPreview && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
               <section className="rounded-xl border border-border bg-card p-4 mb-6 text-left" aria-labelledby="visit-entry-heading">
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
@@ -1174,6 +1191,8 @@ const Visit = () => {
                     : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
+                {data.lockup_requested && !entryEditorOpen &&
+                  <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email.</p>}
                 <Button
                   ref={entryToggleRef} className="mt-3 w-full min-h-12" variant={entryReady ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
@@ -1198,7 +1217,7 @@ const Visit = () => {
                     { key: "arrange", label: "I’ll arrange entry before the visit." },
                   ].map((o) => (
                     <label key={o.key} className="flex min-h-[44px] items-center gap-2 text-sm">
-                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} onChange={() => { setEntryMethod(o.key); setEntrySaved(false); }} className="h-5 w-5" />
+                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} onChange={() => { setEntryMethod(o.key); if (o.key !== "arrange") setLockupDate(null); setEntrySaved(false); }} className="h-5 w-5" />
                       {o.label}
                     </label>
                   ))}
@@ -1208,6 +1227,14 @@ const Visit = () => {
                 )}
                 {entryMethod === "arrange" && (
                   <>
+                    {data.entry_date && (
+                      <label className="mb-3 flex min-h-12 items-start gap-3 rounded-xl border p-3">
+                        <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" disabled={busy}
+                          checked={lockupDate === data.entry_date}
+                          onChange={e => { setLockupDate(e.target.checked ? data.entry_date ?? null : null); setEntrySaved(false); }} />
+                        <span>No one will be home. Please lock up and confirm in my report email.</span>
+                      </label>
+                    )}
                     <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (optional — you can add these later)</label>
                     <input
                       id="v-entry-secret" value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
@@ -1222,7 +1249,7 @@ const Visit = () => {
                     variant="hero" disabled={busy || !entryMethod}
                     onClick={() => {
                       setEntrySaved(false);
-                      void post({ action: "save_entry", method: entryMethod, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
+                      void post({ action: "save_entry", method: entryMethod, lockup_on: entryMethod === "arrange" ? lockupDate : null, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
                     }}
                   >
                     {entryMethod === "arrange" ? "Add entry details" : "Save entry choice"}
@@ -1232,7 +1259,7 @@ const Visit = () => {
                       variant="outline" disabled={busy}
                       onClick={() => {
                         setEntrySaved(false);
-                        void post({ action: "save_entry", method: "arrange", note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
+                        void post({ action: "save_entry", method: "arrange", lockup_on: lockupDate, note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
                       }}
                     >
                       Add later

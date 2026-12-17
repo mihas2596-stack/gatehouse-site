@@ -15,6 +15,7 @@ export type Checklist = {
   rooms: ChecklistRoom[];
   problem_note?: string;
   submitted_at?: string;
+  locked_on?: string; // Server-recorded cleaner confirmation for this service date.
   concerns?: CleanerConcern[];
   correction?: { room: string; task: string };
   delivery?: { at: string; sealed: string; first_at?: string; photo_ids?: string[] };

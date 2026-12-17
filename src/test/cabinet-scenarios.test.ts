@@ -44,6 +44,7 @@ let photos: Row[];
 let customers: Cust[];
 let piCalls: Array<{ booking: string; version: string; amount: string; id: string; ok: boolean; idemKey?: string; pm?: string }>;
 let piFailNext: boolean;
+let access: Row[];
 let resendFail: boolean;
 let resendSubjects: string[];
 let evSeq: number;
@@ -264,6 +265,7 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     }
     const table = u.pathname.split("/").pop() ?? "";
     if (method === "GET") {
+      if (table === "gh_visit_access") return res(200, applyFilters(access, u));
       if (table === "gh_visits") return res(200, applyFilters(rows, u));
       if (table === "gh_events") {
         const events = applyFilters(evts, u);
@@ -294,6 +296,10 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
         photos.push(photo);
         return res(201, [photo]);
       }
+      if (table === "gh_visit_access") {
+        access.push({ ...body, id: "test-access" });
+        return res(201, access);
+      }
       if (table === "gh_visits") {
         rows.push(body);
         return res(201, [body]);
@@ -301,14 +307,14 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
       return res(201, [body]);
     }
     if (method === "DELETE") {
-      const tableRows = table === "gh_visits" ? rows : table === "gh_photos" ? photos : [];
+      const tableRows = table === "gh_visit_access" ? access : table === "gh_visits" ? rows : table === "gh_photos" ? photos : [];
       const doomed = applyFilters(tableRows, u);
       for (const d of doomed) { const i = tableRows.indexOf(d); if (i >= 0) tableRows.splice(i, 1); }
       return res(200, doomed);
     }
     if (method === "PATCH") {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-      const matched = applyFilters(rows, u);
+      const matched = applyFilters(table === "gh_visit_access" ? access : rows, u);
       for (const target of matched) Object.assign(target, body);
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const prefer = headers["Prefer"] ?? headers["prefer"] ?? "";
@@ -433,6 +439,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   rows = []; evts = []; photos = []; customers = [];
   reportEmailLink = ""; acceptedEmails = new Map(); loseProviderResponse = false; storedImages = new Map();
+  access = [];
   piCalls = []; piFailNext = false; resendFail = false; resendSubjects = []; evSeq = 0;
   vi.stubGlobal("fetch", vi.fn(fetchMock));
 });
@@ -465,6 +472,35 @@ describe("full cabinet chain", () => {
       expect(result.body.error).toBe("confirmed_window_required");
     }
     expect(rows[0].status).toBe("requested");
+  });
+
+  it("requires the cleaner to lock up only for an explicit request, then includes it once", async () => {
+    const ct = confirmedWorld();
+    rows[0].lockup_on = VISIT_DATE;
+    const submit = { ct, action: "submit", checklist: { ...checklist(), locked_on: VISIT_DATE } };
+    expect((await CL(submit)).body.error).toBe("lockup_changed");
+    expect((await CL({ ...submit, locked_on: nyDate(-1) })).code).toBe(409);
+    expect(resendSubjects).toHaveLength(0);
+    const confirmed = { ...submit, locked_on: VISIT_DATE };
+    expect((await CL(confirmed)).body.email_sent).toBe(true);
+    expect((await CL(confirmed)).body.already).toBe(true);
+    expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
+    const message = JSON.parse([...acceptedEmails.values()][0].body);
+    expect(message.text).toContain("locked up and left");
+    expect(message.html).toContain("locked up and left");
+    expect((await VSGET()).body.locked_on).toBe(VISIT_DATE);
+    expect(rows[0].lockup_on).toBeNull();
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("does not infer absence or accept a forged checklist after a date change", async () => {
+    const ct = confirmedWorld();
+    rows[0].lockup_on = nyDate(-2);
+    const submit = { ct, action: "submit", checklist: { ...checklist(), locked_on: VISIT_DATE } };
+    expect((await CL({ ...submit, locked_on: VISIT_DATE })).code).toBe(409);
+    expect((await CL(submit)).body.email_sent).toBe(true);
+    expect([...acceptedEmails.values()][0].body).not.toContain("locked up and left");
+    expect((await VSGET()).body.locked_on).toBeNull();
   });
 
   it("protects the published photo if another tab was already removing it", async () => {
@@ -1061,6 +1097,47 @@ it("records a complaint and flags an attachment over the API limit", async () =>
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("confirms lock-up only after the customer opts in", async () => {
+    const ct = confirmedWorld();
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      const fit = async () => {
+        for (const width of [320, 390, 430, 820, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        }
+        await page.setViewportSize({ width: 390, height: 844 });
+      };
+      await page.goto(origin + "/visit?bt=" + bt());
+      await page.getByRole("button", { name: "Add entry instructions" }).click();
+      const away = page.getByLabel(/No one will be home/);
+      await page.getByLabel(/I’ll be home to let/).check();
+      expect(await away.count()).toBe(0);
+      await page.getByLabel(/I’ll arrange entry before/).check();
+      expect(await away.isChecked()).toBe(false);
+      await away.check();
+      await page.locator("#v-entry-secret").fill("test-only-entry");
+      await fit();
+      await page.getByRole("button", { name: "Add entry details" }).click();
+      await page.getByText(/include your cleaner’s lock-up confirmation/).waitFor();
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      const lock = page.getByLabel("I locked up and left the home.");
+      await lock.waitFor();
+      await fit();
+      const finish = page.getByRole("button", { name: "Finish & send report" });
+      expect(await finish.isDisabled()).toBe(true);
+      await lock.check();
+      await finish.click();
+      await vi.waitFor(() => expect(rows[0].report_status).toBe("sent"), { timeout: 5000 });
+      await page.goto(origin + "/visit?bt=" + bt());
+      await page.getByText(/confirmed they locked up and left/).waitFor();
+      await fit();
+      expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
+      expect([...acceptedEmails.values()][0].body).not.toContain("test-only-entry");
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("updates open owner and customer pages and shows one cleaner contact without sending a text", async () => {
     const { browser, context, page: owner, origin } = await mobileWorld();
     try {

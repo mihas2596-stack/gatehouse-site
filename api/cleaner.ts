@@ -86,6 +86,7 @@ type VisitRow = {
   issue_ever?: boolean | null;
   amount_cents?: number | null;
   client_email?: string | null;
+  lockup_on?: string | null;
   entry_method?: string | null; entry_detail?: string | null; entry_notes?: string | null;
   cleaner_id?: string | null;
   cleaner_token_hash: string | null;
@@ -689,6 +690,8 @@ async function view(visit: VisitRow, restricted = false) {
       window: visit.window,
       address: visit.address,
       access_notes: null,
+      lockup_on: confirmed && EDITABLE.has(visit.report_status) && visit.lockup_on &&
+        visit.lockup_on === (recleanStatus === "scheduled" ? recleanDate : visit.visit_date) ? visit.lockup_on : null,
       entry_choice: {
         method: visit.entry_method ?? null,
         detail: visit.entry_detail ?? null,
@@ -924,6 +927,7 @@ async function publishReportToClient(
     const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
     const renderedReportEmail = reportEmail({
       firstName, link,
+      lockedUp: Boolean(visit.checklist?.locked_on),
       frequency: await loadBookingFrequency(visit.booking_id),
       amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
       deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
@@ -1456,6 +1460,14 @@ export default async function handler(req: Req, res: Res) {
       if (missing.length > 0) {
         return json(400, { ok: false, error: "rooms_incomplete", missing });
       }
+      const requested = visit.lockup_on && visit.lockup_on === gateDate ? gateDate : null;
+      if ((body["locked_on"] ?? null) !== requested) {
+        return json(409, { ok: false, error: "lockup_changed" });
+      }
+      // Never trust a posted checklist for this. Only the explicit
+      // confirmation for the current date can set the server flag.
+      if (requested) checklist.locked_on = requested;
+      else if (recleanScheduled || checklist.locked_on !== gateDate) delete checklist.locked_on;
       checklist.submitted_at = new Date().toISOString();
       // R01: the submitted-transition is a compare-and-swap on the
       // expected pre-states. Two concurrent Finish clicks both pass
@@ -1468,6 +1480,7 @@ export default async function handler(req: Req, res: Res) {
           (visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : ""),
         {
           checklist,
+          lockup_on: null,
           report_status: "submitted",
           status: "report_submitted",
         },

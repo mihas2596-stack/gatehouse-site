@@ -48,7 +48,8 @@ type BookingRow = {
   // The work scope stored at booking time (send-contact-email):
   // the same room list the cleaner checklist and the owner report
   // read. The client page (/visit) shows it too.
-  checklist?: { rooms?: Array<{ name?: string }> } | string | null;
+  lockup_on?: string | null;
+  checklist?: { locked_on?: string; rooms?: Array<{ name?: string }> } | string | null;
   report_status?: string | null;
   issue_open?: boolean | null; issue_ever?: boolean | null;
   // Waive durability (fix round 2): the `charge_waived` column
@@ -926,6 +927,7 @@ export default async function handler(req: Req, res: Res) {
           || reclean.scheduled
         ),
     );
+    const entryDate = reclean.scheduled ? reclean.date : (meta["gh_confirmed_date"] || row?.visit_date);
     let entryView: ClientEntryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
     if (entryAvailable && row) {
       entryView = clientEntryView(await loadAccess(row.id), true);
@@ -983,6 +985,10 @@ export default async function handler(req: Req, res: Res) {
         // arrangements live in gh_visit_access (see entry below).
         access_notes: "",
         entry: entryView,
+        entry_date: entryAvailable ? entryDate : null,
+        lockup_requested: Boolean(entryAvailable && entryDate && row?.lockup_on === entryDate && entryView.method === "arrange"),
+        locked_on: !reclean.scheduled && row?.checklist && typeof row.checklist === "object" &&
+          (row.report_status === "submitted" || row.report_status === "sent") ? row.checklist.locked_on ?? null : null,
         entry_available: entryAvailable,
         // Quote-time entry preference (non-secret): shown to the client
         // after confirmation and pre-fills the entry form. Secrets stay
@@ -1447,6 +1453,13 @@ export default async function handler(req: Req, res: Res) {
         res.status(400).json({ requestId, ok: false, error: "secret_not_needed" });
         return;
       }
+      // A code alone never authorizes a lock-up notice. A stale form
+      // cannot transfer the request to a new visit date.
+      const lockup = body["lockup_on"] ?? null;
+      if (lockup !== null && (method !== "arrange" || !entryDate || lockup !== entryDate)) {
+        res.status(409).json({ requestId, ok: false, error: "entry_date_changed" });
+        return;
+      }
       // H5: entry saved for a re-clean binds to the re-clean cleaner
       // and date, not the original visit — the code must open the door
       // for the re-clean, and must expire with it.
@@ -1464,21 +1477,18 @@ export default async function handler(req: Req, res: Res) {
         return;
       }
       await logEvent(row.id, payload.bid, "client", "entry_saved");
-      // Row sync (best-effort): the quote-time preference and the visit
-      // form must never diverge — the owner panel, cleaner view and the
-      // entry reminder all read the row. A sync failure never fails the
-      // save itself; the access row above is the secret store. The local
-      // row object is updated too so this response is already fresh.
-      try {
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, {
-          entry_method: method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before",
-          ...(method === "arrange" ? {} : { entry_detail: null }),
-          entry_notes: note || null,
-        });
-        row.entry_method = method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before";
-        if (method !== "arrange") row.entry_detail = null;
-        row.entry_notes = note || null;
-      } catch { /* best-effort */ }
+      const choice = {
+        entry_method: method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before",
+        ...(method === "arrange" ? {} : { entry_detail: null }),
+        entry_notes: note || null,
+        lockup_on: lockup,
+      };
+      const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), choice);
+      if (changed !== 1) {
+        res.status(changed === 0 ? 409 : 502).json({ requestId, ok: false, error: "entry_sync_failed" });
+        return;
+      }
+      Object.assign(row, choice);
       entryView = clientEntryView(await loadAccess(row.id), true);
       res.status(200).json({ ...view(), entry_saved: true });
       return;
@@ -1497,11 +1507,12 @@ export default async function handler(req: Req, res: Res) {
         return;
       }
       await logEvent(row.id, payload.bid, "client", "entry_deleted");
-      try {
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, { entry_method: null, entry_detail: null });
-        row.entry_method = null;
-        row.entry_detail = null;
-      } catch { /* best-effort */ }
+      const reset = { entry_method: null, entry_detail: null, lockup_on: null };
+      if (await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
+        res.status(409).json({ requestId, ok: false, error: "entry_sync_failed" });
+        return;
+      }
+      Object.assign(row, reset);
       entryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
       res.status(200).json({ ...view(), entry_saved: true });
       return;
@@ -1524,11 +1535,12 @@ export default async function handler(req: Req, res: Res) {
         res.status(502).json({ requestId, ok: false, error: "entry_delete_failed" });
         return;
       }
-      try {
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, { entry_method: "decide_later", entry_detail: null });
-        row.entry_method = "decide_later";
-        row.entry_detail = null;
-      } catch { /* best-effort */ }
+      const reset = { entry_method: "decide_later", entry_detail: null, lockup_on: null };
+      if (await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
+        res.status(409).json({ requestId, ok: false, error: "entry_sync_failed" });
+        return;
+      }
+      Object.assign(row, reset);
       await logEvent(row.id, payload.bid, "client", "entry_choice_changed", { method: "decide_later" });
       entryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
       res.status(200).json({ ...view(), entry_saved: true });

@@ -34,6 +34,7 @@ type CleanerView = {
     address: string | null;
     access_notes: string | null;
     entry?: { method: string | null; note: string; secret: string | null; secret_undecryptable?: boolean } | null;
+    lockup_on?: string | null;
     entry_choice?: { method: string | null; detail: string | null; notes: string | null } | null;
     client_notes?: string | null;
     no_photo_zones: string | null;
@@ -122,6 +123,7 @@ const Cleaner = () => {
   // MB-05/MB-32: a submit that hits 409 checklist_stale sets this —
   // the stale banner (with its Reload button) then shows by the
   // submit error too, not only by the autosave status line.
+  const [lockedOn, setLockedOn] = useState<string | null>(null);
   const [submitStale, setSubmitStale] = useState(false);
   // MB-30: the photo waiting for the owner-style in-page delete
   // confirmation — null when no delete is pending.
@@ -201,6 +203,7 @@ const Cleaner = () => {
       // Photo uploads refresh the page data too. A response started before
       // an edit must not replace the cleaner's newer local checklist.
       if (!staleRef.current && !saver.isDirty() && saver.revision() === startedAtRevision && revisionBeforeLoad === revisionRef.current) {
+        setLockedOn(null);
         revisionRef.current = j.checklist_revision ?? null;
         setChecklist(j.checklist ?? { rooms: [] });
       }
@@ -468,6 +471,7 @@ const Cleaner = () => {
       }
       const r = await post({
         action: "submit",
+        ...(lockedOn ? { locked_on: lockedOn } : {}),
         checklist,
         // MB-05: echo the loaded revision, like every save.
         ...(revisionRef.current ? { checklist_revision: revisionRef.current } : {}),
@@ -476,6 +480,11 @@ const Cleaner = () => {
         setData((d) => d ? { ...d, editable: false, report_status: r.published ? "sent" : "submitted",
           report_bounced: Boolean(r.published && (!r.email_sent || r.delivery_unconfirmed)), report_held: r.held === true } : d);
         await load();
+        return;
+      }
+      if (r.error === "lockup_changed") {
+        setSubmitStale(true);
+        setSubmitError("Entry instructions changed. Reload and check with the client before finishing.");
         return;
       }
       // MB-05: a stale submit loses like a stale save — reload the
@@ -589,6 +598,7 @@ const Cleaner = () => {
 
   const v = data.visit;
   const workDate = data.reclean?.date || v.date;
+  const needsLockup = Boolean(v.lockup_on && lockedOn !== v.lockup_on);
   // Unconfirmed visits are read-only: the cleaner may look, but no
   // photos, checklist edits, or submit until the owner confirms. The
   // server enforces the same gate, so this is display, not security.
@@ -721,7 +731,7 @@ const Cleaner = () => {
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
           <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
-          <p className="text-sm text-muted-foreground">Bring your supplies. Check entry, pet notes, and photo restrictions before you leave.</p>
+          <p className="text-sm text-muted-foreground">Before leaving for this job, call or text the client to confirm how to get in. Bring your supplies and check pet notes and photo restrictions.</p>
           <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
@@ -734,6 +744,7 @@ const Cleaner = () => {
           {!locked && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
           <div className="rounded-xl border border-border bg-card p-4">
             <p className="font-heading text-lg font-bold mb-2">Getting in</p>
+            {v.lockup_on && <p className="mb-2 font-semibold">No one will be home. Confirm how to lock up with the client before you go.</p>}
             {(() => {
               // A preparation note alone does not replace an agreed entry
               // choice or imply that an entry code is required.
@@ -1022,16 +1033,25 @@ const Cleaner = () => {
             )}
             <div className="mt-4 rounded-xl border bg-card p-4" role="status">
               <h2 className="font-heading text-xl font-bold">3. Finish your job</h2>
-              <p className="my-2">Gather your supplies and secure the home as instructed.</p>
+              {v.lockup_on ? (
+                <div className="my-3 space-y-2">
+                  <p>Take your supplies outside, lock up as agreed and check the door. If you can’t lock up, contact the client and Gatehouse right away.</p>
+                  <label className="flex min-h-12 items-center gap-3 rounded-xl border p-3 font-semibold">
+                    <input type="checkbox" className="h-6 w-6 shrink-0" disabled={busy || isFutureVisit || !allRoomsReady || waitingForOwner}
+                      checked={!needsLockup} onChange={e => setLockedOn(e.target.checked ? v.lockup_on ?? null : null)} />
+                    I locked up and left the home.
+                  </label>
+                </div>
+              ) : <p className="my-2">Gather your supplies and secure the home as instructed.</p>}
               {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
               {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</button></p>)}
               {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
+              {allRoomsReady && !needsLockup && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || needsLockup || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
                 ? "Sending report…"
                 : isFutureVisit

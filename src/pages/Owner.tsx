@@ -91,6 +91,9 @@ type Visit = {
   visit_confirmed?: boolean;
   cancel_fee_cents?: number;
   entry_agreed?: boolean;
+  lockup_on?: string | null;
+  reclean_date?: string | null;
+  reclean_status?: string | null;
   entry_method?: string | null;
   entry_detail?: string | null;
   entry_notes?: string | null;
@@ -2004,6 +2007,10 @@ const Owner = () => {
                     <dd className="font-semibold">{fmtVisitDate(v.visit_date)}{v.window && ` · ${formatArrivalWindow(v.window)}`}</dd>
                   </div>
                 </dl>
+                {v.lockup_on && v.lockup_on === (v.reclean_status === "scheduled" ? v.reclean_date : v.visit_date) &&
+                  <p>Cleaner must confirm locking up before sending the report.</p>}
+                {v.checklist?.locked_on && v.reclean_status !== "scheduled" &&
+                  <p>Cleaner confirmed they locked up and left on {fmtDateET(v.checklist.locked_on)}.</p>}
                 {noStripeCustomer && <p className="text-destructive font-semibold">No Stripe customer</p>}
                 {!noStripeCustomer && cardMethod === "none" && v.card_confirmed && <p role="status">No saved card on file.</p>}
                 {(!routineVisit || v.visit_confirmed || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (

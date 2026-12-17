@@ -48,6 +48,17 @@ export type AccessRow = {
   updated_at?: string | null;
 };
 
+/** A saved preference or parking note cannot replace a missing code. */
+export function entryIsSettled(acc: AccessRow | null | undefined, row: Record<string, unknown>): boolean {
+  if (acc && isAccessExpired(acc)) return false;
+  if (acc?.entry_method === "home" || acc?.entry_method === "someone") return true;
+  const instructions = row.entry_detail === "other" && Boolean(acc?.entry_note?.trim() ||
+    (typeof row.entry_notes === "string" && row.entry_notes.trim()));
+  if (acc?.entry_method === "arrange") return Boolean(acc.entry_secret) || instructions;
+  return row.entry_method === "home" || row.entry_method === "other_person" ||
+    (row.entry_method === "arrange_before" && instructions);
+}
+
 export type ClientEntryView = {
   available: boolean;
   method: EntryMethod | null;
