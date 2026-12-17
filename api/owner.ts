@@ -15,7 +15,7 @@ import { isAllowedOrigin } from "./_origin.js";
 import { cancellationForVisit } from "./visit.js";
 import { paymentBasis } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
-import { decryptEntrySecret, loadAccess } from "./_visit_access.js";
+import { decryptEntrySecret, loadAccess, entryIsSettled, type AccessRow } from "./_visit_access.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
@@ -374,9 +374,7 @@ export default async function handler(req: Req, res: Res) {
             detail: visit["entry_detail"] ?? null,
             notes: visit["entry_notes"] ?? null,
           },
-          entry_agreed: Boolean(entryRow?.entry_method)
-            || visit["entry_method"] === "home"
-            || visit["entry_method"] === "other_person",
+          entry_agreed: entryIsSettled(entryRow, visit),
           entry: entryRow ? {
             method: entryRow.entry_method,
             note: entryRow.entry_note ?? "",
@@ -527,20 +525,15 @@ export default async function handler(req: Req, res: Res) {
     }
     const entryAgreed = new Set<string>();
     if (ids.length > 0) {
-      const accsRes = await dbSelectPaged<{ visit_id: string; entry_method: string | null }>(
+      const accsRes = await dbSelectPaged<AccessRow>(
         "gh_visit_access",
         `visit_id=in.(${ids.join(",")})`,
       );
       if (!accsRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= accsRes.truncated;
-      const accs = accsRes.rows;
-      for (const a of accs) if (a.entry_method) entryAgreed.add(a.visit_id);
-      // A meeting choice needs no secret: the quote-time row method
-      // settles access on its own (arrange_before without a saved
-      // secret does not — the owner still has to chase the details).
+      const byVisit = new Map(accsRes.rows.map((a) => [a.visit_id, a]));
       for (const v of visits) {
-        const m = v["entry_method"];
-        if (m === "home" || m === "other_person") entryAgreed.add(v.id);
+        if (entryIsSettled(byVisit.get(v.id), v)) entryAgreed.add(v.id);
       }
     }
     const approved = new Set<string>();

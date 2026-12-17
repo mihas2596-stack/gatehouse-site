@@ -260,6 +260,18 @@ describe("visit entry choice (quote-time preference)", () => {
     });
   });
 
+  it("only accepts explicit, date-bound lock-up requests and clears them for a meeting", async () => {
+    const choice = { action: "save_entry", method: "arrange", secret: "temporary" };
+    expect((await call("POST", choice)).body.lockup_requested).toBe(false);
+    expect((await call("POST", { ...choice, lockup_on: "2027-01-14" })).code).toBe(409);
+    const lockup_on = "2027-01-15";
+    expect((await call("POST", { ...choice, lockup_on })).body.lockup_requested).toBe(true);
+    expect((await call("GET")).body.lockup_requested).toBe(true);
+    expect((await call("POST", { action: "save_entry", method: "home", lockup_on })).code).toBe(409);
+    expect((await call("POST", { action: "save_entry", method: "someone" })).body.lockup_requested).toBe(false);
+    expect(rows[0].lockup_on).toBeNull();
+  });
+
   it("save_entry syncs the row method and notes", async () => {
     const r = await call("POST", { action: "save_entry", method: "home", note: "Intercom at gate", secret: "" });
     expect(r.code).toBe(200);

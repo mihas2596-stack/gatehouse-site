@@ -238,6 +238,18 @@ describe("MB-06 / MB-19: owner list and detail", () => {
     return r;
   };
 
+  it("does not mark a lockbox as settled without its code in list or detail", async () => {
+    const id = String(ownerRows[0].id);
+    Object.assign(ownerRows[0], { status: "confirmed", report_status: "none", report_sent_at: null,
+      entry_method: "arrange_before", entry_detail: "lockbox" });
+    ownerAccess = [{ visit_id: id, entry_method: "arrange" }];
+    expect((await list()).body.visits[0].entry_agreed).toBe(false);
+    expect(((await detail(id)).body.visit as OwnerRow).entry_agreed).toBe(false);
+    ownerAccess[0].entry_method = "someone";
+    expect((await list()).body.visits[0].entry_agreed).toBe(true);
+    expect(((await detail(id)).body.visit as OwnerRow).entry_agreed).toBe(true);
+  });
+
   it("MB-06: a failed aux read fails the list with 502 instead of silent badges", async () => {
     ownerFail.events = true;
     const r = await list();

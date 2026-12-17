@@ -60,6 +60,7 @@ function reviewMessage(firstName: string, link: string, heading: string, paragra
 export function reportEmail(options: {
   firstName: string; link: string; amount: string; deadline: string; autoChargeBlocked: boolean;
   frequency?: string | null;
+  lockedUp?: boolean;
 }): { text: string; html: string } {
   const amount = options.amount || "the visit amount shown on your report";
   const frequency = bookingFrequencyLabel(options.frequency);
@@ -74,6 +75,7 @@ export function reportEmail(options: {
     "Something wrong? Choose “Report an issue” to stop automatic payment for this visit. It won’t restart on its own.",
     "If you do neither within 24 hours, we’ll charge your card at the next scheduled billing time.",
   ];
+  if (options.lockedUp) paragraphs.unshift("Your cleaner confirmed they locked up and left your home.");
   return reviewMessage(options.firstName, options.link, "Your cleaning report is ready", paragraphs);
 }
 

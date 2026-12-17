@@ -31,7 +31,7 @@ import { applyEarlierDispute, dbConfigured, dbSelect, dbSelectStrict, dbDeleteCo
 import { chargeVisit } from "./_payment_obligation.js";
 import { isFutureVisitDate } from "./_visit_date.js";
 import { pickCustomerByEmail, pickCard, resolveCustomerByRowId } from "./_stripe_customer.js";
-import { loadAccess, type AccessRow } from "./_visit_access.js";
+import { loadAccess, entryIsSettled } from "./_visit_access.js";
 import { cleanupOrphanPhotos } from "./_storage-cleanup.js";
 import { reconcileIntent, confirmIntent, getIntent, verifyIntentForObligation } from "./_payment_intent.js";
 import { listCustomerCards } from "./card-status.js";
@@ -1175,25 +1175,6 @@ export default async function handler(req: Req, res: Res) {
     // The email contains NO entry details — only the date, window,
     // cleaner name and the instruction to choose on the visit page.
     //
-    // Item 9: "arrange" alone is NOT settled — a code (door/lockbox)
-    // or an instruction ("other") must actually be saved. The access
-    // row's entry_method is the SAVED arrangement (home/someone/
-    // arrange); the quote-time detail (door_code/lockbox/other) and
-    // notes live on the visit row.
-    const entryIsSettled = (
-      acc: AccessRow | null,
-      row: { entry_method: string | null; entry_detail: string | null; entry_notes: string | null },
-    ): boolean => {
-      if (acc?.entry_method === "home" || acc?.entry_method === "someone") return true;
-      if (acc?.entry_method === "arrange") {
-        if (row.entry_detail === "other") return Boolean(acc.entry_note?.trim() || row.entry_notes?.trim());
-        return Boolean(acc.entry_secret);
-      }
-      // No saved arrangement yet: an "other" instruction written in
-      // the quote is the arrangement.
-      if (row.entry_method === "arrange_before" && row.entry_detail === "other") return Boolean(row.entry_notes?.trim());
-      return false;
-    };
     let entryReminded = 0;
     let entryCleaned = 0;
     try {

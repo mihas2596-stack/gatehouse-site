@@ -3705,6 +3705,7 @@ export default async function handler(req: Req, res: Res) {
           const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
           const renderedReportEmail = reportEmail({
             firstName, link,
+            lockedUp: Boolean(visitRow?.checklist?.locked_on),
             frequency: await loadBookingFrequency(bookingId, { events }),
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
             deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
