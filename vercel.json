@@ -1,5 +1,5 @@
 {
-  "buildCommand": "npx --no-install esbuild scripts/stripe17.ts --bundle --platform=node --format=esm --packages=external --outfile=.stripe17.mjs && node .stripe17.mjs && npm run build",
+  "buildCommand": "node scripts/check-booking-store.mjs && npm run build",
   "crons": [
     {
       "path": "/api/auto-charge",
@@ -45,9 +45,7 @@
     }
   ],
   "functions": {
-    "api/visit.ts": {
-      "maxDuration": 60
-    },
+    "api/visit.ts": { "maxDuration": 60 },
     "api/send-contact-email.ts": {
       "maxDuration": 40
     },
