@@ -476,7 +476,8 @@ describe("full cabinet chain", () => {
 
   it("requires the cleaner to lock up only for an explicit request, then includes it once", async () => {
     const ct = confirmedWorld();
-    rows[0].lockup_on = VISIT_DATE;
+    const saved = await VS({ action: "save_entry", method: "arrange", secret: "test-only-entry", lockup_on: VISIT_DATE });
+    expect(saved.body.lockup_requested).toBe(true);
     const submit = { ct, action: "submit", checklist: { ...checklist(), locked_on: VISIT_DATE } };
     expect((await CL(submit)).body.error).toBe("lockup_changed");
     expect((await CL({ ...submit, locked_on: nyDate(-1) })).code).toBe(409);
@@ -490,6 +491,21 @@ describe("full cabinet chain", () => {
     expect(message.html).toContain("locked up and left");
     expect((await VSGET()).body.locked_on).toBe(VISIT_DATE);
     expect(rows[0].lockup_on).toBeNull();
+    expect(access).toHaveLength(0);
+    const detail = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH },
+      query: { view: "detail", visit_id: ROW_ID } });
+    expect(detail.body.visit).toMatchObject({ checklist: { locked_on: VISIT_DATE } });
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("shows lock-up in the visit when an issue holds the report, without starting payment", async () => {
+    const ct = confirmedWorld();
+    Object.assign(rows[0], { lockup_on: VISIT_DATE, issue_open: true, issue_ever: true });
+    const result = await CL({ ct, action: "submit", checklist: checklist(), locked_on: VISIT_DATE });
+    expect(result.body.held).toBe(true);
+    expect((await VSGET()).body.locked_on).toBe(VISIT_DATE);
+    expect(resendSubjects).not.toContain("Your cleaning report is ready");
+    expect(rows[0].report_sent_at).toBeNull();
     expect(piCalls).toHaveLength(0);
   });
 

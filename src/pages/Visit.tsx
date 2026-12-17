@@ -1191,6 +1191,8 @@ const Visit = () => {
                     : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
+                {!entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
+                  <p className="mt-2">Will the home be empty? You can request a lock-up confirmation in your entry instructions.</p>}
                 {data.lockup_requested && !entryEditorOpen &&
                   <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email.</p>}
                 <Button
@@ -1249,7 +1251,7 @@ const Visit = () => {
                     variant="hero" disabled={busy || !entryMethod}
                     onClick={() => {
                       setEntrySaved(false);
-                      void post({ action: "save_entry", method: entryMethod, lockup_on: entryMethod === "arrange" ? lockupDate : null, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
+                      void post({ action: "save_entry", method: entryMethod, lockup_on: entryMethod === "arrange" ? lockupDate ?? undefined : undefined, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
                     }}
                   >
                     {entryMethod === "arrange" ? "Add entry details" : "Save entry choice"}
@@ -1259,7 +1261,7 @@ const Visit = () => {
                       variant="outline" disabled={busy}
                       onClick={() => {
                         setEntrySaved(false);
-                        void post({ action: "save_entry", method: "arrange", lockup_on: lockupDate, note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
+                        void post({ action: "save_entry", method: "arrange", lockup_on: lockupDate ?? undefined, note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
                       }}
                     >
                       Add later
