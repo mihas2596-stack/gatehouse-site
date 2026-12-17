@@ -43,10 +43,11 @@
 //   https://www.gatehousehomecleaning.com/api/stripe-webhook
 // and STRIPE_WEBHOOK_SECRET must be set in Vercel env vars.
 
+import { getIntent, verifyIntentForObligation } from "./_payment_intent.js";
 import { createHmac, timingSafeEqual } from "crypto";
 import { sendReceiptEmailOnce, sendFeeReceiptEmailOnce } from "./booking-action.js";
 import { recordCheckoutCardForOwner } from "./card-status.js";
-import { dbConfigured, dbSelect, dbSelectStrict, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
+import { applyEarlierDispute, dbConfigured, dbSelect, dbSelectStrict, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
 import { webhookEventSeen, recordWebhookEvent } from "./_webhook_dedup.js";
 import { paymentBasis, issueStateFrom, everWaivedDecision } from "./_payment_basis.js";
 import { confirmedDateOf, effectiveVisitDate, isFutureVisitDate } from "./_visit_date.js";
@@ -190,6 +191,48 @@ async function preserveGhState(secretKey: string, customerId: string): Promise<b
   if (!cust.ok) return false;
   const meta = cust.data["metadata"] as Record<string, string> | undefined;
   return PRESERVE_GH_STATES.has(typeof meta?.["gh_state"] === "string" ? meta["gh_state"] : "");
+}
+
+type AdjustmentVisit = {
+  id: string; booking_id: string; status: string | null; payment_intent_id: string | null;
+  stripe_customer_id: string | null; amount_cents: number | null;
+};
+
+// The charge may already exist while the original write is still in flight.
+// Use the Stripe intent as evidence, never a matching email or price alone.
+// Throw on a temporary failure or ambiguity so the event remains retryable.
+async function resolveAdjustment(secret: string, piId: string): Promise<AdjustmentVisit | null> {
+  const linked = await dbSelectStrict<AdjustmentVisit>("gh_visits",
+    `payment_intent_id=eq.${encodeURIComponent(piId)}&limit=2`);
+  if (!linked.ok || linked.rows.length > 1) throw new Error("adjustment_lookup_failed");
+  if (linked.rows.length) return linked.rows[0];
+
+  const got = await getIntent(secret, piId);
+  if (got.status !== "ok" || got.intent.id !== piId) throw new Error("adjustment_intent_unavailable");
+  const pi = got.intent;
+  const bid = pi.metadata.gh_booking_id;
+  if (!bid || pi.metadata.gh_kind === "cancellation_fee") return null;
+  const matches = await dbSelectStrict<AdjustmentVisit>("gh_visits",
+    `booking_id=eq.${encodeURIComponent(bid)}&limit=2`);
+  const v = matches.rows[0];
+  if (!matches.ok || matches.rows.length !== 1 || v.booking_id !== bid ||
+      (v.payment_intent_id && v.payment_intent_id !== piId) ||
+      !["report_sent", "payment_pending", "paid"].includes(v.status ?? "") ||
+      pi.status !== "succeeded" || !v.amount_cents || verifyIntentForObligation(pi, {
+        amountCents: v.amount_cents, currency: "usd", customerId: v.stripe_customer_id ?? "", bookingId: bid,
+      })) throw new Error("adjustment_not_verified");
+  if (!v.stripe_customer_id) {
+    const customer = await stripeGet(secret, `/customers/${encodeURIComponent(pi.customer!)}`);
+    const meta = customer.data.metadata as Record<string, string> | undefined;
+    if (!customer.ok || customer.data.id !== pi.customer || meta?.gh_booking_id !== bid)
+      throw new Error("adjustment_customer_not_verified");
+  }
+  if (!v.payment_intent_id) {
+    const bound = await dbUpdateCount("gh_visits",
+      `id=eq.${v.id}&status=eq.${v.status}&payment_intent_id=is.null`, { payment_intent_id: piId });
+    if (bound !== 1) throw new Error("adjustment_link_changed");
+  }
+  return { ...v, payment_intent_id: piId };
 }
 
 export default async function handler(req: Req, res: Res) {
@@ -576,7 +619,7 @@ export default async function handler(req: Req, res: Res) {
                 cleanVerified = false;
                 log("payment", { state: "amount_mismatch_skip", booking: bookingId, pi: piId });
               }
-              if (cleanRow.status === "paid" && cleanRow.payment_intent_id !== piId) {
+              if ((cleanRow.status === "paid" || cleanRow.payment_intent_id) && cleanRow.payment_intent_id !== piId) {
                 cleanVerified = false;
                 log("payment", { state: "conflict_skip", booking: bookingId, pi: piId });
               }
@@ -641,6 +684,12 @@ export default async function handler(req: Req, res: Res) {
             log("payment", { state: "basis_invalid_skip", booking: bookingId, pi: piId, reason: basisBlockedReason });
           }
         }
+        // A delayed confirmation of the very same refunded payment
+        // is not a second, unauthorized charge to investigate.
+        if (basisBlockedReason === "refunded" && cleanRow?.payment_intent_id === piId) {
+          cleanVerified = false;
+          basisBlockedReason = null;
+        }
         // Guard against out-of-order events: never regress a "paid" booking
         // back to an earlier state. Read current state first.
         const cur = await stripeGet(STRIPE_SECRET_KEY, `/customers/${encodeURIComponent(customerId)}`);
@@ -657,7 +706,7 @@ export default async function handler(req: Req, res: Res) {
           log("payment", { state: "basis_invalid", booking: bookingId, pi: piId, reason: basisBlockedReason });
         } else if (cleanMirrorFailed) {
           // DB unreadable: fall through to the 500 below.
-        } else if (curState === "paid" && newState !== "paid") {
+        } else if ((curState === "paid" || cleanRow?.status === "paid" || cleanRow?.status === "refunded") && newState !== "paid") {
           log("payment", { state: "regression_blocked", booking: bookingId, curState, newState });
         } else if (piId && curMeta["gh_last_payment"] === piId && curState === newState) {
           // Same payment intent already recorded (cross-instance redelivery):
@@ -712,7 +761,7 @@ export default async function handler(req: Req, res: Res) {
             const vrow = cleanRow;
             if (vrow) {
               if (newState === "paid" && !(vrow.status === "paid" && vrow.payment_intent_id === piId)) {
-                const marked = await dbUpdateCount("gh_visits", `id=eq.${vrow.id}&status=neq.paid`, {
+                const marked = await dbUpdateCount("gh_visits", `id=eq.${vrow.id}&status=eq.${vrow.status}`, {
                   status: "paid",
                   paid_at: new Date().toISOString(),
                   payment_intent_id: piId,
@@ -723,35 +772,7 @@ export default async function handler(req: Req, res: Res) {
                     })
                   : false;
                 if (marked !== 1 || !journaled) cleanMirrorFailed = true;
-                // LB-03 (DA-19): a dispute that arrived BEFORE this
-                // payment was marked paid journaled payment_disputed
-                // but could not open an issue — the dispute branch
-                // only flags paid rows, and this row was not paid
-                // yet. Now that it is paid, re-check for an earlier
-                // dispute on this intent and open the issue, so it
-                // shows in the owner's Open issues instead of hiding
-                // in the journal. Gated on marked === 1 so a retry
-                // never re-runs it after the first delivery did.
-                if (marked === 1 && journaled && !cleanMirrorFailed) {
-                  const disputed = await dbSelect<{ detail: Record<string, unknown> | null }>(
-                    "gh_events",
-                    `visit_id=eq.${vrow.id}&event=eq.payment_disputed&order=created_at.desc&limit=10`,
-                  );
-                  const hasEarlierDispute = disputed.some((e) => {
-                    const d = e.detail ?? {};
-                    return d["payment_intent"] === piId || d["payment_intent_id"] === piId;
-                  });
-                  if (hasEarlierDispute) {
-                    const flagged = await dbUpdateCount(
-                      "gh_visits",
-                      `id=eq.${vrow.id}&status=eq.paid`,
-                      { issue_open: true, issue_ever: true },
-                    );
-                    if (flagged < 0) cleanMirrorFailed = true;
-                    else if (flagged === 1) log("payment", { state: "issue_opened_from_earlier_dispute", booking: bookingId, pi: piId });
-                  }
-                }
-              } else if (newState === "payment_failed" && vrow.status !== "paid") {
+              } else if (newState === "payment_failed" && vrow.status !== "paid" && vrow.status !== "refunded") {
                 // C14: a redelivery of the same event must not write a
                 // second payment_failed row. The persistent dedup above
                 // is the first guard; this one also covers a duplicate
@@ -780,6 +801,8 @@ export default async function handler(req: Req, res: Res) {
             cleanMirrorFailed = true;
           }
         }
+        if (cleanRow && cleanVerified && !cleanMirrorFailed && !basisBlockedReason && newState === "paid"
+            && !(await applyEarlierDispute(cleanRow.id, piId))) cleanMirrorFailed = true;
         if (cleanMirrorFailed) {
           // Stripe retries; the retry re-verifies and heals the mirror
           // (meta write above is idempotent, already_recorded skips it).
@@ -820,7 +843,8 @@ export default async function handler(req: Req, res: Res) {
         const chargeId = typeof obj["charge"] === "string" ? (obj["charge"] as string) : "";
         if (chargeId) {
           const ch = await stripeGet(STRIPE_SECRET_KEY, `/charges/${encodeURIComponent(chargeId)}`);
-          const chPi = ch.ok ? ch.data["payment_intent"] : undefined;
+          if (!ch.ok) throw new Error("adjustment_charge_unavailable");
+          const chPi = ch.data["payment_intent"];
           if (typeof chPi === "string") piId = chPi;
         }
       }
@@ -833,15 +857,7 @@ export default async function handler(req: Req, res: Res) {
         // A fee intent (cancellation fee) lives in fee_intent_id,
         // not payment_intent_id — a refund/dispute on a fee is not
         // a cleaning refund/dispute and is ignored here.
-        const vrows = await dbSelectStrict<{ id: string; booking_id: string; status: string | null; payment_intent_id: string | null; stripe_customer_id: string | null }>(
-          "gh_visits",
-          `payment_intent_id=eq.${encodeURIComponent(piId)}&limit=1`,
-        );
-        if (!vrows.ok) {
-          res.status(500).json({ ok: false, error: "mirror_failed" });
-          return;
-        }
-        const vrow = vrows.rows[0] ?? null;
+        const vrow = await resolveAdjustment(STRIPE_SECRET_KEY, piId);
         if (!vrow) {
           log("ignored", { type: eventType, pi: piId, reason: "no_visit_for_pi" });
         } else {
@@ -876,17 +892,16 @@ export default async function handler(req: Req, res: Res) {
               if (!journaled) mirrorFailed = true;
             }
             if (!mirrorFailed && fullyRefunded) {
-              // Full refund: the visit is no longer Paid. Only
-              // transition from "paid" — a visit that was never
-              // marked paid keeps its state (the journal above is
-              // the record). 0 is fine (already refunded); -1 is a
-              // DB error and retries.
-              const moved = await dbUpdateCount(
+              // A complete refund is terminal even if the paid write was delayed.
+              // Compare against the exact state and intent. On a race, retry
+              // against the fresh row rather than acknowledging a lost update.
+              const eligible = ["report_sent", "payment_pending", "paid"].includes(vrow.status ?? "");
+              const moved = eligible ? await dbUpdateCount(
                 "gh_visits",
-                `id=eq.${vrow.id}&status=eq.paid`,
+                `id=eq.${vrow.id}&status=eq.${vrow.status}&payment_intent_id=eq.${encodeURIComponent(piId)}`,
                 { status: "refunded" },
-              );
-              if (moved < 0) mirrorFailed = true;
+              ) : 0;
+              if (eligible && moved !== 1) mirrorFailed = true;
               else if (moved === 1 && vrow.stripe_customer_id) {
                 // Best-effort metadata mirror so the client pages
                 // stop showing "Paid" (deriveState handles
@@ -918,7 +933,7 @@ export default async function handler(req: Req, res: Res) {
               });
               if (!journaled) mirrorFailed = true;
             }
-            if (!mirrorFailed && vrow.status === "paid") {
+            if (!mirrorFailed) {
               // A dispute on a paid visit opens an issue: the owner
               // sees it in the Open issues block, and the issue
               // flags block any further auto-charge for this visit.

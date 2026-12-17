@@ -27,7 +27,7 @@ import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } fro
 
 import { timingSafeEqual, createHash } from "crypto";
 import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce, bookingEmailContact } from "./booking-action.js";
-import { dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
+import { applyEarlierDispute, dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
 import { chargeVisit } from "./_payment_obligation.js";
 import { isFutureVisitDate } from "./_visit_date.js";
 import { pickCustomerByEmail, pickCard, resolveCustomerByRowId } from "./_stripe_customer.js";
@@ -996,6 +996,7 @@ export default async function handler(req: Req, res: Res) {
             { status: "paid", paid_at: new Date().toISOString(), payment_intent_id: lastPi },
           );
           if (n === 1) {
+            if (!(await applyEarlierDispute(vrow.id, lastPi))) syncNeeded++;
             await logEvent(vrow.id, bid, "system", "payment_succeeded", {
               via: "timer_sync_recovery", payment_intent: lastPi,
             });

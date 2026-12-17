@@ -102,7 +102,11 @@ export const stripeLabel = (s: string): string => {
     case "requested": return "Requested";
     case "awaiting_card": return "Waiting for card";
     case "card_ready": return "Card ready";
-    case "approved": return "Approved";
+    case "approved": return "Report approved · Awaiting payment";
+    case "payment_failed": return "Payment failed";
+    case "payment_requires_action": return "Customer verification needed";
+    case "payment_unknown": return "Payment unconfirmed · Check Stripe";
+    case "refunded": return "Refunded";
     case "report_sent": return "Report sent";
     case "issue_open": return "Issue open";
     case "payment_pending": return "Payment pending";

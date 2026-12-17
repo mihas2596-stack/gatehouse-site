@@ -408,13 +408,15 @@ export async function sendReceiptEmailOnce(
     // N13: an unreadable DB must fail closed (no send), never degrade
     // to a claim-less send — dbSelect hides errors as "no rows", so
     // the strict variant is the only one that can tell the two apart.
-    const strict = await dbSelectStrict<{ id: string; receipt_email_id?: string | null }>(
+    const strict = await dbSelectStrict<{ id: string; status?: string; receipt_email_id?: string | null }>(
       "gh_visits",
       `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1`,
     );
     if (!strict.ok) return false;
     const row = strict.rows[0];
     if (row) {
+      // A full refund can reach the site before the original confirmation.
+      if (row.status === "refunded" || row.status === "cancelled") return false;
       const current = row.receipt_email_id ?? null;
       if (current && !isClaim(current)) return true;
       let won = false;
@@ -2024,6 +2026,13 @@ export default async function handler(req: Req, res: Res) {
         return json(502, { ok: false, error: "db_unreadable" });
       }
       events = evRes.events;
+      if (action === "status" && events.length >= 60) {
+        // The activity feed can push a card change or payment outside its window.
+        const history = await dbSelectStrict<BookingEvent>("gh_events",
+          `booking_id=eq.${encodeURIComponent(bookingId)}&event=in.(card_confirmed,payment_failed,payment_requires_action,payment_unknown,payment_succeeded,payment_processing)&order=created_at.desc,id.desc`);
+        if (!history.ok) return json(502, { ok: false, error: "db_unreadable" });
+        events = [...history.rows, ...events].sort((a, b) => b.created_at.localeCompare(a.created_at));
+      }
       if (parsed.data.reclean_date && (action === "resolve" || action === "issue_arrange_reclean") && events.length >= 60) {
         // The general timeline is capped. Retrieve missing policy anchors directly on long bookings.
         for (const event of ["visit_created", "issue_opened"]) {
@@ -2124,9 +2133,16 @@ export default async function handler(req: Req, res: Res) {
     // C9: keep the reconciled payment-method id — the status branch
     // resolves its brand/last4 from Stripe (or, for a paid booking
     // whose card is gone, from this booking's card_confirmed event).
+    const confirmedPm = confirmedPaymentMethodId(events);
     let reconciledPm = "";
     try {
-      reconciledPm = await reconcileCard(STRIPE_SECRET_KEY, customer, confirmedPaymentMethodId(events));
+      if (action === "status" && confirmedPm) {
+        // Read only. Never silently substitute another attached card for this booking.
+        const cards = await listCustomerCards(STRIPE_SECRET_KEY, customer.id);
+        if (cards.some(card => card.id === confirmedPm)) reconciledPm = confirmedPm;
+      } else {
+        reconciledPm = await reconcileCard(STRIPE_SECRET_KEY, customer, confirmedPm);
+      }
     } catch {
       /* cached metadata still applies */
     }
@@ -2135,6 +2151,16 @@ export default async function handler(req: Req, res: Res) {
     const issueOpen = meta["gh_issue_open"] === "1";
 
     if (action === "status") {
+      // Approval is consent, not the result of a bank attempt. Never persist
+      // display-only states to the shared customer or use them to charge.
+      let displayState = state;
+      if (row && !["paid", "refunded", "cancelled", "issue_open"].includes(state)) {
+        const attempt = events.find(e => ["payment_failed", "payment_requires_action", "payment_processing",
+          "payment_succeeded", "payment_unknown"].includes(e.event)
+          && (!row.report_sent_at || Date.parse(e.created_at) >= Date.parse(row.report_sent_at)));
+        if (row.status === "payment_pending" || attempt?.event === "payment_processing") displayState = "payment_pending";
+        else if (attempt && attempt.event !== "payment_succeeded") displayState = attempt.event;
+      }
       // C9: the saved-card flag alone lies for paid bookings (the card
       // may have been detached after payment, so gh_payment_method is
       // empty while a card DID pay). Brand/last4 come from the live
@@ -2173,7 +2199,7 @@ export default async function handler(req: Req, res: Res) {
       return json(200, {
         ok: true,
         booking_id: bookingId,
-        state,
+        state: displayState,
         issue_open: issueOpen,
         payment_method: paymentMethod,
         card_brand: cardBrand,
