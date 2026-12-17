@@ -20,6 +20,19 @@ function open(data: object) {
 }
 
 describe("confirmed visit summary", () => {
+  it("puts rescheduling before optional preparation and keeps the inactive report last", async () => {
+    open(confirmed);
+    const schedule = await screen.findByRole("region", { name: "Choose a new date" });
+    const prep = screen.getByText("Before your visit");
+    const photos = screen.getByText("Photo preferences");
+    const report = document.getElementById("report")!;
+    expect(schedule.compareDocumentPosition(prep) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(photos.compareDocumentPosition(report) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(prep.closest("details")?.open).toBe(false);
+    expect(photos.closest("details")?.open).toBe(false);
+    expect(screen.getByRole("button", { name: /Cancel options/ })).toBeVisible();
+  });
+
   it("puts the agreed date, Atlanta arrival window and real cleaner immediately after the title and before entry", async () => {
     open(confirmed);
     const heading = await screen.findByRole("heading", { level: 1, name: "Visit confirmed" });

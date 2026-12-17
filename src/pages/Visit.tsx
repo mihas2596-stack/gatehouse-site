@@ -1083,16 +1083,6 @@ const Visit = () => {
         noindex
       />
       <div className="container max-w-2xl pt-5 pb-10 [overflow-wrap:anywhere]">
-        {/* MB-31: a small Refresh, reusing load() — the client waits on
-            the owner's confirmation and should not have to reload the
-            page (or leave the tab) to see it. */}
-        {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
-          <div className="flex justify-end mb-2">
-            <Button variant="outline" size="sm" onClick={() => void load()}>
-              <RefreshCw className="w-4 h-4 mr-1" /> Refresh
-            </Button>
-          </div>
-        )}
         {!loading && data?.preview === true && (
           <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-left" role="status">
             <p className="font-semibold">Preview — actions are disabled</p>
@@ -1134,7 +1124,10 @@ const Visit = () => {
 
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
-            <h1 className="font-heading text-3xl md:text-4xl font-bold mb-4 text-center">
+            <Button variant="ghost" size="sm" className="float-right ml-2 min-h-11 px-2" onClick={() => void load()}>
+              <RefreshCw className="w-4 h-4 mr-1" /> Refresh
+            </Button>
+            <h1 className="min-h-11 font-heading text-3xl md:text-4xl font-bold mb-3 text-left">
               {STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
             {data.state === "confirmed" && (
@@ -1183,7 +1176,7 @@ const Visit = () => {
               </p>
             )}
             {!isPreview && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
-              <section className="rounded-xl border border-border bg-card p-4 mb-6 text-left" aria-labelledby="visit-entry-heading">
+              <section className="rounded-xl border border-border bg-card p-4 mb-4 text-left" aria-labelledby="visit-entry-heading">
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
@@ -1196,7 +1189,7 @@ const Visit = () => {
                 {data.lockup_requested && !entryEditorOpen &&
                   <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email.</p>}
                 <Button
-                  ref={entryToggleRef} className="mt-3 w-full min-h-12" variant={entryReady ? "outline" : "hero"}
+                  ref={entryToggleRef} className="mt-3 w-full min-h-12 sm:w-auto" variant={entryReady ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
                   onClick={() => setEntryEditorOpen((open) => !open)}
                 >
@@ -1358,7 +1351,7 @@ const Visit = () => {
               </p>
             )}
             {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
+              <div className="rounded-xl bg-sage/50 p-4 mb-3 text-left">
                 <p className="text-foreground font-semibold mb-1">Next step is ours.</p>
                 <p className="mb-2">{pendingVisitUpdate(data.confirm_by)}</p>
                 <p className="text-sm text-muted-foreground">
@@ -1373,7 +1366,7 @@ const Visit = () => {
               </div>
             )}
             {data.report_preparing && data.state !== "report_sent" && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
+              <div ref={canReschedule ? focusReport : undefined} id={canReschedule ? "report" : undefined} className="scroll-mt-28 rounded-xl border border-border bg-card p-4 mb-6 text-left">
                 <p className="text-foreground font-semibold mb-1">Your cleaning is complete.</p>
                 <p className="text-sm text-muted-foreground">
                   We&apos;re preparing your photo report. Your review period has not started —
@@ -1397,28 +1390,65 @@ const Visit = () => {
 
 
             {rows.length > 0 && !["confirmed", "report_sent", "issue_open", "approved", "paid", "payment_issue", "payment_unknown", "waived", "refunded"].includes(data.state) && (
-              <div className="rounded-xl border border-border bg-card p-4 text-left mb-6">
+              <div className="rounded-xl border border-border bg-card p-4 text-left mb-4">
                 {bookingDetails}
               </div>
             )}
 
 
             {data.cleaner && data.state === "awaiting_confirmation" && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6">
+              <div className="mb-4">
                 {cleanerProfile}
               </div>
             )}
 
-            {(data.state !== "report_sent" && data.state !== "issue_open" && data.state !== "approved" && data.state !== "paid" && data.state !== "payment_issue" && data.state !== "payment_unknown" && data.state !== "waived" && data.state !== "refunded") && (
-              <section ref={focusReport} id="report" className="scroll-mt-28 rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-2">Cleaning report</h2>
-                <p className="text-sm text-foreground">Your photos and checklist will appear here after your cleaning.</p>
+            {canReschedule && (
+              <section id="choose-date" aria-label="Choose a new date" tabIndex={-1} ref={focusDateOptions} className="scroll-mt-28">
+                {data.state === "date_declined" && availableAltDates.length > 0 && (
+                  <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
+                    <h2 className="font-heading text-lg font-bold mb-3">Pick one of these dates instead</h2>
+                    <div className="flex flex-wrap gap-2">
+                      {availableAltDates.map((d) => (
+                        <Button key={d} variant="hero" disabled={busy} onClick={() => void post({ action: "accept_alt_date", date: d })}>
+                          {fmtDateUS(d)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <details className="border-t border-border pb-1 text-left open:rounded-xl open:border open:bg-card open:px-4 open:mb-4" open={data.state === "date_passed" || data.state === "date_declined" || !!data.proposed_pending || window.location.hash === "#choose-date"}>
+                  <summary className="cursor-pointer font-semibold py-3">Need a different date?</summary>
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <input
+                      type="date"
+                      value={proposed}
+                      min={tomorrowET}
+                      onChange={(e) => setProposed(e.target.value)}
+                      className="w-full min-w-0 rounded-xl border border-border bg-background p-3 text-base sm:flex-1"
+                      aria-label="Propose a new date"
+                    />
+                    <Button variant="outline" disabled={busy || !proposed} onClick={() => requestProposedDate()}>
+                      Request this date
+                    </Button>
+                  </div>
+                  <p className="text-base text-muted-foreground mt-2 mb-4">
+                    {data.state === "date_passed"
+                      ? "Your old date has already passed — pick any future date and we'll confirm it within one business day."
+                      : "We confirm or offer the closest alternative within one business day. Your old date stays until the new one is confirmed."}
+                  </p>
+                  {data.proposed_pending && data.proposed_date && (
+                    <p className="text-sm mt-3" role="status">
+                      You asked for <strong>{fmtDateUS(data.proposed_date)}</strong> — we&apos;re checking it.
+                      {b.confirmed_date ? <> Your confirmed date {fmtDateUS(b.confirmed_date)} stays until the new one is confirmed.</> : " Your request stays as it is until the new date is confirmed."}
+                    </p>
+                  )}
+                </details>
               </section>
             )}
 
             {(data.state === "confirmed" || data.state === "awaiting_confirmation") && (
-              <details className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <summary className="cursor-pointer font-semibold">Before your visit</summary>
+              <details className="border-t border-border pb-1 text-left">
+                <summary className="cursor-pointer py-3 font-semibold">Before your visit</summary>
                 <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-foreground">
                   <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
                   <li>Secure pets, or add a note in Home entry about where they&apos;ll be.</li>
@@ -1427,14 +1457,13 @@ const Visit = () => {
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
                   If entry fails, we re-check your instructions, contact you and wait before we count the visit as missed.
-                  You can meet your cleaner in person — no code needed.
                 </p>
               </details>
             )}
 
             {manageable && (data.state !== "confirmed" || !data.entry_available) && (
-              <details open={data.entry_choice?.method === "decide_later"} className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
-                <summary className="cursor-pointer font-semibold">Entry</summary>
+              <details open={data.entry_choice?.method === "decide_later"} className="border-t border-border pb-1 text-left">
+                <summary className="cursor-pointer py-3 font-semibold">Entry</summary>
                 {data.state === "confirmed" ? (
                   <p className="text-sm text-foreground">You&apos;ll arrange entry here once your cleaner is assigned. You don&apos;t need to share any entry details before then.</p>
                 ) : (
@@ -1446,7 +1475,7 @@ const Visit = () => {
               </details>
             )}
             {manageable && (
-              <details className="rounded-xl border border-border bg-card text-left mb-3 px-4">
+              <details className="border-t border-border pb-1 text-left">
                 <summary className="cursor-pointer font-semibold py-3">Photo preferences</summary>
                 <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">
                   Rooms you&apos;d rather we skip in photos (optional) — e.g. kids&apos; bedrooms.
@@ -1473,52 +1502,8 @@ const Visit = () => {
               </details>
             )}
 
-            {canReschedule && (
-              <section id="choose-date" aria-label="Choose a new date" tabIndex={-1} ref={focusDateOptions} className="scroll-mt-28">
-                {data.state === "date_declined" && availableAltDates.length > 0 && (
-                  <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                    <h2 className="font-heading text-lg font-bold mb-3">Pick one of these dates instead</h2>
-                    <div className="flex flex-wrap gap-2">
-                      {availableAltDates.map((d) => (
-                        <Button key={d} variant="hero" disabled={busy} onClick={() => void post({ action: "accept_alt_date", date: d })}>
-                          {fmtDateUS(d)}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <details className="rounded-xl border border-border bg-card px-4 mb-3 text-left" open={data.state === "date_passed" || data.state === "date_declined" || !!data.proposed_pending || window.location.hash === "#choose-date"}>
-                  <summary className="cursor-pointer font-semibold py-3">Need a different date?</summary>
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    <input
-                      type="date"
-                      value={proposed}
-                      min={tomorrowET}
-                      onChange={(e) => setProposed(e.target.value)}
-                      className="rounded-xl border border-border bg-background p-3 text-sm"
-                      aria-label="Propose a new date"
-                    />
-                    <Button variant="outline" disabled={busy || !proposed} onClick={() => requestProposedDate()}>
-                      Request this date
-                    </Button>
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-2 mb-4">
-                    {data.state === "date_passed"
-                      ? "Your old date has already passed — pick any future date and we'll confirm it within one business day."
-                      : "We confirm or offer the closest alternative within one business day. Your old date stays until the new one is confirmed."}
-                  </p>
-                  {data.proposed_pending && data.proposed_date && (
-                    <p className="text-sm mt-3" role="status">
-                      You asked for <strong>{fmtDateUS(data.proposed_date)}</strong> — we&apos;re checking it.
-                      {b.confirmed_date ? <> Your confirmed date {fmtDateUS(b.confirmed_date)} stays until the new one is confirmed.</> : " Your request stays as it is until the new date is confirmed."}
-                    </p>
-                  )}
-                </details>
-              </section>
-            )}
-
             {canCancel && (
-              <div className="mb-4 text-left">
+              <div className="mb-2 border-t border-border pt-1 text-left">
                 {reviewedCancelFee === null ? (
                   <Button variant="link" className="px-1" disabled={busy} onClick={() => { setReviewedCancelFee(fee); setError(""); }}>
                     Cancel options…
@@ -1555,6 +1540,12 @@ const Visit = () => {
               </div>
             )}
 
+            {canReschedule && !data.report_preparing && (
+              <section ref={focusReport} id="report" className="scroll-mt-28 border-t border-border py-3 text-left">
+                <h2 className="font-semibold">Cleaning report</h2>
+                <p className="text-base text-muted-foreground">Your photos and checklist will appear here after your cleaning.</p>
+              </section>
+            )}
             {error && <p className="text-sm text-destructive mb-4 text-center" role="alert">{error}</p>}
             {data.state !== "cancelled" && (
               <details className="mt-3 border-t border-border text-left">
