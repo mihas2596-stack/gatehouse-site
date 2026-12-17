@@ -38,11 +38,12 @@ const Layout = () => {
               footer's background instead of a bare band of page
               background below it. */}
           {isMarketingRoute(pathname) && (
-            <div aria-hidden="true" className="md:hidden h-20" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} />
+            <div aria-hidden="true" className="mobile-cta-space md:hidden h-20" style={{ paddingBottom: "env(safe-area-inset-bottom)" }} />
           )}
         </Footer>
       )}
-      <MobileStickyCTA />
+      {/* These pages already have price actions at each decision point. */}
+      {pathname !== "/" && pathname !== "/services" && <MobileStickyCTA />}
     </div>
   );
 };

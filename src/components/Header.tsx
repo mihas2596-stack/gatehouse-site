@@ -223,11 +223,11 @@ const Header = () => {
           ))}
         </nav>
 
-        <div className="hidden nav:flex items-center gap-3">
-          <Button variant="hero" size="sm" asChild>
+        {location.pathname !== "/" && (
+          <Button variant="hero" size="sm" className="hidden nav:inline-flex" asChild>
             <Link to="/quote">See My Price</Link>
           </Button>
-        </div>
+        )}
 
         <div className="flex nav:hidden items-center gap-2">
           <button

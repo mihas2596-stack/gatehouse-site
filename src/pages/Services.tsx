@@ -27,7 +27,7 @@ const alsoAvailable: ServiceCard[] = [
     icon: Sparkles,
     title: "One-time clean",
     link: "/quote?service=standard&frequency=onetime",
-    desc: "A single thorough refresh that dusts, vacuums, mops, and cleans bathrooms and kitchens throughout your home.",
+    desc: "Dusting, vacuuming, mopping, and a thorough kitchen and bathroom clean.",
   },
   {
     icon: Home,
@@ -58,11 +58,10 @@ const Services = () => {
         url="https://gatehousehomecleaning.com/services"
       />
       {/* Hero */}
-      <section className="py-10 md:py-12 bg-warm-gradient">
+      <section className="pt-6 md:pt-10">
         <div className="container text-center max-w-3xl">
-          <p className="font-script text-xl text-golden mb-2">Our Services</p>
           <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">
-            House Cleaning for <span className="text-gradient-gold">North Atlanta Homes</span>
+            Choose your cleaning service
           </h1>
         </div>
       </section>
@@ -75,13 +74,13 @@ const Services = () => {
         </div>
       )}
 
-      <section className="py-8">
+      <section className="pt-2 pb-7">
         <div className="container max-w-5xl grid grid-cols-1 md:grid-cols-2 gap-5">
           {[alsoAvailable[1], mainService, alsoAvailable[0], alsoAvailable[2]].map((service, index) => (
-            <article key={service.title} className="rounded-2xl border border-border bg-card p-6 shadow-warm flex flex-col">
+            <article key={service.title} className="rounded-2xl border border-border bg-card p-4 sm:p-6 flex flex-col">
               <h2 className="font-heading text-2xl font-bold mb-3">{service.title}</h2>
-              <p className="mb-4">{service.desc}</p>
-              <p className="font-semibold mb-4">{testPricing && (<span className="mr-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-amber-900">Test price</span>)}From {fmtPrice(disp([PRICES.standardOnetime.S, PRICES.recurring.S, PRICES.deep.S, PRICES.moveinout.S][index]))} per visit — your exact price depends on bedrooms and bathrooms.</p>
+              <p className="mb-2">{service.desc}</p>
+              <p className="text-base text-muted-foreground mb-4">{testPricing && (<span className="mr-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold uppercase tracking-wide text-amber-900">Test price</span>)}From {fmtPrice(disp([PRICES.standardOnetime.S, PRICES.recurring.S, PRICES.deep.S, PRICES.moveinout.S][index]))} per visit — your exact price depends on bedrooms and bathrooms.</p>
               <Button asChild variant="hero" size="lg" className="mt-auto"><Link to={service.link} data-main-cta>See your price</Link></Button>
             </article>
           ))}

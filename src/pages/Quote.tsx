@@ -740,39 +740,25 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         description="See your cleaning price online before sharing your contact details, then request a visit."
         url="https://gatehousehomecleaning.com/quote"
       />
-      <section className={`${step === 1 ? "py-3 sm:py-4" : "py-4"} md:py-6 bg-warm-gradient`}>
-        <div className="container max-w-3xl text-center">
-          <h1 id="quote-step-1-heading" tabIndex={-1} className={`font-heading text-3xl md:text-[44px] font-bold ${step === 1 ? "mb-2 sm:mb-3" : "mb-3"} scroll-mt-24 outline-none`}>
-            {step === 1 ? "See your cleaning price" : "Request a visit"}
-          </h1>
-          <p className={`text-muted-foreground ${step === 1 ? "text-base sm:text-lg" : "text-lg"}`}>
-            {step === 1
-              ? "No email or card needed to see your price."
-              : "Choose your preferred date. We’ll confirm availability by email."}
-          </p>
-          <div className={`${step === 1 ? "mt-3 sm:mt-5" : "mt-5"} max-w-md mx-auto`}>
-            <p className="text-center text-sm font-semibold" aria-current="step">
-              Step {step} of 2 · {step === 1 ? "Your home & price" : "Your visit"}
-            </p>
-            <div
-              className="mt-2 flex gap-1.5"
-              role="progressbar"
-              aria-valuemin={1}
-              aria-valuemax={2}
-              aria-valuenow={step}
-              aria-label="Booking progress"
-            >
-              {[1, 2].map((n) => (
-                <span key={n} className={`h-1.5 flex-1 rounded-full ${n <= step ? "bg-primary" : "bg-border"}`} aria-hidden="true" />
-              ))}
+      <section className="container max-w-4xl pb-10 pt-3 sm:pt-6">
+        <div className="mb-4 sm:mb-5">
+          <div className="flex items-center gap-3 text-sm font-semibold text-muted-foreground">
+            <span aria-current="step">Step {step} of 2</span>
+            <div className="flex w-20 gap-1" role="progressbar" aria-valuemin={1} aria-valuemax={2}
+              aria-valuenow={step} aria-label="Booking progress">
+              {[1, 2].map(n => <span key={n} aria-hidden="true"
+                className={`h-1.5 flex-1 rounded-full ${n <= step ? "bg-primary" : "bg-border"}`} />)}
             </div>
+            {step === 2 && <Button variant="link" type="button" className="ml-auto min-h-11 px-0" disabled={isSubmitting} onClick={backToPrice}>Back to price</Button>}
           </div>
+          <h1 id={`quote-step-${step}-heading`} tabIndex={-1} className="mt-1 font-heading text-3xl font-bold text-sage-foreground sm:text-4xl scroll-mt-24 outline-none">
+            {step === 1 ? "See your cleaning price" : "Your visit"}
+          </h1>
+          <p className="mt-1 text-base text-muted-foreground">
+            {step === 1 ? "No email or card needed to see your price." : "Choose your preferred date. We’ll confirm availability by email."}
+          </p>
         </div>
-      </section>
-
-      <section className="pt-2 pb-12 md:pt-4 md:pb-16">
-        <div className="container max-w-3xl">
-          <div className={`bg-card rounded-2xl ${step === 1 ? "p-4" : "p-6"} sm:p-8 md:p-10 shadow-warm-lg`}>
+        <div className="rounded-2xl border border-border bg-card p-3 sm:p-6 md:p-7">
             {testMode && (
               <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
                 Test booking: prices on this page are reduced for a payment test.
@@ -786,9 +772,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
             {step === 1 && (<>
 
-            <div className="grid grid-cols-2 gap-3 sm:gap-5">
-              <div className="col-span-2">
-                <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code (service area check)</label>
+            <div className="grid grid-cols-2 items-end gap-3 sm:items-start sm:grid-cols-[1.35fr_1fr_1fr] sm:gap-4">
+              <div className="col-span-2 sm:col-span-1">
+                <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code<span className="sr-only"> (service area check)</span></label>
                 <input
                   id="q-zip"
                   type="text"
@@ -808,7 +794,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     zipOutOfArea ? "border-destructive" : "border-border"
                   }`}
                 />
-                <p id="zip-msg" className="mt-2 text-sm" role={zipOutOfArea || step1ZipError ? "alert" : undefined}>
+                <p id="zip-msg" className="mt-1 text-sm empty:hidden" role={zipOutOfArea || step1ZipError ? "alert" : undefined}>
                   {step1ZipError && <span className="text-destructive">{step1ZipError}</span>}
                   {!step1ZipError && zipPartial && <span className="text-muted-foreground">Enter a 5-digit ZIP code, e.g. 30518.</span>}
                   {zipInArea && <span className="text-foreground">We clean homes in {zip}.</span>}
@@ -877,7 +863,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>
             </details>
             {service === "standard" && (
-              <fieldset className="mt-3 min-w-0 sm:mt-5">
+              <fieldset className="mt-3 min-w-0">
                 <legend className="mb-1.5 text-base font-semibold sm:mb-2">How often</legend>
                 <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-2 sm:grid-cols-2 sm:gap-3">
                   {FREQUENCY_OPTIONS.map(({ key, label }) => (
@@ -903,85 +889,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </div>
               </fieldset>
             )}
-            {/* Result */}
-            {!zipOutOfArea && <div className="mt-3 rounded-xl border border-border bg-background p-3 text-center sm:mt-4 sm:p-6" role="region" aria-label="Your price" aria-live="polite">
-              {!zipInArea ? (
-                <p className="text-base text-foreground">Enter your ZIP code to see your price.</p>
-              ) : tier === null ? (
-                <>
-                  <p className="font-heading text-2xl font-bold text-primary">Request a custom quote</p>
-                  <p className="text-sm text-muted-foreground mt-2">Homes with 6+ bedrooms or 6+ full bathrooms get a custom quote.</p>
-                </>
-              ) : (
-                <>
-                  <p className="mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · Per visit</p>
-                  {service !== "standard" ? (
-                    // Deep and move-in/out: one total, oven/fridge/cabinets included.
-                    <>
-                      <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                        {fmt$(oneTimeTotal ?? 0)}
-                      </p>
-                    </>
-                  ) : breakdown ? (
-                    <div className="flex flex-col items-center gap-1">
-                      {isRecurring ? (
-                        <>
-                          <p className="font-heading text-2xl font-bold leading-tight text-primary sm:text-[2rem]">
-                            First visit: {fmt$(breakdown.first_total)}
-                          </p>
-                          <p className="text-lg font-semibold text-foreground sm:mt-2 sm:text-xl">
-                            Then {fmt$(breakdown.recurring_total)} per visit
-                          </p>
-                        </>
-                      ) : (
-                        <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                          {fmt$(breakdown.first_total)}
-                        </p>
-                      )}
-                    </div>
-                  ) : null}
-                </>
-              )}
-              {/* The cap notice belongs next to a shown capped price
-                  only (audit 17.11): before a ZIP is entered — or for
-                  an out-of-area ZIP — no price is shown, so the notice
-                  must not appear either. */}
-              {showPrice && priceBlockAddons.length > 0 && (
-                <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-sm text-muted-foreground">
-                  {priceBlockAddons.map((item) => <li key={item}>{item}</li>)}
-                </ul>
-              )}
-              {extrasResetNotice && isRecurring && <p className="mt-2 text-sm" role="status">Your one-time add-ons were removed. Choose any add-ons you want on every visit.</p>}
-              {showPrice && capNote}
-
-              {showPrice && <p className="mt-2 border-t border-border pt-2 text-lg font-bold text-sage-foreground sm:mt-4 sm:pt-3 sm:text-xl">Due today: $0</p>}
-              {zipInArea && <Button
-                type="button"
-                variant="hero"
-                size="xl"
-                onClick={goToStep2}
-                className="mt-2 w-full sm:mt-5 sm:w-auto"
-              >
-                {isLargeHome ? "Continue to custom quote" : "Choose a date"}
-              </Button>}
-              {showPrice && <p className="text-sm text-muted-foreground mt-3">Your price is locked in when you send your request.</p>}
-              {zipInArea && <p className="mt-2 text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>}
-            </div>}
-            {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
-            {includedAddons.length > 0 && (
-              <p className="mt-2 text-sm">Included in your price: inside the oven, fridge, and cabinets.</p>
-            )}
-
             {/* Add-ons — collapsed by default so the price form stays short. */}
             <div className="mt-2">
               <button
                 type="button"
                 aria-expanded={extrasOpen}
                 onClick={() => setExtrasOpen((v) => !v)}
-                className="min-h-[44px] rounded-lg border border-border bg-background px-4 py-2 text-sm font-semibold text-foreground"
+                className="min-h-11 w-full py-2 text-left text-sm font-semibold text-primary"
               >
-                Add extras (optional) — {extrasAndBaths || "None selected"}
-                <span className="block text-left font-normal text-muted-foreground">Half bathrooms and add-ons</span>
+                <span aria-hidden="true" className="mr-2">{extrasOpen ? "−" : "+"}</span>
+                Add extras (optional)<span className={extrasAndBaths ? "font-normal text-foreground" : "sr-only"}> — {extrasAndBaths || "None selected"}</span>
+                {!extrasAndBaths && <span className="block pl-5 font-normal text-muted-foreground sm:ml-2 sm:inline sm:pl-0">Half bathrooms and add-ons</span>}
               </button>
               {extrasOpen && (<div className="flex flex-col gap-3 mt-1">
               <div>
@@ -1036,6 +954,83 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>)}
             </div>
 
+            {/* Result */}
+            {!zipOutOfArea && <div className="mt-1 rounded-xl bg-background p-3 text-center sm:p-5" role="region" aria-label="Your price" aria-live="polite">
+              <div className={zipInArea ? "grid items-center gap-2 sm:grid-cols-2 sm:gap-x-6 sm:text-left" : ""}>
+                <div>
+                  <div className={showPrice && !isRecurring ? "max-sm:grid max-sm:grid-cols-2 max-sm:items-center" : ""}>
+                    {!zipInArea ? (
+                      <p className="text-base text-foreground">Enter your ZIP code to see your price.</p>
+                    ) : tier === null ? (
+                      <>
+                        <p className="font-heading text-2xl font-bold text-primary">Request a custom quote</p>
+                        <p className="text-sm text-muted-foreground mt-2">Homes with 6+ bedrooms or 6+ full bathrooms get a custom quote.</p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="col-span-2 mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · Per visit</p>
+                        {service !== "standard" ? (
+                          // Deep and move-in/out: one total, oven/fridge/cabinets included.
+                          <>
+                            <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
+                              {fmt$(oneTimeTotal ?? 0)}
+                            </p>
+                          </>
+                        ) : breakdown ? (
+                          <div className="flex flex-col items-center gap-1 sm:items-start">
+                            {isRecurring ? (
+                              <>
+                                <p className="font-heading text-2xl font-bold leading-tight text-primary sm:text-[2rem]">
+                                  First visit: {fmt$(breakdown.first_total)}
+                                </p>
+                                <p className="text-lg font-semibold text-foreground sm:mt-2 sm:text-xl">
+                                  Then {fmt$(breakdown.recurring_total)} per visit
+                                </p>
+                              </>
+                            ) : (
+                              <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
+                                {fmt$(breakdown.first_total)}
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                    {showPrice && <p className="mt-1 text-base font-semibold text-sage-foreground">Due today: $0</p>}
+                  </div>
+                  {/* The cap notice belongs next to a shown capped price
+                      only (audit 17.11): before a ZIP is entered — or for
+                      an out-of-area ZIP — no price is shown, so the notice
+                      must not appear either. */}
+                  {showPrice && priceBlockAddons.length > 0 && (
+                    <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-sm text-muted-foreground">
+                      {priceBlockAddons.map((item) => <li key={item}>{item}</li>)}
+                    </ul>
+                  )}
+                  {extrasResetNotice && isRecurring && <p className="mt-2 text-sm" role="status">Your one-time add-ons were removed. Choose any add-ons you want on every visit.</p>}
+                  {showPrice && capNote}
+
+                </div>
+                {zipInArea && <div>
+                  <Button
+                    type="button"
+                    variant="hero"
+                    size="xl"
+                    onClick={goToStep2}
+                    className="w-full whitespace-normal px-3"
+                  >
+                    {isLargeHome ? "Continue to custom quote" : "Choose a date"}
+                  </Button>
+                  <p className="mt-2 text-center text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
+                </div>}
+              </div>
+              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">Your price is locked in when you send your request.</p>}
+            </div>}
+            {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
+            {includedAddons.length > 0 && (
+              <p className="mt-2 text-sm">Included in your price: inside the oven, fridge, and cabinets.</p>
+            )}
+
             </>)}
 
              {/* BOOKING REQUEST STEP */}
@@ -1043,13 +1038,12 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               id="booking-request"
               onSubmit={handleBookingSubmit}
               noValidate
-               className="mt-2 scroll-mt-16 pb-20 md:scroll-mt-28 md:pb-0"
+              className="scroll-mt-24"
             >
               {step === 2 && (<fieldset disabled={isSubmitting} className="min-w-0">
-                <h2 id="quote-step-2-heading" tabIndex={-1} className="font-heading text-2xl font-bold mb-2 scroll-mt-24 outline-none">Your visit</h2>
-              <p className="text-sm text-muted-foreground mb-2">Fields marked * are required.</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div className="min-w-0">
+              <p className="text-sm text-muted-foreground mb-3">Fields marked * are required.</p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-4">
+                <div className="min-w-0 sm:col-span-2">
                   <label htmlFor="b-date" className="block text-sm font-medium mb-1.5">Preferred date *</label>
                   <input
                     id="b-date" name="date" type="date" lang="en-US" min={minDate} ref={refs.date}
@@ -1063,8 +1057,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
                 </div>
-                <h3 className="font-heading text-base font-bold md:col-span-2">Contact details</h3>
-                <div>
+                <h2 className="mt-2 border-t border-border pt-4 font-heading text-xl font-bold sm:col-span-2">Contact details</h2>
+                <div className="sm:col-span-2">
                   <label htmlFor="b-name" className="block text-sm font-medium mb-1.5">Your name *</label>
                   <input
                     id="b-name" name="name" type="text" ref={refs.name} required autoComplete="name"
@@ -1104,8 +1098,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
                   <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Entering your number doesn’t sign you up for texts."}</p>
                 </div>
-                <h3 className="font-heading text-base font-bold mb-2 md:col-span-2">Your home address</h3>
-                <div>
+                <h2 className="mt-2 border-t border-border pt-4 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
+                <div className="sm:col-span-2">
                   <label htmlFor="b-address" className="block text-sm font-medium mb-1.5">Street address *</label>
                   <input
                     id="b-address" name="address" type="text" ref={refs.address} required autoComplete="street-address" maxLength={200}
@@ -1116,7 +1110,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   />
                   {bookingErrors.address && <p id="b-address-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.address}</p>}
                 </div>
-                <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div className="sm:col-span-2 grid grid-cols-[minmax(0,1fr)_5rem] gap-3 sm:grid-cols-[minmax(0,1fr)_6rem_minmax(0,1fr)] sm:gap-5">
                   <div>
                     <label htmlFor="b-city" className="block text-sm font-medium mb-1.5">City *</label>
                     <input
@@ -1139,8 +1133,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                     {bookingErrors.state && <p id="b-state-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.state}</p>}
                   </div>
-                  <details className="rounded-lg">
-                    <summary className="cursor-pointer text-sm font-medium text-foreground min-h-[44px] flex items-center">Apartment / unit (optional)</summary>
+                  <details className="col-span-2 sm:col-span-1 sm:self-end" open={!!booking.apt || undefined}>
+                    <summary className="cursor-pointer py-2 text-sm font-medium text-primary min-h-[44px] underline">Apartment / unit (optional)</summary>
                     <input
                       id="b-apt" name="apt" type="text" autoComplete="address-line2" aria-label="Apartment / unit (optional)"
                       value={booking.apt} onChange={handleBookingChange}
@@ -1149,9 +1143,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                   </details>
                 </div>
-                <p className="text-sm text-muted-foreground md:col-span-2">Add access, parking, and other instructions on your private visit page after confirmation.</p>
+                <p className="text-sm text-muted-foreground sm:col-span-2">Add access, parking, and other instructions on your private visit page after confirmation.</p>
               </div>
-              <h3 className="mt-5 font-heading text-base font-bold mb-2">Your private photo report</h3>
+              <h2 className="mt-5 border-t border-border pt-4 font-heading text-xl font-bold mb-2">Your private photo report</h2>
               <p className="mb-3 text-sm">You can exclude rooms from photos on your visit page before cleaning.</p>
               <div className="flex items-start gap-3">
                 <input
@@ -1169,8 +1163,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               {bookingErrors.photoConsent && <p id="b-photo-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.photoConsent}</p>}
               <div hidden aria-hidden="true"><label htmlFor="b-website">Leave this empty</label><input id="b-website" name="website" tabIndex={-1} autoComplete="off" value={booking.website} onChange={handleBookingChange} /></div>
               {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : (
-                <div className="mt-5 text-sm leading-relaxed">
-                  <h3 className="font-heading text-base font-bold">When you pay</h3>
+                <div className="mt-5 border-t border-border pt-4 text-sm leading-relaxed">
+                  <h2 className="mb-2 font-heading text-xl font-bold">When you pay</h2>
                   <p>After cleaning, you have 24 hours to approve your report or report an issue. If you don’t approve or report an issue, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
                 </div>
               )}
@@ -1192,9 +1186,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
               <p className="mt-2 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
               <div className="mt-6 rounded-xl border border-border bg-background p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="font-heading text-lg font-bold">Your request</h3>
-                  <Button variant="link" type="button" className="min-h-[44px]" onClick={backToPrice}>Back to price</Button>
+                <div className="mb-2">
+                  <h2 className="font-heading text-xl font-bold">Your request</h2>
                 </div>
                 <p className="text-sm">{serviceAndFrequency}</p>
                 <p className="text-sm">{homeSummary} · ZIP {zip}</p>
@@ -1215,7 +1208,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                     <span>{smsDisclosure.label}</span>
                   </label>
-                  <p id="b-sms-details" className="mt-2 pl-8 text-sm leading-relaxed text-muted-foreground">
+                  <p id="b-sms-details" className="mt-2 text-sm leading-normal text-muted-foreground sm:pl-8">
                     {smsDisclosure.details}{" "}
                     <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.privacy}</a>
                     {" "}and{" "}
@@ -1236,7 +1229,6 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </fieldset>)}
             </form>
-          </div>
         </div>
       </section>
 

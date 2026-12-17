@@ -318,7 +318,8 @@
    iPhones with a home indicator also clear; requires viewport-fit=cover (set
    on the <meta name="viewport"> in index.html).
 ============================================================================ */
-@media (max-width: 768px) {
+body:not(:has(nav[aria-label="Quick action"])) .mobile-cta-space { display: none; }
+@media (max-width: 767px) {
   /* LB-38: reserve room for the mobile sticky bar ONLY when it is
      actually mounted — it renders on marketing routes only
      (MobileStickyCTA returns null on funnel/account pages). Pages

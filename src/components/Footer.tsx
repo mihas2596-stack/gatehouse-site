@@ -1,14 +1,15 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { Mail, MapPin, Phone } from "lucide-react";
 
 const cities = ["Sugar Hill", "Suwanee", "Buford", "Duluth", "Johns Creek", "Alpharetta", "Roswell"];
 
 const Footer = ({ children }: { children?: ReactNode }) => {
+  const home = useLocation().pathname === "/";
   return (
     <footer className="bg-secondary text-[#3D2B1F]">
-      <div className="container pt-8 pb-10 md:py-14">
-        <div className="grid grid-cols-1 gap-8 md:grid-cols-2 md:gap-12">
+      <div className="container py-6 md:py-9">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-8">
           <div>
             <span className="font-script text-3xl text-[#6B3A1F] font-bold block leading-none">
               Gatehouse Home Cleaning
@@ -19,12 +20,12 @@ const Footer = ({ children }: { children?: ReactNode }) => {
             >
               North Atlanta, GA
             </span>
-            <p className="mt-4 text-[#3D2B1F] text-sm leading-relaxed">
+            {!home && <p className="mt-4 text-[#3D2B1F] text-sm leading-relaxed">
               House cleaning with a clear price and a private photo report. One-time and every-other-week visits, confirmed with you.
-            </p>
+            </p>}
           </div>
 
-          <div className="flex flex-col gap-3 text-sm md:items-start">
+          <div className="flex flex-col gap-0 text-sm md:items-start md:gap-3">
             <a href="mailto:hello@gatehousehomecleaning.com" className="flex min-h-[44px] items-center gap-2 text-[#3D2B1F] hover:text-[#5C3D2E] transition-colors font-medium break-all md:min-h-0">
               <Mail className="w-4 h-4 text-[#3D2B1F]" />
               hello@gatehousehomecleaning.com
@@ -33,18 +34,18 @@ const Footer = ({ children }: { children?: ReactNode }) => {
               <Phone className="w-4 h-4 text-[#3D2B1F]" />
               (770) 525-8599
             </a>
-            <div className="flex items-start gap-2 text-[#3D2B1F] font-medium">
+            {!home && <div className="flex items-start gap-2 text-[#3D2B1F] font-medium">
               <MapPin className="w-4 h-4 text-[#3D2B1F] mt-0.5 shrink-0" />
               <span>{cities.join(" · ")}</span>
-            </div>
+            </div>}
           </div>
         </div>
 
-        <div className="border-t border-[#3D2B1F]/20 mt-8 pt-6 md:mt-10 md:pt-6 flex flex-col md:flex-row items-center justify-between gap-3">
+        <div className="border-t border-[#3D2B1F]/20 mt-4 pt-4 md:mt-6 flex flex-col-reverse lg:flex-row items-center justify-between gap-3">
           <p className="text-[#3D2B1F]/75 text-sm">
             &copy; {new Date().getFullYear()} Gatehouse Home Cleaning. All rights reserved.
           </p>
-          <nav aria-label="Footer navigation" className="flex flex-wrap justify-center items-center gap-x-4 gap-y-1">
+          <nav aria-label="Footer navigation" className="grid w-full grid-cols-2 gap-x-3 sm:flex sm:w-auto sm:flex-wrap sm:justify-center sm:items-center sm:gap-x-4">
             <Link to="/about" className="inline-flex min-h-[44px] items-center text-sm">About Gatehouse</Link>
             <Link to="/services" className="inline-flex min-h-[44px] items-center text-sm">Services</Link>
             <Link to="/areas" className="inline-flex min-h-[44px] items-center text-sm">Areas we serve</Link>
