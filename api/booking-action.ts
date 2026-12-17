@@ -1,5 +1,5 @@
 import { loadQuoNotices } from "./_quo_owner.js";
-import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
+import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
@@ -1012,7 +1012,7 @@ function validateRecleanDate(
 
   let deadline = opened + 72 * 3600 * 1000;
   const version = latestEvent(events, "visit_created")?.detail?.["terms_version"];
-  if (version === RECLEAN_TERMS_VERSION) {
+  if (RECLEAN_TERMS_VERSIONS.some((revision) => version === revision)) {
     // Use a UTC calendar to count Atlanta dates across weekends and DST changes.
     const day = new Date(todayInNewYork(opened) + "T00:00:00Z");
     let remaining = 3;

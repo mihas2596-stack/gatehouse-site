@@ -45,8 +45,11 @@ describe("sample report copy (group 1d)", () => {
     expect(screen.getByText("In a real report, approving charges your saved card.")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Reset demo" }));
     fireEvent.click(screen.getByRole("button", { name: "Report an issue (demo)" }));
+    expect(screen.getByText(/Opening the form doesn’t pause payment/)).toBeVisible();
+    expect(screen.queryByText(/automatic payment is paused/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send issue (demo)" }));
     expect(screen.getByText("Demo only — no payment was taken.")).toBeVisible();
-    expect(screen.getByText(/flagging an issue blocks the automatic charge for that visit/)).toBeVisible();
+    expect(screen.getByText(/Once we receive your issue, automatic payment is paused for that visit/)).toBeVisible();
     expect(request).not.toHaveBeenCalled();
   });
 });

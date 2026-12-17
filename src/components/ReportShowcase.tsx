@@ -4,7 +4,7 @@ import { CheckCircle2, Circle, ThumbsUp, Flag, RotateCcw, ChevronDown } from "lu
 import { Button } from "@/components/ui/button";
 import bedroomPhoto from "@/assets/hero-real-bedroom.webp";
 
-type DemoState = "idle" | "approved" | "issue";
+type DemoState = "idle" | "approved" | "draft" | "issue";
 
 type DemoCheck = { label: string; done: boolean; note?: string };
 
@@ -127,7 +127,7 @@ const ReportShowcase = () => {
                         size="lg"
                         variant="outline"
                         className="min-h-[48px] flex-1 rounded-full"
-                        onClick={() => setState("issue")}
+                        onClick={() => setState("draft")}
                       >
                         <Flag className="h-4 w-4" aria-hidden="true" /> Report an issue (demo)
                       </Button>
@@ -150,6 +150,15 @@ const ReportShowcase = () => {
                   </div>
                 )}
 
+                {state === "draft" && (
+                  <div className="mt-4 rounded-lg bg-peach/40 p-4 text-center">
+                    <p className="font-semibold">Sample issue: The kitchen counter needs attention.</p>
+                    <p className="my-3 text-sm">Opening the form doesn’t pause payment. Send your message and wait for confirmation.</p>
+                    <Button onClick={() => setState("issue")}>Send issue (demo)</Button>
+                    <Button variant="link" onClick={() => setState("idle")}>Back</Button>
+                  </div>
+                )}
+
                 {state === "issue" && (
                   <div className="mt-4 rounded-lg bg-peach/40 p-4 text-center">
                     <Flag className="mx-auto h-5 w-5 text-primary" aria-hidden="true" />
@@ -157,7 +166,7 @@ const ReportShowcase = () => {
                       Demo only — no payment was taken.
                     </p>
                     <p className="mt-0.5 text-sm leading-snug text-muted-foreground">
-                      In a real report, flagging an issue blocks the automatic charge for that visit. {RECLEAN_PROMISE} After the fix, you approve the report again to pay — the automatic charge never resumes on its own.
+                      Once we receive your issue, automatic payment is paused for that visit. {RECLEAN_PROMISE} After the fix, you approve the report again to pay — the automatic charge never resumes on its own.
                     </p>
                     <button
                       type="button"

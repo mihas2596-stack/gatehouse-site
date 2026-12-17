@@ -1112,7 +1112,100 @@ it("records a complaint and flags an attachment over the API limit", async () =>
   expect(piCalls).toHaveLength(0);
 });
 
+it("shows the open damage window, then closes the issue form after both deadlines", async () => {
+  sentWorld();
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(now + 25 * 3600000);
+  expect((await RPGET()).body).toMatchObject({ issue_window_closed: false, review_elapsed: true });
+  clock.mockReturnValue(now + 80 * 3600000);
+  expect((await RPGET()).body).toMatchObject({ issue_window_closed: true, review_elapsed: true });
+  expect((await RP({ action: "issue", reason: "Missed sink" })).body.error).toBe("issue_window_expired");
+  expect(piCalls).toHaveLength(0);
+});
+
+it("acknowledges a paid concern immediately even if the receipt could not be sent", async () => {
+  sentWorld();
+  resendFail = true;
+  const view = await RPGET();
+  const paid = await RP({ action: "approve", seen_publication_id: view.body.publication_id });
+  expect(paid.body).toMatchObject({ state: "paid", receipt_sent: false });
+  expect((await RPGET()).body.receipt_sent).toBe(false);
+  resendFail = false;
+  const issue = await RP({ action: "issue", room: "Kitchen", reason: "Missed sink" });
+  expect(issue.body).toMatchObject({ state: "paid", postpay_issue: true });
+  expect((await RPGET()).body.postpay_issue).toBe(true);
+  expect(piCalls).toHaveLength(1);
+});
+
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("keeps the quoted amount from home to receipt with isolated booking and card fixtures", async () => {
+    const { browser, page, origin } = await mobileWorld();
+    const token = bt();
+    const requests: Row[] = [];
+    const date = nyDate(2);
+    try {
+      await page.route("**/api/send-contact-email", route => {
+        const order = route.request().postDataJSON();
+        requests.push(order);
+        return route.fulfill({ json: { ok: true, created: true, bt: token, server_first: order.price } });
+      });
+      await page.route("**/api/card-status?**", route => {
+        const saved = new URL(route.request().url()).searchParams.get("session_id") === "cs_test_fixture";
+        return route.fulfill({ json: { ok: true, status: saved ? "saved" : "ready", verified: saved,
+          booking: { first: "219", service: "Standard", date, has_card: saved ? "1" : "0", card_confirmed: saved ? "1" : "0" } } });
+      });
+      await page.route("**/api/create-checkout-session", route => route.fulfill({ json: {
+        ok: true, url: origin + "/save-card?saved=1&session_id=cs_test_fixture&bt=" + encodeURIComponent(token),
+      } }));
+      await page.goto(origin + "/");
+      await page.locator(".hero-section a[data-main-cta]").click();
+      await page.locator("#q-zip").fill("30024");
+      await page.getByRole("button", { name: "Choose a date" }).click();
+      for (const [id, value] of Object.entries({ date, name: "Casey Client", email: EMAIL, phone: "7705550100", address: "123 Example St", city: "Suwanee" })) {
+        await page.locator("#b-" + id).fill(value);
+      }
+      await page.locator("#b-photo").check();
+      await page.locator("#b-terms").check();
+      await page.getByRole("button", { name: "Send request" }).click();
+      await page.getByRole("button", { name: "Save my card with Stripe" }).click();
+      await page.getByText("Card saved. $0 charged today.").waitFor();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ reviewed_price_cents: 21900, terms_version: "2026-12-17", sms_consent: false });
+      expect(piCalls).toHaveLength(0);
+      const amount = requests[0].reviewed_price_cents;
+      rows = [baseRow({ amount_cents: amount, visit_date: date })];
+      customers = [baseCustomer({ gh_first_price_cents: String(amount), gh_date: date, gh_service: "Standard" })];
+      evts = [{ visit_id: ROW_ID, booking_id: BID, event: "card_confirmed", detail: { payment_method: "pm_scenario_1", brand: "visa", last4: "4242" }, created_at: new Date().toISOString() }];
+      expect((await BA({ action: "approve_request", booking_id: BID })).code).toBe(200);
+      const assignment = await BA({ action: "assign_confirm", booking_id: BID, cleaner_id: CLEANER_ID, confirmed_date: date, confirmed_window: "midday" });
+      expect(assignment.code).toBe(200);
+      await page.getByRole("link", { name: "Your visit", exact: true }).click();
+      await page.getByRole("button", { name: "Add entry instructions" }).click();
+      await page.getByLabel(/I’ll be home to let/).check();
+      await page.getByRole("button", { name: "Save entry choice" }).click();
+      await page.getByRole("button", { name: "Edit entry instructions" }).waitFor();
+      const visitTime = new Date(date + "T19:00:00Z");
+      await page.clock.setFixedTime(visitTime);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(visitTime);
+      const ct = new URL(String(assignment.body.url)).searchParams.get("ct");
+      expect((await CL({ ct, action: "submit", checklist: checklist() })).body.published).toBe(true);
+      const link = new URL(reportEmailLink);
+      await page.goto(origin + link.pathname + link.search + link.hash);
+      const pay = page.getByRole("button", { name: /Approve & pay.*219/i });
+      await pay.waitFor();
+      expect(piCalls).toHaveLength(0);
+      await pay.click();
+      await page.getByText(/Paid — thank you/).waitFor();
+      expect((await RPGET()).body).toMatchObject({ state: "paid", receipt_sent: true });
+      expect(piCalls.map(t => t.amount)).toEqual(["21900"]);
+    } finally {
+      vi.useRealTimers();
+      await browser.close();
+    }
+  }, 60000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("confirms lock-up only after the customer opts in", async () => {
     const ct = confirmedWorld();
     const { browser, page, origin } = await mobileWorld();
@@ -1134,7 +1227,8 @@ describe("mobile visit through the real handlers", () => {
       await away.check();
       await page.locator("#v-entry-secret").fill("test-only-entry");
       await fit();
-      await page.getByRole("button", { name: "Add entry details" }).click();
+      expect(await page.getByRole("button", { name: "Add later" }).count()).toBe(0);
+      await page.getByRole("button", { name: "Save entry details" }).click();
       await page.getByText(/include your cleaner’s lock-up confirmation/).waitFor();
       await page.goto(origin + "/cleaner?ct=" + ct);
       const lock = page.getByLabel("I locked up and left the home.");
@@ -1503,6 +1597,9 @@ describe("mobile visit through the real handlers", () => {
         await openIssue.click();
         await page.getByLabel("Which room?").selectOption("Kitchen");
         await page.getByLabel("What isn't right?").fill("Please check the counter.");
+        expect(await page.getByRole("button", { name: /Approve & pay/i }).count()).toBe(0);
+        expect(await page.getByText(/This draft hasn’t been sent/).count()).toBe(1);
+        expect((await RPGET()).body.charge_timer_blocked).toBe(false);
         const image = await page.evaluate(() => {
           const canvas = document.createElement("canvas");
           canvas.width = 160;
@@ -1517,6 +1614,7 @@ describe("mobile visit through the real handlers", () => {
         await attached.waitFor();
         await page.getByRole("button", { name: "Back", exact: true }).click();
         await openIssue.click();
+        expect(await page.getByLabel("What isn't right?").inputValue()).toBe("Please check the counter.");
         expect(await picker.inputValue()).toBe("");
         expect(await attached.count()).toBe(0);
         await picker.setInputFiles(file);

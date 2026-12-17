@@ -5,7 +5,7 @@ import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lu
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
-import { IssueForm } from "@/components/IssueForm";
+import { IssueForm, IssueContact, draftHelp, damageHelp, paidHelp, ReceiptStatus, support } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { fmtDateUS } from "@/lib/formatDate";
@@ -70,6 +70,9 @@ type ReportData = {
   issue_photo_count?: number | null;
   no_photo_zones?: string[];
   receipt_sent?: boolean;
+  report_window_ends?: string | null;
+  issue_window_closed?: boolean;
+  review_elapsed?: boolean;
   payment_in_flight?: boolean;
   checklist?: ReportChecklistData | null;
   postpay_issue?: boolean;
@@ -223,6 +226,7 @@ const Report = () => {
   };
 
   const act = async (action: "approve" | "issue", { resolveIssue = false, issuePhoto = "" } = {}) => {
+    if (busy || (action === "approve" && (issueOpen || paidIssueOpen || followupOpen || data?.state === "payment_unknown"))) return;
     if (action === "issue") {
       const fingerprint = JSON.stringify([issueText, issueRoom, issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
@@ -290,10 +294,9 @@ const Report = () => {
         } else {
           setActionError("You can approve the report after your scheduled visit.");
         }
-      } else if (j && j.error === "issue_window_expired") {
-        setActionError("The 24-hour window for reporting an issue on this report has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
-      } else if (j && j.error === "claim_window_expired") {
-        setActionError("The window for reporting an issue after this visit has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
+      } else if (j?.error === "issue_window_expired" || j?.error === "claim_window_expired") {
+        setData((current) => current ? { ...current, issue_window_closed: true } : current);
+        setActionError("Your message wasn’t sent. You can copy it below and email us.");
       } else if (j && j.state && j.state !== "invalid_link") {
         if (action === "issue" && j.ok !== false && !j.error && (!j.already || j.followup_recorded || j.issue_replayed)) issueRequest.current = null;
         setData(j);
@@ -313,6 +316,7 @@ const Report = () => {
           setActionError("We couldn't save your note — please email hello@gatehousehomecleaning.com and we'll add it to your issue.");
         } else {
           setIssueOpen(false);
+          setPaidIssueOpen(false);
           setFollowupOpen(false);
           setIssueText("");
           setIssueRoom("");
@@ -327,7 +331,7 @@ const Report = () => {
         // not have gone through. Never show this as approved; the
         // retry re-checks the payment status first.
         if (j.error === "payment_unknown" || j.error === "payment_unconfirmed") {
-          setActionError("We couldn't confirm whether your payment went through — please try again. You won't be charged twice; we'll check the payment status first.");
+          setActionError("We haven’t confirmed the payment yet. Check its status before taking any other action.");
         }
         // TASK 1 (fix6): the visit was waived — closed without a
         // charge. The page now shows the waived state; say so plainly
@@ -336,10 +340,10 @@ const Report = () => {
           setActionError("This visit was closed without a charge — nothing will be charged for it.");
         }
       } else {
-        setActionError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+        setActionError(action === "issue" ? "We couldn’t confirm your message was received. Keep this page open and retry, or email hello@gatehousehomecleaning.com." : "Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
       }
     } catch {
-      setActionError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      setActionError(action === "issue" ? "We couldn’t confirm your message was received. Keep this page open and retry, or email hello@gatehousehomecleaning.com." : "Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
     }
     setBusy(false);
   };
@@ -535,7 +539,26 @@ const Report = () => {
   );
 
   // Rooms that appear in the report, for the issue-form room picker.
+  const deadline = data?.report_window_ends ?? (!data?.charge_timer_blocked ? data?.deadline : null);
   const reportRooms = Array.from(new Set([...(data?.checklist?.rooms ?? []).map((r) => r.name), ...(data?.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
+  const checking = data?.state === "payment_unknown" || data?.payment_in_flight;
+  const openIssue = isPreview || issueOpen ? null : data?.issue_window_closed ? <IssueContact /> : (
+    <Button variant="outline" size="lg" disabled={busy} onClick={() => setIssueOpen(true)}>Report an issue</Button>
+  );
+  const issueDraft = issueOpen && !isPreview && (
+    <IssueForm
+      rooms={reportRooms} room={issueRoom} onRoom={setIssueRoom} text={issueText} onText={setIssueText}
+      busy={busy} closed={data?.issue_window_closed}
+      submitLabel={checking || data?.review_elapsed ? "Send issue" : "Send — pause payment"}
+      helper={checking ? "A payment may already be in progress. Sending your issue won’t reverse it." : data?.review_elapsed ? damageHelp : draftHelp}
+      onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
+      onCancel={() => setIssueOpen(false)}
+    />
+  );
+  const damageNotice = data?.review_elapsed && !data.issue_window_closed && (
+    <p className="text-sm mb-4">{damageHelp} Contact {support}.</p>
+  );
+
 
   return (
     <div className="page-shell min-h-[80vh] bg-background">
@@ -628,13 +651,15 @@ const Report = () => {
               Here&apos;s your home after the visit — check every room.
             </p>
             {summary}
+            {deadline && !data.review_elapsed && <p className="mb-3 text-center">Review by <strong>{fmtDeadline(deadline)}</strong> (Atlanta time).</p>}
+            {damageNotice}
             {reportPhotos}
 
 {!reportEmpty && (<>
             {actionError && (
               <p className="text-sm text-destructive mb-4 text-center" role="alert">{actionError}</p>
             )}
-            {!isPreview && needsCardChoice && (
+            {!isPreview && !issueOpen && !followupOpen && needsCardChoice && (
               <p className="text-sm mb-4 text-center">
                 <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
               </p>
@@ -651,48 +676,15 @@ const Report = () => {
                   {busy ? "Processing payment…" : data.amount ? `Approve & pay ${data.amount}` : "Approve report"}
                 </Button>
                 )}
-                {!isPreview && (
-                <Button variant="outline" size="lg" disabled={busy} onClick={() => setIssueOpen(true)}>
-                  Report an issue
-                </Button>
-                )}
+                {openIssue}
               </div>
               {!isPreview && !isFutureVisit && <p className="mt-3 text-sm text-muted-foreground text-center">Approving charges your saved card.</p>}
               </>
-            ) : (
-              <IssueForm
-                rooms={reportRooms}
-                room={issueRoom}
-                onRoom={setIssueRoom}
-                text={issueText}
-                onText={setIssueText}
-                busy={busy}
-                submitLabel="Send — pause payment"
-                helper="Sending this blocks the automatic charge for this visit. We&apos;ll confirm by email and reply within one business day."
-                onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
-                onCancel={() => setIssueOpen(false)}
-              />
+            ) : issueDraft}
+            {data.deadline && !data.review_elapsed && !data.charge_timer_blocked && (
+              <p className="my-3 text-sm">If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time after the deadline, not at this exact minute.</p>
             )}
-            <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-              <p className="text-sm text-foreground">
-                {isFutureVisit ? (
-                  <>If everything looks good, approve after {approvalDateBlock?.reclean ? "your re-clean" : "your visit"}
-                  {data.amount ? <> — your card is then charged {data.amount}</> : null}.</>
-                ) : (
-                  <>If everything looks good, approve above
-                  {data.amount ? <> — your card is then charged {data.amount}</> : null}.</>
-                )}
-                If something isn&apos;t right, report an issue and the automatic charge is blocked for this visit — it never runs on its own afterwards.
-                {data.deadline && !data.charge_timer_blocked ? (
-                  <> Review by <strong>{fmtDeadline(data.deadline)}</strong> (Atlanta time) — after that
-                  your saved card is charged automatically unless you report an issue. The charge runs after this deadline, at the
-                  next scheduled billing time — not at this exact minute.</>
-                ) : null}
-                {data.charge_timer_block_reason === "issue_ever" ? (
-                  <> Automatic payment is disabled for this visit because an issue was reported.</>
-                ) : null}
-              </p>
-            </div>
+            {data.charge_timer_block_reason === "issue_ever" && <p className="my-3 text-sm">Automatic payment is disabled for this visit because an issue was reported.</p>}
 </>)}
 {reportEmpty && (
               <p className="text-foreground mb-6 text-center">This report isn&apos;t ready yet — it has no photos or checklist. Email <a href="mailto:hello@gatehousehomecleaning.com" className="underline">hello@gatehousehomecleaning.com</a> and we&apos;ll check it.</p>
@@ -766,7 +758,7 @@ const Report = () => {
               {actionError && (
                 <p className="text-sm text-destructive mb-4" role="alert">{actionError}</p>
               )}
-              {!isPreview && needsCardChoice && (
+              {!isPreview && !issueOpen && !followupOpen && needsCardChoice && (
                 <p className="text-sm mb-4 text-center">
                   <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
                 </p>
@@ -775,7 +767,7 @@ const Report = () => {
                 Automatic payment stays off for this visit.
               </p>
               {isFutureVisit && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
-              {!isPreview && !isFutureVisit && !data.payment_in_flight && (
+              {!isPreview && !isFutureVisit && !data.payment_in_flight && !followupOpen && (
                 <>
                   <p id="issue-payment-effect" className="mb-3 text-sm text-muted-foreground">Approving closes your concern and charges your saved card.</p>
                   <Button variant="hero" size="lg" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act("approve", { resolveIssue: true })}>
@@ -804,6 +796,7 @@ const Report = () => {
                   text={issueText}
                   onText={setIssueText}
                   busy={busy}
+                  closed={data.issue_window_closed}
                   submitLabel="Send"
                   helper="This adds to your open issue — the charge stays blocked, and we'll reply within one business day."
                   onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
@@ -854,8 +847,10 @@ const Report = () => {
             {actionError && (
               <p className="text-sm text-destructive mb-4 text-center" role="alert">{actionError}</p>
             )}
-            {!isPreview && (
-            <div className="flex flex-col sm:flex-row gap-3 justify-center">
+            {damageNotice}
+            {issueDraft}
+            {!isPreview && !issueOpen && (
+            <div className="flex flex-col sm:flex-row flex-wrap gap-3 justify-center">
               {!isFutureVisit && (
               <Button variant="hero" size="lg" disabled={busy} onClick={() => void act("approve")}>
                 {busy ? "Processing payment…" : data.amount ? `Try charging ${data.amount} again` : "Try the charge again"}
@@ -864,10 +859,11 @@ const Report = () => {
               <Button variant="outline" size="lg" asChild>
                 <Link to={`/save-card?bt=${encodeURIComponent(bt)}`}>Update or confirm your card</Link>
               </Button>
+              {openIssue}
             </div>
             )}
             {isFutureVisit && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
-            {!isPreview && !isFutureVisit && <p className="mt-3 text-sm text-muted-foreground text-center">Approving charges your saved card.</p>}
+            {!issueOpen && !isPreview && !isFutureVisit && <p className="mt-3 text-sm text-muted-foreground text-center">Approving charges your saved card.</p>}
           </div>
         )}
 
@@ -876,32 +872,22 @@ const Report = () => {
             <AlertTriangle className="w-16 h-16 text-destructive mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
             <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">We couldn&apos;t confirm your payment</h1>
             <p className="text-lg text-foreground mb-6">
-              Your payment may or may not have gone through — we don&apos;t know yet, so we&apos;re not showing
-              this as paid or approved. Nothing has been confirmed either way.
+              Checking the status won’t charge your card. If it stays unconfirmed, contact {support}.
             </p>
             {summary}
-            {actionError && (
-              <p className="text-sm text-destructive mb-4" role="alert">{actionError}</p>
+            {actionError && <p className="text-sm text-destructive mb-4" role="alert">{actionError}</p>}
+            {damageNotice}
+            {!isPreview && !issueOpen && (
+              <div className="flex flex-wrap gap-3 justify-center">
+                <Button variant="hero" size="lg" disabled={busy} onClick={async () => {
+                  setBusy(true);
+                  setActionError("");
+                  try { await load(); } finally { setBusy(false); }
+                }}>{busy ? "Checking payment…" : "Check payment status"}</Button>
+                {openIssue}
+              </div>
             )}
-            {!isPreview && needsCardChoice && (
-              <p className="text-sm mb-4 text-center">
-                <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
-              </p>
-            )}
-            {isFutureVisit && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
-            {!isPreview && !isFutureVisit && (
-            <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <Button variant="hero" size="lg" disabled={busy} onClick={() => void act("approve")}>
-                {busy ? "Checking payment…" : data.amount ? `Try charging ${data.amount} again` : "Try again"}
-              </Button>
-            </div>
-            )}
-            {!isPreview && !isFutureVisit && (
-            <p className="mt-3 text-sm text-muted-foreground text-center">
-              Trying again first checks the payment status — you won&apos;t be charged twice. If this keeps
-              happening, email hello@gatehousehomecleaning.com.
-            </p>
-            )}
+            {issueDraft}
           </div>
         )}
 
@@ -910,9 +896,7 @@ const Report = () => {
             <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
             <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">Paid — thank you</h1>
             <p className="text-lg text-foreground mb-6">
-              {data.receipt_sent
-                ? "This visit is paid. Your receipt was emailed to you."
-                : "This visit is paid. Your receipt is on its way to your email."}
+              This visit is paid. <ReceiptStatus report={data} />
             </p>
             {summary}
             {data.photos_expired || (data.photo_items && data.photo_items.length > 0) || (data.checklist && data.checklist.rooms.length > 0) ? (
@@ -959,12 +943,13 @@ const Report = () => {
             )}
             {sameCleanerRequest}
             <PhotoPrivacyNote />
+            {damageNotice}
             {data.postpay_issue ? (
               <p className="text-base text-foreground mb-6">
                 Your issue has been received. We&apos;ll review it and reply by email
                 within one business day.
               </p>
-            ) : !paidIssueOpen ? (
+            ) : !paidIssueOpen && data.issue_window_closed ? <IssueContact /> : !paidIssueOpen ? (
               <>
                 {/* C: after payment the issue link is a small quiet line,
                     not a button — a paid client must still be able to
@@ -974,7 +959,7 @@ const Report = () => {
                 {!isPreview && (
                 <button
                   type="button"
-                  className="text-xs underline text-muted-foreground/70"
+                  className="text-sm underline text-foreground min-h-11"
                   onClick={() => setPaidIssueOpen(true)}
                 >
                   Something wasn&apos;t right? Report an issue with this visit
@@ -983,11 +968,6 @@ const Report = () => {
               </>
             ) : (
               <div className="text-left max-w-md mx-auto">
-                <p className="text-sm text-muted-foreground mb-3">
-                  Your visit is already paid, so nothing is paused or reversed
-                  automatically. Tell us what wasn&apos;t right — we&apos;ll review
-                  it and reply by email within one business day.
-                </p>
                 {actionError && (
                   <p className="text-sm text-destructive mb-3" role="alert">{actionError}</p>
                 )}
@@ -998,8 +978,9 @@ const Report = () => {
                   text={issueText}
                   onText={setIssueText}
                   busy={busy}
+                  closed={data.issue_window_closed}
                   submitLabel="Send"
-                  helper="This adds to your visit record — we'll review it and reply by email within one business day."
+                  helper={paidHelp}
                   onSubmit={(issuePhoto) => void act("issue", { issuePhoto })}
                   onCancel={() => setPaidIssueOpen(false)}
                 />

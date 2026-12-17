@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Visit from "@/pages/Visit";
 
@@ -78,16 +78,20 @@ describe("a card from another booking still needs this customer's explicit choic
 });
 
 describe("H1 (visit): an unknown payment outcome is never shown as approved", () => {
-  it("shows the payment-unknown headline and retry, not 'Visit approved'", async () => {
+  it("shows the payment-unknown headline and a read-only status check, not 'Visit approved'", async () => {
     visitStateOverride = "payment_unknown";
     reportStateOverride = "payment_unknown";
     open();
     expect(await screen.findByRole("heading", { name: "We couldn't confirm your payment" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Visit approved" })).not.toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Try charging $1.50 again" })).toBeInTheDocument();
-    // Change card is offered both next to the card label and in the
-    // retry block.
-    expect(screen.getAllByRole("link", { name: "Change card" })).toHaveLength(2);
+    const status = await screen.findByRole("button", { name: "Check payment status" });
+    expect(screen.queryByRole("link", { name: "Change card" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Try charging/ })).toBeNull();
+    vi.mocked(fetch).mockClear();
+    fireEvent.click(status);
+    await waitFor(() => expect(status).toBeEnabled());
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).startsWith("/api/report?"))).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 });
 

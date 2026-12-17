@@ -17,6 +17,7 @@ export type IssueFormProps = {
   onRoom: (v: string) => void;
   text: string;
   onText: (v: string) => void;
+  closed?: boolean;
   busy: boolean;
   submitLabel: string;
   helper: string;
@@ -37,7 +38,7 @@ function readPhoto(blob: Blob): Promise<string> {
   });
 }
 
-export function IssueForm({ rooms, room, onRoom, text, onText, busy, submitLabel, helper, onSubmit, onCancel }: IssueFormProps) {
+export function IssueForm({ closed, rooms, room, onRoom, text, onText, busy, submitLabel, helper, onSubmit, onCancel }: IssueFormProps) {
   // Keep the bytes with the file input. Closing the form discards both.
   const [photo, setPhoto] = useState<Attachment>({ status: "empty" });
   const input = useRef<HTMLInputElement>(null);
@@ -72,6 +73,7 @@ export function IssueForm({ rooms, room, onRoom, text, onText, busy, submitLabel
         Which room?
       </label>
       <select
+        disabled={busy}
         id="issue-room"
         value={room}
         onChange={(e) => onRoom(e.target.value)}
@@ -87,12 +89,13 @@ export function IssueForm({ rooms, room, onRoom, text, onText, busy, submitLabel
         What isn&apos;t right?
       </label>
       <textarea
+        disabled={busy}
         id="issue-text"
         value={text}
         onChange={(e) => onText(e.target.value)}
         rows={4}
         maxLength={500}
-        placeholder="Tell us what we missed — the automatic charge is blocked for this visit."
+        placeholder="Tell us what happened."
         className="w-full rounded-xl border border-border bg-card p-3 text-sm mb-3"
       />
       <label htmlFor="issue-photo" className="block font-semibold mb-2">
@@ -123,20 +126,31 @@ export function IssueForm({ rooms, room, onRoom, text, onText, busy, submitLabel
           Remove photo
         </Button>
       )}
-      <p className="text-xs text-muted-foreground mb-3">
-        {helper}
-      </p>
+      {closed ? <IssueContact /> : <p className="text-sm mb-3">{helper}</p>}
       <div className="flex flex-col sm:flex-row gap-3">
-        <Button variant="hero" size="lg" disabled={busy || photo.status === "preparing" || !text.trim()}
+        {!closed && <Button variant="hero" size="lg" disabled={busy || photo.status === "preparing" || !text.trim()}
           onClick={() => onSubmit(photo.status === "ready" ? photo.data : "")}>
           {busy ? "Sending…" : photo.status === "failed" ? "Send without photo" : submitLabel}
-        </Button>
+        </Button>}
         <Button variant="outline" size="lg" disabled={busy} onClick={onCancel}>
           Back
         </Button>
       </div>
     </div>
   );
+}
+
+export const draftHelp = "This draft hasn’t been sent. Send it and wait for confirmation that automatic payment is paused. We’ll reply within one business day.";
+export const paidHelp = "This visit is paid. Sending a message won’t issue a refund automatically. We’ll review it and reply by email within one business day.";
+export const damageHelp = "The 24-hour review period has ended. For damage, email us within 48 hours of service with a description, photos and proof of value if applicable.";
+export const support = <a className="underline break-all" href="mailto:hello@gatehousehomecleaning.com">hello@gatehousehomecleaning.com</a>;
+export function IssueContact() {
+  return <p className="my-3 text-sm">The reporting window has closed. For help, email {support}.</p>;
+}
+
+export function ReceiptStatus({ report }: { report: { receipt_sent?: boolean } }) {
+  if (report.receipt_sent) return <>Your receipt was emailed to you.</>;
+  return <>We couldn’t confirm your receipt was sent. Check back shortly or request a copy at {support}. No further payment is needed.</>;
 }
 
 export default IssueForm;

@@ -58,7 +58,7 @@ describe("O-079 — Terms §7 separates the 24-hour report window from the busin
   it("§7 names both windows without merging them", () => {
     render(<MemoryRouter><Terms /></MemoryRouter>);
     expect(screen.getByText(/Report it within 24 hours after your photo report is sent/)).toBeInTheDocument();
-    expect(screen.getByText(/that blocks the automatic charge/)).toBeInTheDocument();
+    expect(screen.getByText(/submit your message. Once we receive it, automatic payment is blocked for that visit. You can also email us with a photo/)).toBeInTheDocument();
     expect(screen.getByText(/re-clean that area for free within 1–3 business days after you report it/)).toBeInTheDocument();
   });
 });
