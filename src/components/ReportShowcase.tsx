@@ -1,78 +1,23 @@
 import { RECLEAN_PROMISE } from "@/config/reclean";
 import { useState } from "react";
-import { CheckCircle2, Circle, ThumbsUp, Flag, RotateCcw, ChevronDown, X } from "lucide-react";
+import { ThumbsUp, Flag, RotateCcw, ChevronDown, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { RoomResultCard } from "./RoomResultCard";
 import bedroomPhoto from "@/assets/hero-real-bedroom.webp";
 
 type DemoState = "idle" | "approved" | "draft" | "issue";
 
-type DemoCheck = { label: string; done: boolean; note?: string };
 
 // Reuse only the already published bedroom photo. Its floor/baseboard
 // detail is a crop of the same image, not another room or another clean.
-// The checklist and reason are illustrative, not records of that visit.
+// The room results and reasons are illustrative, not records of that visit.
 export const bedroomPreview = ["Surfaces dusted", "Bed neatly made"];
 
-const reportRooms: { name: string; photo?: { src: string; alt: string; caption: string }; checks: DemoCheck[] }[] = [
-  {
-    name: "Bedroom",
-    photo: { src: bedroomPhoto, alt: "Bedroom floor and baseboard — detail from the homepage photo", caption: "Floor and baseboard detail from our homepage photo." },
-    checks: [
-      ...bedroomPreview.map(label => ({ label, done: true })),
-      { label: "Trash removed", done: false, note: "There was no wastebasket in this room." },
-    ],
-  },
-  {
-    name: "Kitchen",
-    checks: [
-      { label: "Counters and backsplash wiped", done: true },
-      { label: "Sink and fixtures cleaned", done: true },
-      { label: "Floors vacuumed and mopped", done: true },
-    ],
-  },
-  {
-    name: "Bathroom",
-    checks: [
-      { label: "Toilet and shower cleaned", done: true },
-      { label: "Mirror polished", done: true },
-      { label: "Floors vacuumed and mopped", done: true },
-    ],
-  },
-];
-
-function RoomCard({ name, photo, checks }: { name: string; photo?: { src: string; alt: string; caption: string }; checks: DemoCheck[] }) {
-  return (
-    <div className="rounded-lg border border-border/70 bg-background p-3">
-      <div className="min-w-0">
-          <p className="text-base font-semibold text-sage-foreground">{name}</p>
-          {photo && (
-            <figure className="mt-2">
-              <div className="aspect-[4/3] overflow-hidden rounded-lg">
-                <img src={photo.src} alt={photo.alt} loading="lazy" className="h-full w-full origin-[100%_70%] scale-[1.6] object-cover object-right" />
-              </div>
-              <figcaption className="mt-2 text-sm leading-relaxed text-muted-foreground">{photo.caption}</figcaption>
-            </figure>
-          )}
-          <p className="mt-4 text-sm font-semibold">Example checklist</p>
-          <ul className="mt-2 space-y-1">
-            {checks.map((check) => (
-              <li key={check.label} className="text-sm leading-snug text-foreground">
-                <span className="flex items-start gap-1.5">
-                  {check.done ? (
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
-                  ) : (
-                    <Circle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  )}
-                  <span>{check.label} — <strong>{check.done ? "Done" : "Not done"}</strong></span>
-                </span>
-                {check.note && <span className="mt-0.5 block pl-5 text-sm text-muted-foreground">{check.note}</span>}
-              </li>
-            ))}
-          </ul>
-      </div>
-    </div>
-  );
-}
+const reportRooms = [
+  { name: "Bedroom", result: "complete" },
+  { name: "Kitchen", result: "partial", skip_reason: "We couldn’t reach the counter behind the microwave." },
+  { name: "Bathroom", result: "skipped", skip_reason: "You asked us to leave this room closed." },
+] as const;
 
 /**
  * Compact sample report: one room preview + an explicit "View sample
@@ -99,7 +44,7 @@ const ReportShowcase = ({ onClose }: { onClose?: () => void }) => {
             )}
           </div>
           <p className="mt-2 text-base leading-normal text-foreground">
-            Check the photos and tasks for each room. Try the demo below without making a payment.
+            See how a room, its photo and any notes appear together. Try the demo without making a payment.
           </p>
           <div className="mt-4 rounded-xl border border-border bg-card p-3 sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -109,13 +54,20 @@ const ReportShowcase = ({ onClose }: { onClose?: () => void }) => {
               </span>
             </div>
 
-            <div className="space-y-2">
-              <RoomCard name={reportRooms[0].name} photo={reportRooms[0].photo} checks={reportRooms[0].checks} />
-              {expanded && reportRooms.slice(1).map((room) => (
-                <RoomCard key={room.name} name={room.name} photo={room.photo} checks={room.checks} />
-              ))}
+            <h3 className="mb-2 font-semibold">Room results</h3>
+            <div className="space-y-3">
+              <RoomResultCard room={reportRooms[0]}>
+                <figure className="mt-3">
+                  <div className="aspect-[4/3] overflow-hidden rounded-lg">
+                    <img src={bedroomPhoto} alt="Bedroom floor and baseboard — detail from the homepage photo" loading="lazy"
+                      className="h-full w-full origin-[100%_70%] scale-[1.6] object-cover object-right" />
+                  </div>
+                  <figcaption className="mt-2 text-sm text-muted-foreground">Floor and baseboard detail from our homepage photo.</figcaption>
+                </figure>
+              </RoomResultCard>
+              {expanded && reportRooms.slice(1).map(room => <RoomResultCard key={room.name} room={room} />)}
             </div>
-            <p className="mt-3 text-sm text-muted-foreground">Items marked Not done include a reason, so you can decide whether to report an issue.</p>
+            <p className="mt-3 text-sm text-muted-foreground">These are example results. If a room is skipped or partially complete, you’ll see why.</p>
 
             {state === "idle" && (
                   <div className="pt-4">

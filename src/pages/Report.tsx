@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
+import { ApprovalDateNotice, ReviewNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm, IssueContact, draftHelp, damageHelp, paidHelp, ReceiptStatus, support } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
@@ -102,19 +102,6 @@ type ReportData = {
   issue_replayed?: boolean;
 };
 
-const fmtDeadline = (iso: string): string => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
-};
 
 const Report = () => {
   const [searchParams] = useSearchParams();
@@ -407,9 +394,9 @@ const Report = () => {
     <div className="rounded-xl border border-border bg-card p-4 text-left mb-6">
       <dl className="space-y-1.5">
         {summaryRows.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-4 text-sm">
-            <dt className="text-muted-foreground">{k}</dt>
-            <dd className="font-semibold">{v}</dd>
+            <div key={k} className={k === "This visit" ? "flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2 text-base" : "flex justify-between gap-4 text-sm"}>
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd className={k === "This visit" ? "text-xl font-bold text-sage-foreground" : "font-semibold"}>{v}</dd>
           </div>
         ))}
       </dl>
@@ -494,7 +481,7 @@ const Report = () => {
                         if (p.thumb_url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url;
                         else setFailedPhotos((prev) => new Set(prev).add(p.url));
                       }}
-                      className="w-full h-40 md:h-52 object-cover rounded-xl border border-border"
+                      className="aspect-[4/3] max-h-80 w-full rounded-lg bg-muted object-contain"
                     />
                   </ZoomablePhoto>
                 )}
@@ -539,7 +526,7 @@ const Report = () => {
   );
 
   // Rooms that appear in the report, for the issue-form room picker.
-  const deadline = data?.report_window_ends ?? (!data?.charge_timer_blocked ? data?.deadline : null);
+
   const reportRooms = Array.from(new Set([...(data?.checklist?.rooms ?? []).map((r) => r.name), ...(data?.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
   const checking = data?.state === "payment_unknown" || data?.payment_in_flight;
   const openIssue = isPreview || issueOpen ? null : data?.issue_window_closed ? <IssueContact /> : (
@@ -651,7 +638,9 @@ const Report = () => {
               Here&apos;s your home after the visit — check every room.
             </p>
             {summary}
-            {deadline && !data.review_elapsed && <p className="mb-3 text-center">Review by <strong>{fmtDeadline(deadline)}</strong> (Atlanta time).</p>}
+            <ReviewNotice report={data}>
+              {!reportEmpty && "If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time after the deadline, not at this exact minute."}
+            </ReviewNotice>
             {damageNotice}
             {reportPhotos}
 
@@ -681,10 +670,7 @@ const Report = () => {
               {!isPreview && !isFutureVisit && <p className="mt-3 text-sm text-muted-foreground text-center">Approving charges your saved card.</p>}
               </>
             ) : issueDraft}
-            {data.deadline && !data.review_elapsed && !data.charge_timer_blocked && (
-              <p className="my-3 text-sm">If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time after the deadline, not at this exact minute.</p>
-            )}
-            {data.charge_timer_block_reason === "issue_ever" && <p className="my-3 text-sm">Automatic payment is disabled for this visit because an issue was reported.</p>}
+
 </>)}
 {reportEmpty && (
               <p className="text-foreground mb-6 text-center">This report isn&apos;t ready yet — it has no photos or checklist. Email <a href="mailto:hello@gatehousehomecleaning.com" className="underline">hello@gatehousehomecleaning.com</a> and we&apos;ll check it.</p>

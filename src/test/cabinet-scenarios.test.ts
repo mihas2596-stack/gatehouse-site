@@ -1598,6 +1598,8 @@ describe("mobile visit through the real handlers", () => {
       await customer.getByText("Photo preferences", { exact: true }).click();
       await customer.locator("#v-zones").fill("Nursery");
       await context.clock.fastForward(46_000);
+      await owner.getByRole("button", { name: "Filters", exact: true }).waitFor();
+      expect(await owner.getByLabel("Hide test bookings").isVisible()).toBe(false);
       await owner.getByRole("button", { name: "Review card-ready request: Casey Client" }).click();
       const schedule = owner.locator("#block-schedule");
       await schedule.getByLabel("Cleaner", { exact: true }).selectOption(CLEANER_ID);
@@ -1741,6 +1743,7 @@ describe("mobile visit through the real handlers", () => {
       const jobUrl = origin + assignedLink.pathname + assignedLink.search;
       await page.goto(jobUrl);
       await page.getByRole("heading", { name: "Your cleaning job" }).waitFor();
+      await page.locator(".cleaner-progress").getByRole("progressbar", { name: "Rooms ready" }).waitFor();
       const office = await openRoom("Office");
       await office.getByLabel("Skipped", { exact: true }).check();
       await office.getByLabel("What did you skip and why?").fill("Client asked us to leave the office closed.");
@@ -1801,6 +1804,11 @@ describe("mobile visit through the real handlers", () => {
       await page.getByRole("heading", { name: "Room results" }).waitFor();
       await page.getByText("The shower was out of service.", { exact: true }).waitFor();
       await page.getByText("Client asked us to leave the office closed.", { exact: true }).waitFor();
+      const bathroomResult = page.getByRole("article", { name: "Bathroom", exact: true });
+      await bathroomResult.getByText("Partially complete", { exact: true }).waitFor();
+      await bathroomResult.getByText("The shower was out of service.", { exact: true }).waitFor();
+      await bathroomResult.getByRole("button", { name: /Enlarge photo: Bathroom/ }).first().waitFor();
+      await page.getByRole("article", { name: "Office", exact: true }).getByText("Skipped", { exact: true }).waitFor();
       await page.goto(origin + "/report" + client.search);
       await page.getByRole("button", { name: /Approve & pay.*200/ }).waitFor();
       const data = await RPGET();
