@@ -98,7 +98,7 @@ export function scheduleSnapshotMatch(row: { id: string; status: string | null; 
 export function loadCancellationJournal(visitId: string) {
   return dbSelectStrict<{ event: string; detail: Record<string, unknown> | null; created_at: string }>(
     "gh_events",
-    `visit_id=eq.${encodeURIComponent(visitId)}&or=(event.in.(visit_confirmed,visit_cancelled,fee_charged,cancellation_fee_paid),and(event.eq.date_proposed,detail->>alt_dates.not.is.null))&order=created_at.desc,id.desc`,
+    `visit_id=eq.${encodeURIComponent(visitId)}&or=(event.in.(visit_confirmed,visit_cancelled,fee_charged,cancellation_fee_paid,visit_created),and(event.eq.date_proposed,detail->>alt_dates.not.is.null))&order=created_at.desc,id.desc`,
   );
 }
 

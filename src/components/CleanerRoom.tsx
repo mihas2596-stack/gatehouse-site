@@ -44,17 +44,17 @@ function ConcernForm({ room, concerns, disabled, send }: {
   </div>;
 }
 
-export default function CleanerRoom({ room, index, total, open, setOpen, roomRef, photos, zones, concerns, busy, awaitingOwner,
+export default function CleanerRoom({ room, index, total, open, setOpen, roomRef, photos, zones, roomNames, concerns, busy, awaitingOwner,
   update, upload, uploads, retry, dismiss, remove, contact, next }: {
   room: ChecklistRoom; index: number; total: number; open: boolean; setOpen: () => void; roomRef: RefCallback<HTMLDetailsElement>;
-  photos: CleanerPhoto[]; zones: string | null; concerns: CleanerConcern[]; busy: boolean; awaitingOwner: boolean;
+  photos: CleanerPhoto[]; zones: string | null; roomNames?: string[]; concerns: CleanerConcern[]; busy: boolean; awaitingOwner: boolean;
   update: (changes: Partial<ChecklistRoom>) => void; upload: (kind: "before" | "after", file: File) => void;
   uploads: Record<string, UploadState>; retry: (id: string) => void; dismiss: (id: string) => void;
   remove: (p: CleanerPhoto) => void; contact: (c: CleanerConcern) => Promise<boolean>; next?: { name: string; open: () => void };
 }) {
-  const bookedNoPhotos = photoBlocked(zones, room.name);
+  const bookedNoPhotos = photoBlocked(zones, room.name, roomNames);
   const blocked = bookedNoPhotos || room.no_photos;
-  const need = roomNeeds(room, photos, zones);
+  const need = roomNeeds(room, photos, zones, roomNames);
   const roomUploads = Object.entries(uploads).filter(([, u]) => u.room === room.name);
   const hasFailedUpload = roomUploads.some(([, u]) => u.status === "error");
   const isUploading = roomUploads.some(([, u]) => u.status === "working");
@@ -83,7 +83,7 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
       <span className={`rounded px-2 py-1 text-sm font-semibold ${status === "Ready" ? "bg-primary/10 text-foreground" : "bg-muted"}`}>{status}</span>
     </summary>
     <p className="mt-3 text-sm text-muted-foreground">Check your work and fix anything you missed before choosing a result.</p>
-    <ul className="mt-2 list-disc space-y-1 pl-5">{room.items.map((it, i) => <li key={i}>{it.label}</li>)}</ul>
+    <ul className="mt-2 list-disc space-y-1 pl-5">{room.items.map((it, i) => <li key={i}>{it.label === "Inside cabinets cleaned" ? "Clean inside cabinets and drawers" : it.label}</li>)}</ul>
     <fieldset className="my-3" disabled={busy}><legend className="font-semibold">Room result</legend>
       <div className="mt-1 flex flex-wrap gap-2">{(Object.keys(roomResults) as RoomResult[]).map((value) => <label key={value}
         className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 ${room.result === value ? "border-primary bg-primary/5" : ""}`}>

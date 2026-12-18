@@ -1,3 +1,5 @@
+import { freeCancellation } from "../src/config/cancellation.js";
+import { cleaningStarted, reportSubmitted } from "./_room_report.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -134,7 +136,7 @@ async function bookingEventsStrict(bookingId: string, visitId: string): Promise<
   );
   if (!r.ok) return { ok: false, events: [] };
   const scheduleEvent = (event: BookingEvent) =>
-    event.event === "visit_confirmed" || event.event === "date_proposed" || event.event === "visit_cancelled";
+    event.event === "visit_created" || event.event === "visit_confirmed" || event.event === "date_proposed" || event.event === "visit_cancelled";
   const events = r.rows.filter((event) =>
     !scheduleEvent(event) || event.visit_id === undefined || event.visit_id === visitId);
   if (r.rows.length < 60) return { ok: true, events };
@@ -143,7 +145,7 @@ async function bookingEventsStrict(bookingId: string, visitId: string): Promise<
   // this visit's scheduling decisions before determining its current fee.
   const history = await loadCancellationJournal(visitId);
   if (!history.ok) return { ok: false, events: [] };
-  const agreementOrCancellation = (event: BookingEvent) => event.event === "visit_confirmed" || event.event === "visit_cancelled"
+  const agreementOrCancellation = (event: BookingEvent) => event.event === "visit_created" || event.event === "visit_confirmed" || event.event === "visit_cancelled"
     || (event.event === "date_proposed" && typeof event.detail?.["alt_dates"] === "string");
   const combined = [
     ...history.rows.filter(agreementOrCancellation),
@@ -648,7 +650,8 @@ function confirmedSchedule(confirmation: Confirmation | null, row: ScheduleRow) 
   };
 }
 
-export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number) {
+export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number, free = false) {
+  if (free) return { confirmed: Boolean(confirmation), feeCents: 0, review: false };
   const schedule = confirmedSchedule(confirmation, row);
   const meta = { ...schedule, gh_state: typeof row.status === "string" ? row.status : "" };
   return { confirmed: Boolean(confirmation), ...cancellationAssessment(meta, "", nowMs) };
@@ -879,7 +882,7 @@ export default async function handler(req: Req, res: Res) {
     // B6: the token often carries no date (owner-minted links) — fall
     // back to the visit row so /visit shows the date instead of blank rows.
     const requestedDate = payload.date || row?.visit_date || "";
-    const currentCancellation = () => cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
+    const currentCancellation = () => freeCancellation(row?.checklist, events, row?.id) ? { feeCents: 0, review: false } : cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
 
     // §3: the saved card's brand/last4 + whether THIS booking confirmed it.
     // A card on file without a card_confirmed event is a choice waiting
@@ -936,7 +939,7 @@ export default async function handler(req: Req, res: Res) {
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
-      const { feeCents: fee } = currentCancellation();
+      const { feeCents: fee } = reportSubmitted(row) ? { feeCents: 0 } : currentCancellation();
       return {
         requestId,
         ok: true,
@@ -1010,7 +1013,9 @@ export default async function handler(req: Req, res: Res) {
         // "awaiting confirmation" — that contradiction was the reported
         // break. Unpublished reports stay invisible to the client either
         // way; this flag only drives the "preparing" note.
-        report_preparing: Boolean(row && row.report_status === "submitted" && !row.report_sent_at && latestEvent(events, "visit_confirmed")),
+        cleaning_started: cleaningStarted(row) && row?.report_status === "draft",
+        schedule_locked: cleaningStarted(row) || reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
+        report_preparing: Boolean(reportSubmitted(row) && !row?.report_sent_at),
         // Internal scope-review flag, surfaced to the customer only as a
         // plain explanation (the agreed price never changes silently).
         scope_review_needed: Boolean(latestEvent(events, "scope_review")),
@@ -1022,6 +1027,14 @@ export default async function handler(req: Req, res: Res) {
 
     if (req.method === "GET") {
       res.status(200).json(view());
+      return;
+    }
+    if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned") && ["cancel", "propose_date", "accept_alt_date"].includes(action)) {
+      res.status(409).json({ requestId, ok: false, error: "cleaning_started" });
+      return;
+    }
+    if (reportSubmitted(row) && ["cancel", "propose_date", "accept_alt_date", "update_access"].includes(action)) {
+      res.status(409).json({ requestId, ok: false, error: "report_locked" });
       return;
     }
     if (!customer.id && !(row && action === "cancel")) {
@@ -1296,6 +1309,10 @@ export default async function handler(req: Req, res: Res) {
             res.status(200).json({ ...view(), fee_cents: settledFee, already_cancelled: true, notification_email_sent: false });
             return;
           }
+          if (reportSubmitted(current) || cleaningStarted(current)) {
+            res.status(409).json({ requestId, ok: false, error: "report_locked" });
+            return;
+          }
           if (currentStatus === "paid" || currentStatus === "refunded") {
             res.status(409).json({ requestId, ok: false, error: "visit_already_done" });
             return;
@@ -1306,7 +1323,7 @@ export default async function handler(req: Req, res: Res) {
               res.status(503).json({ requestId, ok: false, error: "db_unreadable" });
               return;
             }
-            const fresh = cancellationForVisit(activeVisitConfirmation(journal.events), current, Date.now());
+            const fresh = cancellationForVisit(activeVisitConfirmation(journal.events), current, Date.now(), freeCancellation(current.checklist, journal.events, current.id));
             if (typeof expectedFee === "number" && fresh.feeCents > expectedFee) {
               res.status(409).json({ requestId, ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
             } else {
@@ -1372,7 +1389,11 @@ export default async function handler(req: Req, res: Res) {
 
     if (action === "update_access") {
       const notes = typeof body["notes"] === "string" ? body["notes"].slice(0, 500) : null;
-      const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"].slice(0, 200) : null;
+      const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"] : null;
+      if (zones !== null && zones.length > 200) {
+        res.status(400).json({ requestId, ok: false, error: "zones_too_long" });
+        return;
+      }
       const params: Record<string, string> = {};
       if (zones !== null) params["metadata[gh_no_photo_zones]"] = zones;
       if (Object.keys(params).length === 0 && notes === null) {
@@ -1418,7 +1439,7 @@ export default async function handler(req: Req, res: Res) {
         if (entryAvailable) entryView = clientEntryView(await loadAccess(row.id), true);
       }
       if (row && zones !== null) {
-        const changed = await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { no_photo_zones: zones });
+        const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), { no_photo_zones: zones });
         if (changed !== 1) {
           res.status(502).json({ requestId, ok: false, error: "db_error" });
           return;

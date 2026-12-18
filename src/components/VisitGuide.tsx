@@ -1,4 +1,4 @@
-import { CLEANER_CALL, CLEANER_WAIT } from "@/config/entry";
+import { CLEANER_CALL, CLEANER_NO_ENTRY, CLEANER_WAIT } from "@/config/entry";
 import { BookOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -9,8 +9,9 @@ const sections = [
     "paragraphs": [
       "Review the private offer in WhatsApp or Slack. Check the area, date, Atlanta arrival window, scope, and pay. Reply “I’ll take it” to accept. Open your visit link and bring your own equipment, cleaning products, and supplies.",
       "Wait for Gatehouse to confirm the visit before traveling. If you cannot take the job or can no longer attend, reply to the offer or call Gatehouse right away so we can arrange another cleaner. Check the address, entry instructions, pet notes, and photo restrictions.",
-      `${CLEANER_CALL} Confirm entry with the client before leaving. No answer? Wait to leave and call Gatehouse.`,
+      `${CLEANER_CALL} ${CLEANER_NO_ENTRY}`,
       `If you can’t get in, contact the client first, then Gatehouse. Pause the visit and don’t submit a report until you’ve completed the cleaning. ${CLEANER_WAIT}`,
+      "Once inside, tap Start cleaning if shown and wait for the checklist to open before you begin. If the visit was cancelled, do not start. Contact Gatehouse if the page does not open.",
       "If you find existing damage, describe it to Gatehouse before cleaning that area."
     ]
   },

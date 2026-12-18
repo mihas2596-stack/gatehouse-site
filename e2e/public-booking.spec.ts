@@ -266,7 +266,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       }
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ zip: "30518", half_baths: "1", service_key: "standard",
-        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-17" });
+        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-18" });
       expect(requests[0]).not.toHaveProperty("entry_method");
       expect(await countLeads(page)).toBe(1);
       expect(checkoutTokens).toHaveLength(0);

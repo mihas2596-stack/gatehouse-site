@@ -7,7 +7,7 @@ import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { priceWithFrequency, type BookingFrequency } from "../src/lib/bookingFrequency.js";
-import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
+import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
 // Operator actions for a booking: approve | dispute | resolve | charge | status | confirm | send_report.
@@ -60,6 +60,8 @@ import {
   cleanerLinkUrl, mintCleanerLinkV2, newIssuanceId,
 } from "./_cleaner_link.js";
 // Reuse the client's cancellation policy when the owner records their request.
+import { freeCancellation, CANCELLATION_POLICY_SUMMARY } from "../src/config/cancellation.js";
+import { CLIENT_CALL } from "../src/config/entry.js";
 import { cancellationForVisit } from "./visit.js";
 
 type BookingPayload = {
@@ -150,6 +152,7 @@ const ActionSchema = z.object({
   visit_id: z.string().uuid().optional(),
   sms_notice_key: z.string().min(1).max(100).optional(),
   cancellation_requested_by: z.enum(["gatehouse", "client"]).optional(),
+  entry_unconfirmed: z.boolean().optional(),
   expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
   amount_cents: z.number().int().positive().max(200000).optional(), // sanity cap $2000
@@ -187,6 +190,7 @@ const ActionSchema = z.object({
   // send_report: explicit owner decision to resolve an open customer
   // issue together with the re-send (C3 — never silently).
   resolve_issue: z.boolean().optional(),
+  reviewed_scope: z.boolean().optional(),
   // charge: owner confirms charging a report whose 20h reminder never
   // went out (C16 — the cron's reminder-before-charge guard, applied
   // to the manual charge too). False/absent without a reminder = 409.
@@ -1236,6 +1240,7 @@ function parseRosterCsv(csv: string): {
 async function sendConfirmationEmail(args: {
   to: string; firstName: string; date: string; win: string;
   service: string; cleaner: string; cents: number | null; visitLink: string;
+  freeCancellation: boolean;
   entryMethod?: string | null;
   frequency?: BookingFrequency | null;
 }): Promise<string | null> {
@@ -1258,7 +1263,8 @@ async function sendConfirmationEmail(args: {
   const paragraphs = [
     details,
     entry,
-    "Cancel for free at least 48 hours before your visit. Later cancellations cost $25.",
+    CLIENT_CALL,
+    args.freeCancellation ? CANCELLATION_POLICY_SUMMARY : "Cancel for free at least 48 hours before your visit. Later cancellations cost $25.",
   ];
   const renderedConfirmation = {
     text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\n`,
@@ -1584,13 +1590,17 @@ export default async function handler(req: Req, res: Res) {
       if (rowStatus === "cancelled") return json(409, { ok: false, error: "already_cancelled" });
       if (rowStatus === "paid") return json(409, { ok: false, error: "already_paid" });
       if (rowStatus === "refunded") return json(409, { ok: false, error: "already_refunded" });
+      if (reportSubmitted(visit)) return json(409, { ok: false, error: "report_locked" });
       if (visit.report_status === "sent" || visit.report_sent_at) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
+      if (cleaningStarted(visit)) return json(409, { ok: false, error: "cleaning_started" });
       const schedule = await loadCancellationJournal(visit.id);
       if (!schedule.ok) return json(503, { ok: false, error: "db_unreadable" });
       const requestedBy = parsed.data.cancellation_requested_by ?? "unspecified";
-      const { confirmed, feeCents: clientFee, review } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
+      const noEntry = parsed.data.entry_unconfirmed === true;
+      if (noEntry && requestedBy !== "gatehouse") return json(409, { ok: false, error: "invalid_transition" });
+      const { confirmed, feeCents: clientFee, review } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now(), freeCancellation(visit.checklist, schedule.rows, visit.id));
       const fee = requestedBy === "client" ? clientFee : 0;
       const expected = parsed.data.expected_fee_cents;
       if (fee > (expected ?? 0)) {
@@ -1630,7 +1640,7 @@ export default async function handler(req: Req, res: Res) {
         if (changed === 0 && (rowStatus !== currentStatus || visit.updated_at !== current.updated_at)) {
           const history = await loadCancellationJournal(current.id);
           if (!history.ok) return json(503, { ok: false, error: "db_unreadable" });
-          const fresh = cancellationForVisit(activeVisitConfirmation(history.rows), current, Date.now());
+          const fresh = cancellationForVisit(activeVisitConfirmation(history.rows), current, Date.now(), freeCancellation(current.checklist, history.rows, current.id));
           if (requestedBy === "client" && fresh.feeCents > (expected ?? 0)) {
             return json(409, { ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
           }
@@ -1638,7 +1648,7 @@ export default async function handler(req: Req, res: Res) {
         }
         return json(503, { ok: false, error: "cancellation_not_saved" });
       }
-      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
+      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, ...(noEntry ? { entry_unconfirmed: true } : {}), fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
       if (!journaled) {
         await dbUpdateCount("gh_visits", `id=eq.${visit.id}&status=eq.cancelled`, { status: rowStatus });
         return json(503, { ok: false, error: "cancellation_not_saved" });
@@ -1667,7 +1677,8 @@ export default async function handler(req: Req, res: Res) {
             subject: "Your visit is cancelled — Gatehouse Home Cleaning",
             heading: "Your visit is cancelled",
             lines: [
-              requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
+              noEntry ? "Gatehouse cancelled this visit because we couldn’t confirm entry before your cleaner needed to leave. The cleaner did not travel to your home."
+                : requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
                 : requestedBy === "client" ? "We cancelled this visit at your request." : "This visit has been cancelled.",
               fee > 0
                 ? "The $25 late-cancellation fee applies because you cancelled less than 48 hours before your confirmed arrival window."
@@ -2024,6 +2035,11 @@ export default async function handler(req: Req, res: Res) {
         return json(502, { ok: false, error: "db_unreadable" });
       }
       events = evRes.events;
+      if (events.length >= 60 && ["confirm", "assign_confirm", "resend_confirmation"].includes(action) && !freeCancellation(row.checklist, events, row.id)) {
+        const journal = await loadCancellationJournal(row.id);
+        if (!journal.ok) return json(502, { ok: false, error: "db_unreadable" });
+        events.push(...journal.rows.filter(e => e.event === "visit_created"));
+      }
       if (action === "status" && events.length >= 60) {
         // The activity feed can push a card change or payment outside its window.
         const history = await dbSelectStrict<BookingEvent>("gh_events",
@@ -2295,6 +2311,8 @@ export default async function handler(req: Req, res: Res) {
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current; neither send_report nor a
       // re-submission can fix it). An exact repeat stays a no-op.
+      if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned")) return json(409, { ok: false, error: "cleaning_started" });
+      if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -2387,6 +2405,7 @@ export default async function handler(req: Req, res: Res) {
           });
           const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
           confirmationId = await sendConfirmationEmail({
+          freeCancellation: freeCancellation(row?.checklist, events, row?.id),
             to: custEmail,
             firstName,
             date,
@@ -2469,6 +2488,8 @@ export default async function handler(req: Req, res: Res) {
       // re-confirmed to a new date — the sent report would be orphaned
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current). An exact repeat stays a no-op.
+      if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned")) return json(409, { ok: false, error: "cleaning_started" });
+      if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -2625,6 +2646,7 @@ export default async function handler(req: Req, res: Res) {
           });
           const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
           confirmationId = await sendConfirmationEmail({
+          freeCancellation: freeCancellation(row?.checklist, events, row?.id),
             to: custEmail,
             firstName,
             date,
@@ -2684,6 +2706,7 @@ export default async function handler(req: Req, res: Res) {
           });
           const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
           confirmationId = await sendConfirmationEmail({
+          freeCancellation: freeCancellation(row?.checklist, events, row?.id),
             to: custEmail,
             firstName,
             date: row?.visit_date ?? meta["gh_confirmed_date"] ?? "",
@@ -3334,6 +3357,10 @@ export default async function handler(req: Req, res: Res) {
         if (visitRow.status === "cancelled") {
           return json(409, { ok: false, error: "visit_cancelled", status: visitRow.status });
         }
+        if (allRoomsSkipped(visitRow.checklist?.rooms)) return json(409, { ok: false, error: "no_work_completed" });
+        if (visitRow.report_status === "submitted" && scopeReviewRooms(visitRow.checklist?.rooms).length && !parsed.data.reviewed_scope) {
+          return json(409, { ok: false, error: "scope_review_required" });
+        }
         if (visitRow.checklist?.concerns?.some((c) => !c.decision)) return json(409, { ok: false, error: "owner_decision_required" });
         if (visitRow.report_status !== "submitted" && visitRow.report_status !== "sent") {
           return json(409, { ok: false, error: "report_not_ready", report_status: visitRow.report_status });
@@ -3465,7 +3492,7 @@ export default async function handler(req: Req, res: Res) {
             photoDownloadTtl(p.created_at, photoPublicationSentAt(p.created_at, p.kind, visitRow.report_sent_at, publications.publications, p.id), 1) > 0);
           const rooms = visitRow.checklist?.rooms ?? [];
           const modern = rooms.some((r) => r.result);
-          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
+          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones, rooms.map(room => room.name)) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
             return json(409, { ok: false, error: "rooms_incomplete" });
           }
           if (!modern && dbPhotos.length === 0) {
@@ -3869,6 +3896,7 @@ export default async function handler(req: Req, res: Res) {
         const journaled = await logEventStrict(visitRow.id, bookingId, "owner", "report_sent", {
           version, report_sent_at: sentAt, ...photoPublication,
           email_sent: true, photos: reportPhotoCount, reminders_rearmed: true,
+            ...(parsed.data.reviewed_scope ? { reviewed_scope: true } : {}),
         });
         if (!journaled) {
           logErr("send_report", "email sent but report_sent journal failed — retry repairs it");
@@ -4293,6 +4321,7 @@ export default async function handler(req: Req, res: Res) {
       }
       const journal = await loadCancellationJournal(row.id);
       if (!journal.ok) return json(502, { ok: false, error: "db_unreadable" });
+      if (freeCancellation(row.checklist, journal.rows, row.id)) return json(409, { ok: false, error: "no_fee_due" });
       const cancelEv = latestEvent(journal.rows, "visit_cancelled");
       const feeCents = typeof cancelEv?.detail?.["fee_cents"] === "number"
         ? (cancelEv.detail["fee_cents"] as number)

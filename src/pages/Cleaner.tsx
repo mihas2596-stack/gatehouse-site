@@ -1,4 +1,4 @@
-import { CLEANER_CALL, CLEANER_WAIT } from "@/config/entry";
+import { CLEANER_CALL, CLEANER_NO_ENTRY, CLEANER_WAIT } from "@/config/entry";
 import { SMS_CLEANER, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { resolveLinkToken } from "@/lib/tokenStrip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -22,7 +22,7 @@ import { createAutosaveQueue, type AutosaveState } from "@/lib/autosaveQueue";
 import ClientContact from "@/components/ClientContact";
 import { photoBlocked } from "@/lib/photoPolicy";
 
-import { roomNeeds, skipNeedsOwner, type Checklist, type CleanerConcern } from "../../api/_room_report";
+import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, type Checklist, type CleanerConcern } from "../../api/_room_report";
 import CleanerRoom, { type CleanerPhoto as Photo, type UploadState } from "@/components/CleanerRoom";
 import VisitGuide from "@/components/VisitGuide";
 
@@ -95,6 +95,7 @@ const Cleaner = () => {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [busy, setBusy] = useState(false);
+  const [startError, setStartError] = useState("");
   const sending = useRef(false);
   const [removingPhoto, setRemovingPhoto] = useState(false);
   const [verifyRemoval, setVerifyRemoval] = useState(false);
@@ -271,7 +272,7 @@ const Cleaner = () => {
   const optimisticBlobUrls = useRef<Set<string>>(new Set());
 
   const uploadPhoto = async (room: string, kind: "after" | "before", file: File, uploaded?: UploadState["uploaded"]) => {
-    if (photoBlocked(data?.visit.no_photo_zones, room) || checklist.rooms.find((r) => r.name === room)?.no_photos) return;
+    if (photoBlocked(data?.visit.no_photo_zones, room, checklist.rooms.map(r => r.name)) || checklist.rooms.find((r) => r.name === room)?.no_photos) return;
     const tempId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const signature = `${room}|${kind}|${file.name}|${file.size}|${file.lastModified}`;
     if (seenFiles.current.has(signature)) {
@@ -441,11 +442,15 @@ const Cleaner = () => {
       return;
     }
     if (sending.current) return;
+    if (allRoomsSkipped(checklist.rooms)) {
+      setSubmitError("No rooms were cleaned. Call Gatehouse. Do not send a completion report.");
+      return;
+    }
     if (checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns))) {
       setSubmitError("This report is on hold. Check the room for a response from Gatehouse.");
       return;
     }
-    const incomplete = checklist.rooms.filter((r) => roomNeeds(r, photos, data?.visit.no_photo_zones));
+    const incomplete = checklist.rooms.filter((r) => roomNeeds(r, photos, data?.visit.no_photo_zones, checklist.rooms.map(room => room.name)));
     if (incomplete.length) {
       setMissing(incomplete.map((r) => r.name));
       setSubmitError("Check the room result, reason, or after photo.");
@@ -496,6 +501,10 @@ const Cleaner = () => {
         staleRef.current = true;
         setSubmitStale(true);
         setSubmitError("This checklist changed in another tab — reload the page to see the latest version before sending the report.");
+        return;
+      }
+      if (r.error === "no_work_completed") {
+        setSubmitError("No rooms were cleaned. Call Gatehouse before leaving.");
         return;
       }
       if (r.error === "owner_decision_required") {
@@ -616,6 +625,21 @@ const Cleaner = () => {
     </div>
   );
   const locked = !data.editable || data.confirmed === false;
+  const needsStart = !locked && checklist.free_cancellation && !checklist.started_at &&
+    (data.report_status === "none" || data.report_status === "draft");
+  const startCleaning = async () => {
+    setBusy(true);
+    setStartError("");
+    try {
+      const result = await post({ action: "start_cleaning" });
+      if (!result.ok) setStartError("Check the visit date and status with Gatehouse before starting.");
+    } catch {
+      setStartError("We couldn’t confirm the start. Check your connection and try again before cleaning.");
+    } finally {
+      await load();
+      setBusy(false);
+    }
+  };
 
   // B (payment-date gate): the visit has not happened yet — the report
   // may be sent only on or after the visit date, never before. "Today"
@@ -636,7 +660,8 @@ const Cleaner = () => {
   // room exists and is ready. (The server now seeds the standard
   // scope for a legacy row without a checklist, so 0 rooms should not
   // normally happen; this is the backstop.)
-  const unfinished = checklist.rooms.filter((r) => roomNeeds(r, photos, v.no_photo_zones));
+  const roomNames = checklist.rooms.map(r => r.name);
+  const unfinished = checklist.rooms.filter((r) => roomNeeds(r, photos, v.no_photo_zones, roomNames));
   const notReadyCount = unfinished.length;
   const selectRoom = (name: string) => { setOpenRoom(name); requestAnimationFrame(() => scrollToRoom(name)); };
   const roomHasFailedUpload = (name: string) => Object.values(uploads).some((u) => u.room === name && u.status === "error");
@@ -645,7 +670,9 @@ const Cleaner = () => {
   const readyRoomCount = checklist.rooms.filter((room) => !unfinished.includes(room) &&
     !roomAwaitingOwner(room) && !Object.values(uploads).some((u) => u.room === room.name)).length;
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
-  const waitingForOwner = checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
+  const noWork = allRoomsSkipped(checklist.rooms);
+  const scopeReview = scopeReviewRooms(checklist.rooms).length > 0;
+  const waitingForOwner = noWork || checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
   const failedUploadCount = Object.values(uploads).filter((u) => u.status === "error").length;
   // Cabinets audit (fix 2): once the report is submitted the
@@ -735,10 +762,10 @@ const Cleaner = () => {
             unconfirmed visit still needs its address/entry.) */}
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
-          <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
-          {!locked && <p className="text-base"><strong>{CLEANER_CALL}</strong> Confirm how to get in before you leave. No answer? Wait to leave and contact Gatehouse.</p>}
-          <p className="text-sm text-muted-foreground">Bring your supplies and check pet notes and photo restrictions.</p>
-          <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
+          <h2 className="font-heading text-xl font-bold">{checklist.started_at && !data.reclean ? "1. Visit details" : "1. Before you go"}</h2>
+          {!locked && (!checklist.started_at || data.reclean) && <p className="text-base"><strong>{CLEANER_CALL}</strong> {CLEANER_NO_ENTRY}</p>}
+          <p className="text-sm text-muted-foreground">{checklist.started_at && !data.reclean ? "Check pet notes and photo restrictions." : "Bring your supplies and check pet notes and photo restrictions."}</p>
+          {(!checklist.started_at || data.reclean) && <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>}
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>
@@ -816,7 +843,8 @@ const Cleaner = () => {
             <p className="text-base"><span className="font-semibold">Customer notes:</span> {v.client_notes}</p>
           )}
           {v.no_photo_zones && (
-            <p className="text-base text-destructive"><span className="font-semibold">Do not photograph:</span> {v.no_photo_zones}</p>
+            <p className="text-base text-destructive"><span className="font-semibold">Do not photograph:</span> {v.no_photo_zones}
+              <span className="block">Confirm the room labels with the client before taking pictures. If you’re unsure, skip the photo and mark it in the checklist.</span></p>
           )}
         </div>
         )}
@@ -972,25 +1000,36 @@ const Cleaner = () => {
           </div>
         )}
 
-        {!locked && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
+        {needsStart && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
+            <h2 className="font-heading text-xl font-bold">2. Start at the home</h2>
+            <p>Tap only when you’re inside and ready to clean. Wait for the checklist to open before starting. The client can cancel for free until then.</p>
+            <details>
+              <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
+              <ReportChecklistView checklist={checklist} />
+            </details>
+            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || searchParams.get("pv") === "1"}
+              onClick={() => void startCleaning()}>{busy ? "Checking visit…" : "Start cleaning"}</Button>
+            {startError && <p role="alert" className="text-destructive">{startError}</p>}
+          </section>}
+          {!locked && !needsStart && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
           <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
           <p className="mt-2 font-semibold" aria-live="polite">Rooms ready: {readyRoomCount} of {checklist.rooms.length}</p>
           <progress className="mt-1 h-2 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={readyRoomCount} />
           <p className="mt-1 text-sm text-muted-foreground">Choose any room. You can reopen it at any time.</p>
         </div>}
-        {!locked && checklist.rooms.map((room, i) => {
+        {!locked && !needsStart && checklist.rooms.map((room, i) => {
           const open = openRoom === undefined ? i === 0 : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
             .find((candidate) => !roomAwaitingOwner(candidate) && (unfinished.includes(candidate) || roomHasFailedUpload(candidate.name)));
           return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
-            photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} concerns={checklist.concerns ?? []}
+            photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} roomNames={roomNames} concerns={checklist.concerns ?? []}
             busy={busy || verifyRemoval} awaitingOwner={roomAwaitingOwner(room)} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
             upload={(kind, file) => void uploadPhoto(room.name, kind, file)} uploads={uploads} retry={retryUpload} dismiss={dismissUpload}
             remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
         })}
 
-        {!locked && (
+        {!locked && !needsStart && (
           <>
             <details className="rounded-xl border border-border bg-card p-4 mt-4">
               <summary className="min-h-[44px] cursor-pointer font-semibold">Add a note for Gatehouse (optional)</summary>
@@ -1050,10 +1089,11 @@ const Cleaner = () => {
                 </div>
               ) : <p className="my-2">Gather your supplies and secure the home as instructed.</p>}
               {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
-              {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones)}</button></p>)}
-              {waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
+              {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones, roomNames)}</button></p>)}
+              {noWork && <p role="alert">No rooms were cleaned. Don’t send a completion report. <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse</a> to arrange the next step.</p>}
+                {!noWork && waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && !needsLockup && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>Ready to send. The client will get a private report link by email.</p>}
+              {allRoomsReady && !needsLockup && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>{scopeReview ? "Gatehouse will review the unfinished work before the client gets this report." : "Ready to send. The client will get a private report link by email."}</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
@@ -1068,13 +1108,14 @@ const Cleaner = () => {
                       ? "Review failed photos"
                     : saveState === "stale" || submitStale
                       ? "Reload checklist before sending"
-                      : waitingForOwner
+                      : noWork ? "No cleaning completed"
+                : waitingForOwner
                         ? "Waiting for Gatehouse"
                         : checklist.rooms.length === 0
                           ? "Finish & send report"
                           : !allRoomsReady
                             ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
-                            : "Finish & send report"}
+                            : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">
               Your work saves automatically. Wait for confirmation after sending.

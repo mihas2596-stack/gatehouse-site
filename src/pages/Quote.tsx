@@ -756,7 +756,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             {step === 1 ? "See your cleaning price" : "Your visit"}
           </h1>
           <p className="mt-1 text-base text-muted-foreground">
-            {step === 1 ? "No email or card needed to see your price." : "Choose your preferred date. We’ll confirm availability by email."}
+            {step === 1 ? "No email or card needed to see your price." : "Choose your preferred date. We’ll confirm availability by email. We’ll agree on an arrival window with you before confirming the visit."}
           </p>
         </div>
         <div className="rounded-2xl border border-border bg-card p-3 sm:p-6 md:p-7">
@@ -1162,7 +1162,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                   </details>
                 </div>
-                <p className="text-sm text-muted-foreground sm:col-span-2">Add access, parking, and other instructions on your private visit page after confirmation.</p>
+                <p className="text-sm text-muted-foreground sm:col-span-2">After confirmation, add entry instructions, parking details and any pets on your private visit page.</p>
               </div>
               <h2 className="mt-5 border-t border-border pt-4 font-heading text-xl font-bold mb-2">Your private photo report</h2>
               <p className="mb-3 text-sm">You can exclude rooms from photos on your visit page before cleaning.</p>

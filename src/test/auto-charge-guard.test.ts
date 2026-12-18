@@ -181,6 +181,18 @@ describe("G2: timer charge re-verifies amount + identity against the row", () =>
       { event: "reminder_sent", detail: {}, created_at: hoursAgo(25) },
     ];
   };
+  it("blocks previously sent all-skipped reports even after a reminder and the deadline", async () => {
+    ready();
+    row["checklist"] = { rooms: [
+      { name: "Kitchen", items: [], result: "skipped", client_requested_skip: true, skip_reason: "Client request" },
+      { name: "Bathroom", items: [], result: "skipped", client_requested_skip: true, skip_reason: "Client request" },
+    ] };
+    const r = await run();
+    expect(r.body["charged"]).toBe(0);
+    expect(piCalls).toBe(0);
+    expect(row.status).not.toBe("payment_pending");
+  });
+
   it("row amount mismatch blocks the charge", async () => {
     ready();
     row["amount_cents"] = 20000;

@@ -33,7 +33,7 @@ const alsoAvailable: ServiceCard[] = [
     icon: Home,
     title: "Move‑in / Move‑out",
     link: "/quote?service=moveinout",
-    desc: "A thorough clean for an empty home, including the inside of cabinets, drawers and appliances.",
+    desc: "A thorough clean for an empty home, including the inside of cabinets, drawers, the oven, the fridge and the microwave.",
   },
 ];
 

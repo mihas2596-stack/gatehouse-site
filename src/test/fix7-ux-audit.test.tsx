@@ -138,16 +138,18 @@ describe("fix7 — UX audit fixes", () => {
     expect(duration?.a).not.toContain("2–4 hours");
     const cancel = FAQS.find((f) => f.q === "How do I pause or cancel?");
     expect(cancel?.a).toContain("Rescheduling is always free.");
-    expect(cancel?.a).toContain("cancel for free until we confirm your visit");
-    expect(cancel?.a).toContain("a $25 fee applies if you cancel less than 48 hours before your arrival window starts");
+    expect(cancel?.a).toContain("cancel for free any time before cleaning starts, even within 48 hours of your visit");
+    expect(cancel?.a).not.toContain("$25");
     const cost = FAQS.find((f) => f.q === "How much does it cost?");
     expect(cost?.a).toContain("Homes with 6+ bedrooms or 6+ full bathrooms");
   });
 
-  it("Terms §6: rescheduling is free at any time, $25 is cancellation only", () => {
+  it("Terms §6: rescheduling is free and new cancellations are free until work starts", () => {
     render(<MemoryRouter><Terms /></MemoryRouter>);
     expect(screen.getByText("Rescheduling:")).toBeInTheDocument();
     expect(screen.getByText("free at any time.")).toBeInTheDocument();
+    expect(screen.getByText(/cancel for free any time before cleaning starts/)).toBeInTheDocument();
+    expect(screen.queryByText(/\$25\b/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Free cancellation or rescheduling/)).not.toBeInTheDocument();
   });
 

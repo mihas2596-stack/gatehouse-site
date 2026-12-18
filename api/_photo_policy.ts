@@ -6,16 +6,38 @@
  *
  * Shared with the client through its pure re-export. Keep API imports
  * in api/ — this file must stay dependency-free. */
-export function photoBlocked(zones: string | null | undefined, room: string): boolean {
-  const normal = (value: string) => value.toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-  const name = normal(room);
-  const family = name.replace(/ \d+$/, "").replace(/s$/, "");
-  return (zones ?? "").split(/[,;\n]/).some((text) => {
-    const zone = normal(text);
-    if (!zone) return false;
-    if (/^(all|any|everywhere|no photos|no photography)$|\b(all rooms|every room|whole (house|home)|entire (house|home)|no photos anywhere)\b/.test(zone)) return true;
-    if (zone === name || (" " + zone + " ").includes(" " + name + " ")) return true;
-    return !/\d/.test(zone) && Boolean(family) && (zone === family || (" " + zone + " ").includes(" " + family + "s "));
+const normalZone = (value: string) => value.toLowerCase().replace(/[’']/g, "").replace(/\s+/g, " ").trim();
+export const zoneParts = (zones?: string | null) => (zones ?? "").split(/[,;\n]/).map(v => v.trim()).filter(Boolean);
+const familyOf = (name: string) => normalZone(name).replace(/ \d+$/, "").replace(/s$/, "");
+const allZones = /^(all|any|everywhere|no photos|no photography|all rooms|every room|whole (house|home)|entire (house|home)|no photos anywhere)$/;
+const bedrooms = /^(?:(?:the|my) )?(?:nursery|nurseries|(?:kids?|childs?|childrens?|main|primary|master|baby|babys|guest) (?:bed)?rooms?)$/;
+function matchesZone(zone: string, room: string): boolean {
+  const family = familyOf(room);
+  return zone === normalZone(room) || zone === family || zone === family + "s" ||
+    (family === "bedroom" && bedrooms.test(zone));
+}
+
+// Preserve the customer's original words. Never guess a numbered room from
+// a nickname. Unknown free text pauses photography throughout this visit.
+export function unrecognizedZone(zones: string | null | undefined, names: string[]): boolean {
+  return zoneParts(zones).some(part => {
+    const zone = normalZone(part);
+    return !allZones.test(zone) && !names.some(name => matchesZone(zone, name));
+  });
+}
+
+export function photoBlocked(zones: string | null | undefined, room: string, names?: string[]): boolean {
+  if (!zones?.trim()) return false;
+  if (names?.length && unrecognizedZone(zones, names)) return true;
+  // A generic add-on photo could include any excluded room.
+  if (["additional agreed work", "other areas"].includes(normalZone(room))) return true;
+  return zoneParts(zones).some(part => {
+    const zone = normalZone(part);
+    if (allZones.test(zone) || matchesZone(zone, room)) return true;
+    // Older callers may lack a room list. Recognize standard room names,
+    // otherwise keep the restriction rather than silently discarding it.
+    return !names?.length && !bedrooms.test(zone) &&
+      !/^(?:kitchen|living room|(?:half )?bathrooms?|bedrooms?)(?: \d+)?$/.test(zone);
   });
 }
 

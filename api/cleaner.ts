@@ -40,7 +40,7 @@ import {
 // calendar-validated copy (an impossible date like "2026-13-40" is
 // never future). The regex-only local copy used to read it as future.
 // Re-exported so existing imports keep working.
-import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate } from "./_visit_date.js";
+import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork } from "./_visit_date.js";
 export { isFutureVisitDate };
 // M5: orphan accounting — objects signed for upload but never
 // registered are listed from Storage and counted against the cap.
@@ -49,7 +49,7 @@ import { cleanerLinkSecretCandidates, verifyCleanerLinkV2 } from "./_cleaner_lin
 import { isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS, photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
 import { buildWorkRooms } from "./_work_scope.js";
-import { roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
+import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
 import { emailReviewDeadline, reportEmail } from "./_email_copy.js";
 import { cleanerEntryView, deleteAccess, loadAccess } from "./_visit_access.js";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
@@ -376,7 +376,8 @@ async function journalRecleanDate(visitId: string): Promise<string | null> {
 }
 
 export function missingRooms(checklist: Checklist, photos: { room: string; kind: string }[], zones: string | null = null): string[] {
-  return checklist.rooms.filter((r) => roomNeeds(r, photos, zones)).map((r) => r.name);
+  const names = checklist.rooms.map(r => r.name);
+  return checklist.rooms.filter((r) => roomNeeds(r, photos, zones, names)).map((r) => r.name);
 }
 
 // Keep the booked tasks and the owner's decisions when a phone saves an older draft.
@@ -392,7 +393,7 @@ function mergeRoomWork(scope: Checklist, edits: Checklist): Checklist {
 function submissionState(visit: VisitRow) {
   return { ok: true, already: true, report_status: visit.report_status,
     published: visit.report_status === "sent", email_sent: visit.report_status === "sent" && visit.report_bounced === false,
-    held: visit.report_status === "submitted" && (visit.issue_open === true || !!visit.checklist?.previous_report || visit.reclean_status === "submitted") };
+    held: visit.report_status === "submitted" && (scopeReviewRooms(visit.checklist?.rooms).length > 0 || visit.issue_open === true || !!visit.checklist?.previous_report || visit.reclean_status === "submitted") };
 }
 
 async function photosOf(visitId: string): Promise<PhotoRow[]> {
@@ -1098,6 +1099,27 @@ export default async function handler(req: Req, res: Res) {
       return json(409, { ok: false, error: "report_locked", report_status: visit.report_status });
     }
 
+    // For new bookings, entry alone is not the start of cleaning. Compete
+    // with cancellation against the same confirmed visit and revision.
+    const needsStart = visit.checklist?.free_cancellation === true && !visit.checklist.started_at &&
+      (visit.report_status === "none" || visit.report_status === "draft");
+    if (action === "start_cleaning") {
+      if (visit.checklist?.started_at) return json(200, { ok: true, already: true });
+      if (!needsStart || visit.status !== "confirmed" || visit.visit_date !== todayInNewYork(Date.now())) {
+        return json(409, { ok: false, error: "check_visit_date" });
+      }
+      const guard = visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "";
+      const saved = await dbUpdateCount("gh_visits",
+        `id=eq.${visit.id}&status=eq.confirmed&report_status=in.(none,draft)${guard}`,
+        { report_status: "draft", checklist: { ...effectiveChecklist(visit), started_at: new Date().toISOString() } });
+      if (saved !== 1) return json(saved < 0 ? 502 : 409, { ok: false, error: "visit_state_changed" });
+      await logEvent(visit.id, visit.booking_id, "cleaner", "cleaning_started", {});
+      return json(200, { ok: true });
+    }
+    if (needsStart && ["checklist", "photo_sign", "photo_register", "submit"].includes(action)) {
+      return json(409, { ok: false, error: "start_required" });
+    }
+
     if (action === "contact_gatehouse") {
       const kind = body.kind, room = body.room;
       const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
@@ -1446,6 +1468,9 @@ export default async function handler(req: Req, res: Res) {
         return json(400, { ok: false, error: "invalid_checklist", unknown_labels: unknownLabels });
       }
       checklist = mergeRoomWork(scope, checklist);
+      if (allRoomsSkipped(checklist.rooms)) {
+        return json(409, { ok: false, error: "no_work_completed" });
+      }
       if (checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns))) {
         return json(409, { ok: false, error: "owner_decision_required" });
       }
@@ -1523,11 +1548,12 @@ export default async function handler(req: Req, res: Res) {
       // client's report. Exceptions stay with the owner: an open issue
       // holds the report in the review queue, and a failed publish falls
       // back to the same queue instead of starting an invisible clock.
-      const held = visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
+      const review = scopeReviewRooms(checklist.rooms);
+      const held = review.length > 0 || visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
       if (held) {
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
-          `The cleaner submitted the photo report, but it is HELD for review: an issue is open on this visit.\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to resolve the issue and send the report.`,
+          `The report is on hold. ${review.length ? "Check unfinished work in " + review.map(r => r.name).join(", ") + " and confirm the scope with the client before publishing." : "Review the issue or return visit before publishing."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to review the report.`,
         );
         if (!emailed) {
           await logEvent(visit.id, visit.booking_id, "system", "owner_email_failed", {

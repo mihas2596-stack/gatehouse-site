@@ -1,5 +1,5 @@
 import { loadQuoNotices } from "./_quo_owner.js";
-import type { Checklist } from "./_room_report.js";
+import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // Owner view API — read-only lists over the visit database.
 //   GET /api/owner?view=list              → latest visits + photo counts
 //   GET /api/owner?view=detail&visit_id=  → one visit: photos (signed URLs),
@@ -12,6 +12,7 @@ import type { Checklist } from "./_room_report.js";
 import { dbConfigured, dbConfig, dbSelectStrict, storageSignDownload } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { isAllowedOrigin } from "./_origin.js";
+import { freeCancellation } from "../src/config/cancellation.js";
 import { cancellationForVisit } from "./visit.js";
 import { paymentBasis } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
@@ -273,7 +274,9 @@ export default async function handler(req: Req, res: Res) {
       if (!publications.ok) return json(502, { ok: false, error: "db_error" });
       const ttl = (ph: typeof photosRes.rows[number]) => photoDownloadTtl(ph.created_at,
         photoPublicationSentAt(ph.created_at, ph.kind, typeof visit.report_sent_at === "string" ? visit.report_sent_at : null, publications.publications, ph.id), 3600);
-      const photos = photosRes.rows.filter((ph) => ttl(ph) > 0);
+      const photos = photosRes.rows.filter((ph) => ttl(ph) > 0 &&
+        (ph.kind === "client" || !roomPhotosBlocked(visit.checklist as Checklist | null,
+          typeof visit.no_photo_zones === "string" ? visit.no_photo_zones : null, ph.room)));
       const photosWithUrls = await Promise.all(
         photos.map(async (ph) => {
           const seconds = ttl(ph);
@@ -310,7 +313,7 @@ export default async function handler(req: Req, res: Res) {
       const events = journalEvents.slice(0, 100);
       const { feeCents } = cancellationForVisit(activeVisitConfirmation(journalEvents), {
         status: visit["status"], visit_date: visit["visit_date"], window: visit["window"],
-      }, Date.now());
+      }, Date.now(), freeCancellation(visit["checklist"], journalEvents, visitId));
       // O5: opened binds to the row's current issuance, not to history.
       const openedAt = openedAtForIssuance(journalEvents, visit["cleaner_link_issuance"]);
       // O3: current failure only (a later success or a paid row clears it).
@@ -320,7 +323,7 @@ export default async function handler(req: Req, res: Res) {
       // O4: the Charge button's availability comes from the server's own
       // payment-basis rule — the same rule the charge action enforces —
       // so the panel never offers a retry the server would refuse.
-      const canCharge = !["paid", "cancelled", "refunded"].includes(String(visit["status"])) && paymentBasis(
+      const canCharge = !allRoomsSkipped((visit.checklist as Checklist | null)?.rooms) && !["paid", "cancelled", "refunded"].includes(String(visit["status"])) && paymentBasis(
         {
           reportSentAt: typeof visit["report_sent_at"] === "string" ? (visit["report_sent_at"] as string) : null,
           events: journalEvents,
