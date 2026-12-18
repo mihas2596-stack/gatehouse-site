@@ -1,6 +1,6 @@
 import { RECLEAN_PROMISE } from "@/config/reclean";
 import { useState } from "react";
-import { CheckCircle2, Circle, ThumbsUp, Flag, RotateCcw, ChevronDown } from "lucide-react";
+import { CheckCircle2, Circle, ThumbsUp, Flag, RotateCcw, ChevronDown, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import bedroomPhoto from "@/assets/hero-real-bedroom.webp";
 
@@ -79,22 +79,29 @@ function RoomCard({ name, photo, checks }: { name: string; photo?: { src: string
  * report" action. The full demo opens on demand — it is marked Sample/Demo
  * throughout, and its buttons are labeled demo actions that send nothing.
  */
-const ReportShowcase = () => {
+const ReportShowcase = ({ onClose }: { onClose?: () => void }) => {
   const [expanded, setExpanded] = useState(false);
   const [state, setState] = useState<DemoState>("idle");
 
   return (
-    <section className="border-b border-border/60 bg-background py-8 md:py-10" aria-label="Sample report">
+    <section className="border-b border-border/60 bg-background pb-6 pt-2 md:pb-10" aria-label="Sample report">
       <div className="container">
         <div className="mx-auto max-w-2xl">
-          <h2 className="text-center font-heading text-2xl font-bold text-sage-foreground md:text-heading-secondary">
-            See a sample report
-          </h2>
-          <p className="mt-3 text-center text-base leading-relaxed text-foreground">
-            See how each room’s result, after photos and checklist appear in your report.
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-heading text-2xl font-bold text-sage-foreground md:text-heading-secondary">
+              Sample photo report
+            </h2>
+            {onClose && (
+              <button type="button" onClick={onClose} aria-label="Hide sample report"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-border bg-card text-primary hover:bg-secondary">
+                <X aria-hidden="true" className="h-5 w-5" />
+              </button>
+            )}
+          </div>
+          <p className="mt-2 text-base leading-normal text-foreground">
+            Check the photos and tasks for each room. Try the demo below without making a payment.
           </p>
-
-          <div className="mt-6 rounded-xl border border-border bg-card p-4">
+          <div className="mt-4 rounded-xl border border-border bg-card p-3 sm:p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <p className="text-base font-bold text-sage-foreground">Visit report</p>
               <span className="rounded-full bg-peach px-2.5 py-1 text-sm font-bold uppercase tracking-wide text-foreground">
@@ -189,6 +196,13 @@ const ReportShowcase = () => {
               </Button>
             )}
           </div>
+          {onClose && (
+            <div className="mt-4 text-center">
+              <Button variant="outline" size="sm" className="min-h-12 rounded-full px-5 text-base" onClick={onClose}>
+                Close sample report
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </section>
