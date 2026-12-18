@@ -61,7 +61,7 @@ const FAQ = () => (
                     <AccordionTrigger className="text-left font-heading text-base font-semibold text-sage-foreground hover:no-underline md:text-lg">
                       {faq.q}
                     </AccordionTrigger>
-                    <AccordionContent className="text-base leading-relaxed text-muted-foreground">
+                    <AccordionContent className="text-base leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                       {faq.a}
                       {faq.link && (
                         <>

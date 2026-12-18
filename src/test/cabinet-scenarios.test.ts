@@ -416,8 +416,12 @@ async function call(handler: (req: unknown, res: unknown) => Promise<void> | voi
   return r;
 }
 
+// One client per independent scenario. Requests within a scenario still share the same rate limit.
+let scenario = 0;
 const BA = (body: Record<string, unknown>) =>
-  call(bookingAction, { method: "POST", body, headers: { authorization: AUTH, origin: "https://www.gatehousehomecleaning.com" } });
+  call(bookingAction, { method: "POST", body, headers: {
+    authorization: AUTH, origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": `198.51.100.${scenario}`,
+  } });
 const CL = (body: Record<string, unknown>) =>
   call(cleanerHandler, { method: "POST", headers: {}, body });
 const RP = (body: Record<string, unknown>) =>
@@ -428,6 +432,7 @@ const RPGET = () => call(reportHandler, { method: "GET", headers: {}, query: { b
 const VSGET = () => call(visitHandler, { method: "GET", headers: {}, query: { bt: bt() } });
 
 beforeEach(() => {
+  scenario++;
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
   vi.stubEnv("ADMIN_TOKEN", "adm-secret");
   vi.stubEnv("RESEND_API_KEY", "re_test");
@@ -815,6 +820,22 @@ describe("full cabinet chain", () => {
 
     const rep = await RPGET();
     expect(rep.body.delivery_failed).toBe(true);
+  });
+
+  it("keeps a same-day cleaner no-show free across the visit, report, cleaner and fee handlers", async () => {
+    const ct = confirmedWorld();
+    expect((await VSGET()).body.state).toBe("confirmed");
+    const cancel = await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "gatehouse", expected_fee_cents: 0 });
+    expect(cancel.body).toMatchObject({ ok: true, fee_cents: 0 });
+    expect((await VSGET()).body).toMatchObject({ state: "cancelled", cancelled_by_gatehouse: true });
+    expect((await RPGET()).body.state).toBe("cancelled");
+    const cleaner = await call(cleanerHandler, { method: "GET", headers: {}, query: { ct } });
+    expect(cleaner.body).toMatchObject({ cancelled: true, editable: false });
+    const charge = await BA({ action: "charge_fee", booking_id: BID });
+    expect(charge.code).toBe(409);
+    expect(charge.body.error).toBe("no_fee_due");
+    expect(piCalls).toHaveLength(0);
+    expect(evts.filter(e => e.event === "visit_cancelled")).toHaveLength(1);
   });
 
   it("cancelled visit is read-only for the cleaner", async () => {
@@ -1211,6 +1232,29 @@ describe("mobile visit through the real handlers", () => {
     }
   }, 60000);
 
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("handles a missed arrival without a client fee or stale travel instructions", async () => {
+    const ct = confirmedWorld();
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner?visit=" + ROW_ID);
+      await page.locator("#block-summary summary").filter({ hasText: "More actions" }).click();
+      await page.getByRole("button", { name: "Gatehouse needs to cancel" }).click();
+      const dialog = page.getByRole("alertdialog");
+      await dialog.getByText(/client will owe nothing/).waitFor();
+      await dialog.getByRole("button", { name: "Cancel visit", exact: true }).click();
+      await page.getByText(/Visit cancelled. No fee./).waitFor();
+      await page.goto(origin + "/visit?bt=" + bt());
+      await page.getByText(/Gatehouse cancelled this visit. You owe nothing/).waitFor();
+      expect(await page.getByText("Cleaner hasn’t arrived?").count()).toBe(0);
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      await page.getByText(/Do not travel to the home/).waitFor();
+      expect(await page.getByText(/Before you go|Finish & send report|Getting in|awaiting confirmation/).count()).toBe(0);
+      expect(await page.getByRole("link", { name: /Call Gatehouse/ }).getAttribute("href")).toBe("tel:+17705258599");
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 45_000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("confirms lock-up only after the customer opts in", async () => {
     const ct = confirmedWorld();
     const { browser, page, origin } = await mobileWorld();
@@ -1223,6 +1267,16 @@ describe("mobile visit through the real handlers", () => {
         await page.setViewportSize({ width: 390, height: 844 });
       };
       await page.goto(origin + "/visit?bt=" + bt());
+      const late = page.getByText("Cleaner hasn’t arrived?", { exact: true });
+      await late.click();
+      const contact = page.getByRole("link", { name: "Call Gatehouse (770) 525-8599" });
+      expect(await contact.getAttribute("href")).toBe("tel:+17705258599");
+      expect(await contact.isVisible()).toBe(true);
+      await page.getByText(/call us before cancelling/).waitFor();
+      await fit();
+      await late.click();
+      expect(rows[0].status).toBe("confirmed");
+      expect(piCalls).toHaveLength(0);
       await page.getByRole("button", { name: "Add entry instructions" }).click();
       const away = page.getByLabel(/No one will be home/);
       await page.getByLabel(/I’ll be home to let/).check();
@@ -1238,6 +1292,8 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/cleaner?ct=" + ct);
       const lock = page.getByLabel("I locked up and left the home.");
       await lock.waitFor();
+      await page.getByText(/Wait to leave and contact Gatehouse/).waitFor();
+      await page.getByText(/pause the visit. Don’t submit a report/).waitFor();
       await fit();
       const finish = page.getByRole("button", { name: "Finish & send report" });
       expect(await finish.isDisabled()).toBe(true);
@@ -1246,6 +1302,7 @@ describe("mobile visit through the real handlers", () => {
       await vi.waitFor(() => expect(rows[0].report_status).toBe("sent"), { timeout: 5000 });
       await page.goto(origin + "/visit?bt=" + bt());
       await page.getByText(/confirmed they locked up and left/).waitFor();
+      expect(await late.count()).toBe(0);
       await fit();
       expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
       expect([...acceptedEmails.values()][0].body).not.toContain("test-only-entry");
@@ -1282,11 +1339,18 @@ describe("mobile visit through the real handlers", () => {
       await schedule.getByLabel("Arrival end").fill("14:00");
       await owner.getByRole("button", { name: "Assign & confirm visit" }).click();
       await owner.getByText("Next: Send the cleaner link if you haven’t already").waitFor();
+      const arrivalHelp = owner.getByText("Entry or arrival problem?", { exact: true });
+      await arrivalHelp.click();
+      await owner.getByText(/wait to leave until the client confirms entry/).waitFor();
+      await owner.getByText(/Leave the report unsent/).waitFor();
+      await owner.getByText(/under More actions for a free cancellation/).waitFor();
+      await arrivalHelp.click();
       await owner.getByRole("button", { name: "View link & message" }).click();
       const link = new URL((await owner.getByLabel("Cleaner link (full URL)").innerText()).trim());
       await context.clock.fastForward(46_000);
       await customer.getByRole("region", { name: "Confirmed visit details" }).getByText("Ana Torres", { exact: true }).waitFor();
       expect(await customer.locator("#v-zones").inputValue()).toBe("Nursery");
+      expect(await customer.getByText("Cleaner hasn’t arrived?").count()).toBe(0);
       const cleaner = await context.newPage();
       cleaner.setDefaultTimeout(8000);
       await cleaner.goto(origin + link.pathname + link.search);

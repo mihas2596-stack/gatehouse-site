@@ -1146,6 +1146,13 @@ const Visit = () => {
                   </div>
                 )}
                 {bookingDetails}
+                {!isPreview && !data.report_preparing && isCleaningDay && (
+                  <details className="mt-2 border-t border-border">
+                    <summary className="cursor-pointer py-3 font-semibold">Cleaner hasn’t arrived?</summary>
+                    <p>If the arrival window has passed, call us before cancelling. We’ll check with your cleaner. If they can’t come, we’ll offer a new date or cancel at no charge.</p>
+                    <a className="inline-flex min-h-11 items-center py-2 font-semibold underline" href="tel:+17705258599">Call Gatehouse (770) 525-8599</a>
+                  </details>
+                )}
               </section>
             )}
             {cardChoiceNeeded && (
@@ -1177,7 +1184,7 @@ const Visit = () => {
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
-                  {entryReady ? "Entry instructions saved."
+                  {entryReady ? <><span>Entry instructions saved.</span> Please reply when your cleaner contacts you to confirm entry before leaving.</>
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
@@ -1311,9 +1318,11 @@ const Visit = () => {
             )}
             {data.state === "date_passed" && (
               <p className="text-lg text-foreground mb-6 text-center">
-                The date for this visit has already passed, so nothing is booked for that day and
-                no card is needed. Pick a new date below or review your cancellation options.
-                If you have any questions, email us and we&apos;ll reply within one business day.
+                {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a> before choosing a new date or cancelling.</> : <>
+                  The date for this visit has already passed, so nothing is booked for that day and
+                  no card is needed. Pick a new date below or review your cancellation options.
+                  If you have any questions, email us and we&apos;ll reply within one business day.
+                </>}
               </p>
             )}
             {data.state === "card_failed" && (
@@ -1445,7 +1454,7 @@ const Visit = () => {
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
-                  If entry fails, we re-check your instructions, contact you and wait before we count the visit as missed.
+                  Your cleaner will wait for you to confirm entry before leaving for your home. If they arrive but can’t get in, we’ll pause the visit and contact you to arrange entry or a new date.
                 </p>
               </details>
             )}
@@ -1499,6 +1508,9 @@ const Visit = () => {
                   </Button>
                 ) : (
                   <div>
+                    {reviewedCancelFee > 0 && data.state === "confirmed" && !data.report_preparing && (
+                      <p className="mb-3">Cleaner can’t come? <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a> so we can reschedule or cancel at no charge.</p>
+                    )}
                     <div className="space-y-2 mb-3 text-sm">
                       <label className="flex gap-2 items-start">
                         <input type="radio" name="scope" checked={cancelScope === "once"} onChange={() => setCancelScope("once")} className="mt-1" />

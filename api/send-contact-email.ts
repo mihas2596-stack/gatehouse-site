@@ -7,7 +7,7 @@ import { z } from "zod";
 import { buildWorkRooms } from "./_work_scope.js";
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent, logEventStrict } from "./_db.js";
 import { ownerNotificationEmail, ownerPanelUrl, ownerRequestEmailBody } from "./_owner_email.js";
-import { emailDate, emailArrivalWindow, emailDocument, paymentEmailCopy } from "./_email_copy.js";
+import { emailDate, emailArrivalWindow, emailDocument, paymentEmailCopy, paymentReviewCopy } from "./_email_copy.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 
 type BookingPayload = {
@@ -1409,7 +1409,6 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           ? `We’ll email you about pricing by ${deadline}, before you choose a card. No action needed now.`
           : action ? "Your visit is not confirmed yet. $0 due today."
           : "Your visit is not confirmed yet. Reply to this email for help with your card.";
-        const payment = "After cleaning, you have 24 hours from the photo report to approve payment or report a problem. Otherwise, we’ll charge your card at the next scheduled billing time.\n\n“Report an issue” stops automatic payment for this visit (closing the issue does not restart it).";
         const paragraphs = [
           nextStep,
           requestLines,
@@ -1417,7 +1416,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           scopeNote,
           testNote.trim(),
           deepPara.trim(),
-          !needsCustomQuote && payment,
+          !needsCustomQuote && paymentReviewCopy,
         ].filter((line): line is string => Boolean(line));
         const textBody = !isQuote
           ? `Hi ${firstName},\n\nThanks for your question. We’ll reply within one business day. This is a general inquiry, not a booking request.\n\nGatehouse Home Cleaning`

@@ -64,5 +64,13 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await page.goto("/services");
     await expect(page.locator("article a[data-main-cta]")).toHaveCount(4);
     await expect(quick).toHaveCount(0);
+    await page.goto("/faq");
+    await page.getByRole("button", { name: /not happy with the cleaning/ }).click();
+    await expect(page.getByText(/send your message. Wait for confirmation/)).toBeVisible();
+    await page.getByRole("button", { name: /get into my home/ }).click();
+    await expect(page.getByText(/pause the visit and contact you/)).toBeVisible();
+    await page.getByRole("button", { name: /if the cleaner can't make it/ }).click();
+    await expect(page.getByText(/offer a new date or cancel at no charge/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
