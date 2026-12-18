@@ -50,19 +50,31 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await links.locator('a[href="/faq"]').click();
     await expect(page).toHaveURL(/\/faq$/);
     if (width < 768) {
+      const bar = page.locator('nav[aria-label="Quick action"]');
+      const spacer = footer.locator(".mobile-cta-space");
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      // At the top of FAQ, the inline quote action is below the fold.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(bar).toBeVisible();
+      await expect(spacer).toBeVisible();
+      expect((await spacer.boundingBox())!.height).toBeGreaterThanOrEqual((await bar.boundingBox())!.height);
+      expect(await page.locator("main").evaluate(el => getComputedStyle(el).paddingBottom)).toBe("0px");
       await toggle.click();
       await expect(links).toBeVisible();
       await toggle.click();
       await expect(links).toBeHidden();
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-      const bar = page.locator('nav[aria-label="Quick action"]:visible');
-      await expect.poll(async () => {
-        const fixed = await bar.boundingBox();
-        const terms = (await footer.locator('a[href="/terms"]').boundingBox())!;
-        return terms.y + terms.height <= (fixed?.y ?? height);
-      }).toBe(true);
-      expect(await page.locator("main").evaluate(el => getComputedStyle(el).paddingBottom)).toBe("0px");
+      // The inline action takes over at the end of FAQ. No duplicate button or empty strip.
+      await expect(page.locator("main [data-main-cta]")).toBeInViewport();
+      await expect(bar).toHaveCount(0);
+      await expect(spacer).toBeHidden();
+      await expect(footer.locator('a[href="/terms"]')).toBeInViewport({ ratio: 1 });
+      await expect(footer.locator('a[href="/privacy"]')).toBeInViewport({ ratio: 1 });
+      const blocked = await footer.locator("a:visible").evaluateAll(anchors => anchors.some(a => {
+        const rect = a.getBoundingClientRect();
+        return !a.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }));
+      expect(blocked).toBe(false);
     }
 
     await page.goto("/quote");
