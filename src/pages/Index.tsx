@@ -5,6 +5,7 @@ import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
 import { ArrowDownRight, Check } from "lucide-react";
 import ReportShowcase, { bedroomPreview } from "@/components/ReportShowcase";
+import ownerPortrait from "@/assets/nik-founder.jpeg";
 import heroImage from "@/assets/hero-real-bedroom.webp";
 
 import { CITIES } from "@/config/cities";
@@ -119,6 +120,29 @@ const Index = () => {
             </ul>
           </figcaption>
         </figure>
+      </div>
+    </section>
+
+    <section aria-labelledby="meet-nick" className="border-b border-border/60 bg-card">
+      <div className="container mx-auto grid max-w-5xl grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 py-5 sm:gap-x-6 sm:py-6">
+        <img
+          src={ownerPortrait}
+          alt="Nick, owner of Gatehouse Home Cleaning"
+          width={112}
+          height={112}
+          loading="lazy"
+          className="h-16 w-16 rounded-full object-cover object-top ring-1 ring-border sm:row-span-3 sm:h-28 sm:w-28"
+        />
+        <h2 id="meet-nick" className="font-heading text-2xl font-bold leading-tight text-sage-foreground sm:text-3xl">
+          Meet Nick, your direct contact
+        </h2>
+        <p className="col-span-2 max-w-[62ch] text-base text-foreground sm:col-span-1 sm:text-lg">
+          I own Gatehouse. I’ll coordinate your cleaning and help with any concerns. You’ll know who’s coming before your visit.
+        </p>
+        <div className="col-span-2 flex flex-wrap gap-x-5 sm:col-span-1">
+          <Link to="/about" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Contact Nick</Link>
+          <Link to="/faq#reclean" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">How free re-cleans work</Link>
+        </div>
       </div>
     </section>
 

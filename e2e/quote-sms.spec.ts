@@ -31,6 +31,10 @@ test("optional service texts and policy links precede the final summary and Send
   await expect(form).toContainText(/HELP/);
   await expect(form).toContainText("Gatehouse Home Cleaning");
   await expect(sms).toHaveAccessibleName(/text|SMS/i);
+  expect(await form.evaluate(el => {
+    const elements = ["#b-terms", "#b-sms", "#b-sms-details", "#request-heading", "button[type=submit]"].map(selector => el.querySelector(selector)!);
+    return elements.slice(1).every((next, i) => elements[i].compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })).toBe(true);
   for (const width of [320, 390, 430, 820, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const [summary, consent, box, submit, ...legal] = await Promise.all([
@@ -38,12 +42,20 @@ test("optional service texts and policy links precede the final summary and Send
       sms, form.getByRole("button", { name: "Send request", exact: true }), ...links,
     ].map(locator => locator.boundingBox()));
     expect(box!.y, `SMS at ${width}px`).toBeGreaterThan(consent!.y + consent!.height);
-    expect(summary!.y).toBeGreaterThan(box!.y + box!.height);
-    expect(summary!.y + summary!.height).toBeLessThanOrEqual(submit!.y);
+    if (width < 1024) {
+      expect(summary!.y).toBeGreaterThan(box!.y + box!.height);
+      expect(summary!.y + summary!.height).toBeLessThanOrEqual(submit!.y);
+    } else {
+      expect(summary!.x).toBeGreaterThanOrEqual(submit!.x + submit!.width);
+      expect(summary!.y).toBeLessThan(box!.y);
+      await expect(form.locator("aside")).toHaveCSS("position", "sticky");
+      await sms.scrollIntoViewIfNeeded();
+      await expect(form.locator("#request-heading")).toBeInViewport();
+    }
     await expect(sms).not.toBeChecked();
     for (const link of legal) {
       expect(link!.y).toBeGreaterThanOrEqual(box!.y);
-      expect(link!.y + link!.height).toBeLessThanOrEqual(summary!.y);
+      expect(link!.y + link!.height).toBeLessThanOrEqual(width < 1024 ? summary!.y : submit!.y);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
   }

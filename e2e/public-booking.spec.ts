@@ -178,7 +178,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
 
       await page.goto(adPath);
       await expect(page.getByLabel(/Email|card number/i)).toHaveCount(0);
-      await expect(page.getByLabel("Half bathrooms")).toBeHidden();
+      await expect(page.getByLabel("Half bathrooms")).toBeVisible();
       const zip = page.getByLabel(/ZIP code/);
       await zip.fill("90210");
       await expect(page.locator("#zip-msg")).toContainText(/don't serve this ZIP/);
@@ -195,10 +195,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByRole("radio", { name: /^Standard Regular upkeep/i })).toBeChecked();
       await expect(page.getByRole("radio", { name: "One-time", exact: true })).toBeChecked();
       await expect(page.getByRole("link", { name: /full room-by-room/i })).toHaveAttribute("href", "/whats-included");
+      await expect(page.getByRole("button", { name: /Add extras/i })).toHaveAttribute("aria-expanded", "false");
+      await page.getByLabel("Half bathrooms").selectOption("1");
+      await expect(page.getByText("$219", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: /Add extras/i }).click();
+      await expect(page.getByLabel("Half bathrooms")).toHaveValue("1");
       const oven = page.getByRole("checkbox", { name: /Inside oven/i });
       await expect(oven).not.toBeChecked();
-      await page.getByLabel("Half bathrooms").selectOption("1");
       await oven.check();
       await expect(page.getByText("$254", { exact: true })).toBeVisible();
       await page.getByRole("radio", { name: "Every other week", exact: true }).click();

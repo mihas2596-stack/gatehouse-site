@@ -6,7 +6,7 @@ import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/
 // Groups render as sections on /faq: Booking, Payment, Access, Quality.
 export type FaqGroup = "Booking" | "Payment" | "Access" | "Quality";
 export const FAQ_GROUPS: FaqGroup[] = ["Booking", "Payment", "Access", "Quality"];
-export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: string; label: string } }[] = [
+export const FAQS: { q: string; a: string; group: FaqGroup; anchor?: string; link?: { href: string; label: string } }[] = [
   {
     q: "How much does it cost?",
     group: "Booking",
@@ -45,6 +45,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   },
   {
     q: "What if I'm not happy with the cleaning?",
+    anchor: "reclean",
     group: "Quality",
     a: `Report a missed item within 24 hours after we send your photo report. ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} After that, we can charge your card only with your new approval. ${RECLEAN_PROMISE} You can also email hello@gatehousehomecleaning.com with a photo. We review emails manually.`,
   },
