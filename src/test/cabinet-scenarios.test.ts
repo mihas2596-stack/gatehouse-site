@@ -1250,7 +1250,9 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/cleaner?ct=" + ct);
       await page.getByText(/Do not travel to the home/).waitFor();
       expect(await page.getByText(/Before you go|Finish & send report|Getting in|awaiting confirmation/).count()).toBe(0);
-      expect(await page.getByRole("link", { name: /Call Gatehouse/ }).getAttribute("href")).toBe("tel:+17705258599");
+      const callAfterCancellation = page.getByRole("link", { name: "Call Gatehouse (770) 525-8599", exact: true });
+      await callAfterCancellation.waitFor({ state: "visible" });
+      expect(await callAfterCancellation.getAttribute("href")).toBe("tel:+17705258599");
       expect(piCalls).toHaveLength(0);
     } finally { await browser.close(); }
   }, 45_000);
