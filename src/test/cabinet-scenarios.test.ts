@@ -931,6 +931,18 @@ describe("full cabinet chain", () => {
     expect(rep.body.delivery_failed).toBe(true);
   });
 
+  it("waives the fee for a confirmed same-day client cancellation on the call before travel", async () => {
+    const ct = confirmedWorld();
+    const cancel = await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", cancelled_on_call: true, expected_fee_cents: 0 });
+    expect(cancel.body).toMatchObject({ ok: true, fee_cents: 0 });
+    expect(evts.find(e => e.event === "visit_cancelled")?.detail).toMatchObject({ requested_by: "client", cancelled_on_call: true, fee_cents: 0 });
+    expect((await VSGET()).body).toMatchObject({ state: "cancelled", cancelled_by_gatehouse: false, cancelled_on_call: true, cancel_fee_cents: 0 });
+    expect((await call(cleanerHandler, { method: "GET", headers: {}, query: { ct } })).body).toMatchObject({ cancelled: true, editable: false });
+    expect((await BA({ action: "charge_fee", booking_id: BID })).body.error).toBe("no_fee_due");
+    expect(rows[0].report_sent_at).toBeNull();
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("records unconfirmed access before departure without a fee, a report or a second cancellation", async () => {
     const ct = confirmedWorld();
     const payload = { action: "owner_cancel", booking_id: BID, cancellation_requested_by: "gatehouse", entry_unconfirmed: true, expected_fee_cents: 0 };
@@ -1542,6 +1554,7 @@ describe("mobile visit through the real handlers", () => {
       await owner.getByText(/calls the client 60–90 minutes before/).waitFor();
       await owner.getByText(/the cleaner must not travel/).waitFor();
       await owner.getByRole("button", { name: "Cancel for free — entry not confirmed" }).waitFor();
+      await owner.getByRole("button", { name: "Client cancelled on the call — no fee" }).waitFor();
       await owner.getByText(/within 15 minutes of the cleaner’s first attempt/).waitFor();
       await owner.getByText(/Leave the report unsent/).waitFor();
       await owner.getByText(/under More actions for a free cancellation/).waitFor();

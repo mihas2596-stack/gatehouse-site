@@ -56,6 +56,7 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await expect(page.locator("#b-date")).toBeInViewport();
     await expect(page.getByText(/next scheduled billing time/)).toBeVisible();
     await expect(page.getByText(/48 hours/).first()).toBeVisible();
+    await expect(page.getByText(/We waive this fee if you cancel on your cleaner’s call/)).toBeVisible();
     await expect(page.locator("#b-terms")).not.toBeChecked();
     await expect(page.locator("#b-photo")).not.toBeChecked();
     await expect(page.getByRole("button", { name: "Send request" })).toHaveCount(1);

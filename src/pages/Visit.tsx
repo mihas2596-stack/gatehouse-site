@@ -68,6 +68,7 @@ type VisitData = {
   cancel_fee?: string;
   cancelled_scope?: string;
   cancelled_by_gatehouse?: boolean;
+  cancelled_on_call?: boolean;
   access_notes?: string;
   entry?: { available: boolean; method: string | null; note: string; has_secret: boolean; expires_at: string | null } | null;
   entry_available?: boolean;
@@ -1356,6 +1357,7 @@ const Visit = () => {
                   ? "This visit is cancelled. Your request to stop repeat visits is recorded. Gatehouse will confirm changes to any other separately confirmed visits."
                   : data.cancelled_by_gatehouse
                     ? "Gatehouse cancelled this visit. You owe nothing for it."
+                    : data.cancelled_on_call ? "Your visit was cancelled on the call before your cleaner left. You owe nothing for it."
                     : "This visit is cancelled. Any other confirmed visits are unchanged."}{" "}
                 {data.has_card && "Your saved card stays on file for future bookings. Email us any time to have it removed."}
               </p>
@@ -1537,7 +1539,7 @@ const Visit = () => {
                 ) : (
                   <div>
                     {reviewedCancelFee > 0 && data.state === "confirmed" && !data.report_preparing && (
-                      <p className="mb-3">Cleaner can’t come? <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a> so we can reschedule or cancel at no charge.</p>
+                      <p className="mb-3">Cleaner can’t come? <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a> so we can reschedule or cancel at no charge. If you already cancelled on the cleaner’s call before they left, don’t cancel again here. Gatehouse will confirm your free cancellation.</p>
                     )}
                     <div className="space-y-2 mb-3 text-sm">
                       <label className="flex gap-2 items-start">

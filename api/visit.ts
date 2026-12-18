@@ -982,6 +982,7 @@ export default async function handler(req: Req, res: Res) {
         cancel_fee: money(fee) ?? "$0",
         cancelled_scope: meta["gh_cancel_scope"] ?? "",
         cancelled_by_gatehouse: latestEvent(events, "visit_cancelled")?.detail?.["requested_by"] === "gatehouse",
+        cancelled_on_call: latestEvent(events, "visit_cancelled")?.detail?.["cancelled_on_call"] === true,
         // Legacy access_notes are no longer a secret channel: entry
         // arrangements live in gh_visit_access (see entry below).
         access_notes: "",
