@@ -602,9 +602,20 @@ const Cleaner = () => {
   // Unconfirmed visits are read-only: the cleaner may look, but no
   // photos, checklist edits, or submit until the owner confirms. The
   // server enforces the same gate, so this is display, not security.
-  // C2: a cancelled visit is read-only even when the report state alone
-  // would look editable; the server rejects POSTs the same way.
-  const locked = !data.editable || data.confirmed === false || data.cancelled === true;
+  // A cancellation supersedes every travel, entry and report instruction.
+  if (data.cancelled) return (
+    <div className="min-h-screen bg-background page-shell">
+      <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
+      <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6">
+        <h1 className="font-heading text-3xl font-bold">This visit was cancelled.</h1>
+        <p className="mt-3 text-lg">{fmtDate(workDate)}{v.service ? ` · ${v.service}` : ""}</p>
+        <p className="my-3 text-lg">Do not travel to the home. If you’re already there, call Gatehouse.</p>
+        <a className="inline-flex min-h-11 items-center font-semibold underline" href="tel:+17705258599">Call Gatehouse (770) 525-8599</a>
+      </div>
+    </div>
+  );
+  const locked = !data.editable || data.confirmed === false;
+
   // B (payment-date gate): the visit has not happened yet — the report
   // may be sent only on or after the visit date, never before. "Today"
   // is the Atlanta calendar date (America/New_York), compared as
@@ -701,13 +712,6 @@ const Cleaner = () => {
         {refreshError && <p className="mt-3 rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-base" role="alert">
           We couldn't refresh all visit details. Your saved work is still here. Refresh before relying on the date or entry instructions; if it still fails, call Gatehouse.
         </p>}
-        {data.cancelled === true && (
-          <div className="rounded-xl border border-border bg-muted p-4 mt-4" role="status">
-            <p className="font-semibold">This visit was cancelled.</p>
-            <p className="text-base text-muted-foreground">The form is read-only — no changes can be sent for this visit.</p>
-          </div>
-        )}
-
         {data.reclean && (
           <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 mt-4" role="status">
             <p className="text-base font-semibold">{`Re-clean agreed${data.reclean.date ? ` for ${fmtDate(data.reclean.date)}` : ""}${data.reclean.cleaner_name ? ` — ${data.reclean.cleaner_name}` : ""}`}</p>
@@ -731,7 +735,7 @@ const Cleaner = () => {
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
           <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
-          <p className="text-sm text-muted-foreground">Before leaving for this job, call or text the client to confirm how to get in. Bring your supplies and check pet notes and photo restrictions.</p>
+          <p className="text-sm text-muted-foreground">Before leaving for this job, call or text the client to confirm how to get in. <strong>No answer? Wait to leave and contact Gatehouse.</strong> Bring your supplies and check pet notes and photo restrictions.</p>
           <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
@@ -818,11 +822,11 @@ const Cleaner = () => {
             visible after the report is submitted too. One support
             block: the call names the owner, and texting gets its own
             sms: link instead of sharing the tel: one. */}
-        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{" If you can’t get in, call or text the client first. If you still can’t enter, "}
+        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!locked ? " If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. " : " "}
           {/* Cabinets audit (fix 4): Call / Text as real 44px tap
               zones, not inline text links. */}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="tel:+17705258599">Call Gatehouse (owner Nick)</a>{" or "}
-          <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a>{" at (770) 525-8599. If you damage something or skip a room without the client’s agreement, use Contact Gatehouse in that room."}</p>
+          <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a> at (770) 525-8599.{!locked && " If you damage something or skip a room without the client’s agreement, use Contact Gatehouse in that room."}</p>
 
         {!locked && saveState !== "idle" && (
           <p className="text-base text-muted-foreground mt-4" role="status">

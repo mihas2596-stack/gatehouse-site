@@ -157,6 +157,10 @@ describe("send-contact rooms and entry", () => {
     expect(email.html).toContain("<br>Arrival preference:");
     expect(email.html).toContain("next scheduled billing time");
     expect(email.html).toContain("closing the issue does not restart it");
+    for (const body of [email.text, email.html]) {
+      expect(body).toContain("24 hours after we send your photo report");
+      expect(body).toContain("send your message. Wait for confirmation");
+    }
     expect(email.html).toContain("Your visit");
     expect(String(email.html).match(/<table /g)).toHaveLength(1);
   });

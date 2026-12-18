@@ -7,7 +7,7 @@ const sections = [
     "title": "Before the visit",
     "paragraphs": [
       "Review the private offer in WhatsApp or Slack. Check the area, date, Atlanta arrival window, scope, and pay. Reply “I’ll take it” to accept. Open your visit link and bring your own equipment, cleaning products, and supplies.",
-      "Wait for Gatehouse to confirm the visit before traveling. If you cannot take the job or can no longer attend, reply to the offer or call Gatehouse right away so we can arrange another cleaner. Check the address, entry instructions, pet notes, and photo restrictions. If you can’t get in, contact the client first, then Gatehouse. If you find existing damage, describe it to Gatehouse before cleaning that area."
+      "Wait for Gatehouse to confirm the visit before traveling. If you cannot take the job or can no longer attend, reply to the offer or call Gatehouse right away so we can arrange another cleaner. Check the address, entry instructions, pet notes, and photo restrictions. Confirm entry with the client before leaving. No answer? Wait to leave and call Gatehouse. If you can’t get in, contact the client first, then Gatehouse. Pause the visit and don’t submit a report until you’ve completed the cleaning. If you find existing damage, describe it to Gatehouse before cleaning that area."
     ]
   },
   {

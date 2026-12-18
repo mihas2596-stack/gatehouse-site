@@ -15,7 +15,7 @@ export function cleanerEmailDraft(visit: Job, url: string): string {
   const subject = "Gatehouse cleaning · " + fmtDateUS(visit.visit_date);
   const body = [
     jobTime(visit),
-    "Before you leave, check the address, entry instructions and pet notes.",
+    "Confirm entry with the client before leaving. No answer? Wait and call Gatehouse.",
     "Open your job:", url, "",
     "After cleaning, add photos where allowed and tap “Finish & send report”.",
     "Keep this link private.",
@@ -24,5 +24,5 @@ export function cleanerEmailDraft(visit: Job, url: string): string {
 }
 
 export function cleanerJobMessage(visit: Job, url: string): string {
-  return `Hi! Here are the details for your assigned Gatehouse visit:\n${jobTime(visit)}\nAddress: ${visit.address || "Check your job page"}\n\nOpen your job page before leaving — no app needed:\n${url}\n\nOpen Visit guide for the full instructions. Check entry and pet notes before you leave. Choose a result for each room. Add one after photo per cleaned room where photos are allowed. Use Contact Gatehouse for damage you caused or a room skipped without client agreement.\n\nWhen all photos are uploaded and changes are saved, tap "Finish & send report".\n\nIf you can’t get in, call or text the client first. If you still can’t enter, call or text Gatehouse at (770) 525-8599.\n\nKeep this job link private.`;
+  return `Hi! Here are the details for your assigned Gatehouse visit:\n${jobTime(visit)}\nAddress: ${visit.address || "Check your job page"}\n\nOpen your job page before leaving — no app needed:\n${url}\n\nOpen Visit guide for the full instructions. Check entry and pet notes. Confirm entry with the client before leaving. No answer? Wait and call Gatehouse. Choose a result for each room. Add one after photo per cleaned room where photos are allowed. Use Contact Gatehouse for damage you caused or a room skipped without client agreement.\n\nWhen all photos are uploaded and changes are saved, tap "Finish & send report".\n\nIf you can’t get in, call or text the client first. If you still can’t enter, call or text Gatehouse at (770) 525-8599. Pause the visit and don’t submit a report.\n\nKeep this job link private.`;
 }

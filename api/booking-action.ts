@@ -570,16 +570,14 @@ export async function sendFeeReceiptEmailOnce(
   }
   const firstName = custName.trim().split(/\s+/)[0] || "there";
   const dollars = (amountCents / 100).toFixed(2).replace(/\.00$/, "");
-  // O-004 (C19, same as the cleaning receipt): a reply to this receipt
-  // does not open a dispute — point the client at "Report an issue" on
-  // the report page instead. Same token minting as send_report in this file.
-  const reportToken = encryptBookingPayload(bookingLinkSecret(secretKey), {
+  // A cancelled visit has no cleaning report or report-dispute form.
+  const visitToken = encryptBookingPayload(bookingLinkSecret(secretKey), {
     bid: bookingId,
     email: custEmail,
     name: custName,
     ts: Math.floor(Date.now() / 1000),
   });
-  const reportLink = `${gatehouseSiteOrigin()}/report?bt=${reportToken}`;
+  const visitLink = `${gatehouseSiteOrigin()}/visit?bt=${visitToken}`;
   try {
     const resp = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -590,7 +588,7 @@ export async function sendFeeReceiptEmailOnce(
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your Gatehouse receipt — late-cancellation fee $${dollars}`,
         ...receiptEmail(firstName, "Your late-cancellation fee is paid",
-          `Amount paid: $${dollars}\nBooking: ${bookingId.slice(0, 8)}\nYou cancelled less than 48 hours before the visit. We didn’t charge for cleaning.`, reportLink),
+          `Amount paid: $${dollars}\nBooking: ${bookingId.slice(0, 8)}\nYou cancelled less than 48 hours before the visit. We didn’t charge for cleaning.`, visitLink, "cancellation"),
       }),
       signal: AbortSignal.timeout(15000),
     });

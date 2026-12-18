@@ -25,6 +25,8 @@ describe("customer email clarity", () => {
   it("states immediate approval payment, the send-based 24-hour clock and the permanent issue block", () => {
     const text = paymentEmailCopy("$189");
     expect(text).toContain("Due today: $0");
+    expect(text).toContain("24 hours after we send your photo report");
+    expect(text).toContain("send your message. Wait for confirmation");
     expect(text).toContain("charges your card $189 immediately");
     expect(text).toContain("next scheduled billing time");
     expect(text).toContain("closing the issue does not restart it");
@@ -40,6 +42,9 @@ describe("customer email clarity", () => {
     expect(blocked.text).not.toContain("Review by");
     expect(blocked.text).not.toContain("charged automatically 24 hours");
     const normal = reportEmail({ ...common, autoChargeBlocked: false });
+    for (const body of [blocked.text, blocked.html, normal.text, normal.html]) {
+      expect(body).toContain("Open “Report an issue” and send your message.");
+    }
     expect(normal.text).toContain("next scheduled billing time");
     expect(normal.text).toContain("Review by Friday, 3 PM (Atlanta time)");
   });
@@ -59,6 +64,11 @@ describe("customer email clarity", () => {
     }
     expect(active.text).toMatch(/Review by .+1:30 PM EST.*Atlanta time/);
     expect(active.text).toContain("won’t restart on its own");
+    for (const body of [active.text, active.html]) {
+      expect(body).toContain("send your message. Wait for confirmation");
+      expect(body).toContain("24 hours after we sent your report");
+    }
+    expect(ended.text).not.toContain("Wait for confirmation");
     expect(ended.text).toContain("review period has ended");
     expect(ended.html).not.toContain("Review by");
   });
@@ -74,6 +84,7 @@ describe("customer email clarity", () => {
       for (const body of [message.text, message.html]) {
         expect(body.split(link)).toHaveLength(2);
         expect(body).toContain("Report an issue");
+        expect(body).toContain("send your message");
         expect(body).toContain("$189");
       }
     }
@@ -95,6 +106,7 @@ describe("customer email clarity", () => {
     expect(body).toContain("7–11 AM ET");
     expect(body.split(link)).toHaveLength(2);
     expect(body).toContain("Finish & send report");
+    expect(body).toContain("Confirm entry with the client before leaving");
     expect(body).not.toMatch(/Private address|@|\$|client phone|door code/);
     expect(body.split(/\s+/).length).toBeLessThan(50);
   });
@@ -104,6 +116,8 @@ describe("customer email clarity", () => {
     expect(text).toContain("Jan 15, 2027 · 7–11 AM ET");
     expect(text).toContain("assigned Gatehouse visit");
     expect(text).toContain("Check entry and pet notes");
+    expect(text).toContain("No answer? Wait and call Gatehouse.");
+    expect(text).toContain("Pause the visit and don’t submit a report.");
     expect(text).toContain("call or text the client first. If you still can’t enter, call or text Gatehouse");
     expect(text).toContain("one after photo per cleaned room where photos are allowed");
     expect(text).toContain('changes are saved, tap "Finish & send report"');

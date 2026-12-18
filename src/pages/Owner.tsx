@@ -2027,6 +2027,16 @@ const Owner = () => {
                   {entryNeedsAttention(v) && (
                     <p className="text-sm font-semibold rounded-lg bg-amber-50 border border-amber-500/60 p-3 mt-2" role="status">Action needed before dispatch: entry is not settled. Contact the client — do not send the cleaner to an unsettled entry.</p>
                   )}
+                {v.visit_confirmed && canCancel && !v.issue_open && ["", "none", "draft"].includes(v.report_status || "") && (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
+                    <ul className="list-disc space-y-2 pl-5">
+                      <li>No reply from the client? Have the cleaner wait to leave until the client confirms entry.</li>
+                      <li>Can’t get in? Pause the visit. Contact the client to arrange entry or a new date. Leave the report unsent.</li>
+                      <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
+                    </ul>
+                  </details>
+                )}
                 {v.issue_open && (
                   <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3">
                     {openIssue && (
@@ -2227,7 +2237,7 @@ const Owner = () => {
                         in the "Payment:" line above, not here. */}
                     <li>Card: {noStripeCustomer ? "no Stripe customer — no card can be charged" : cardMethod === "saved" ? (cardBrand && cardLast4 ? `${formatCardBrand(cardBrand)} •••• ${cardLast4}` : "Card ready") : cardMethod === "none" ? "not saved yet" : v.card_confirmed ? "Card ready" : "not saved yet"}</li>
                     <li>
-                      {`Entry: ${entryStatusText(v)}${v.entry_agreed ? " · settled" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
+                      {`Entry: ${entryStatusText(v)}${v.entry_agreed ? " · entry plan saved" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
                     </li>
                     {(v.entry_choice?.notes ?? v.entry_notes) && (
                       <li>Parking/building notes: {v.entry_choice?.notes ?? v.entry_notes}</li>
@@ -2305,6 +2315,7 @@ const Owner = () => {
                 {canCancel && (
                   <fieldset className="mt-3">
                     <legend className="text-sm font-medium mb-2">Cancel this visit</legend>
+                    {v.visit_confirmed && <p className="mb-2 text-sm">If the cleaner can’t come, choose “Gatehouse needs to cancel” so the client pays nothing.</p>}
                     <div className="flex flex-wrap gap-2">
                       <Button variant="outline" size="sm" disabled={acting !== ""}
                         onClick={() => void cancelVisit(v, "gatehouse")}>Gatehouse needs to cancel</Button>

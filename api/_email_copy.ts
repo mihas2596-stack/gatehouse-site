@@ -1,3 +1,4 @@
+import { ISSUE_CONFIRMATION, ISSUE_STEPS } from "../src/config/reclean.js";
 import { bookingFrequencyLabel } from "../src/lib/bookingFrequency.js";
 
 // Presentation only. Prices, recipients, deadlines and send/idempotency
@@ -20,9 +21,11 @@ export function emailArrivalWindow(value: string): string {
   return labels[value] ?? (value ? `${value}${/ET|Atlanta|Eastern/i.test(value) ? "" : " (Atlanta time)"}` : "To be confirmed");
 }
 
+export const paymentReviewCopy = `You have 24 hours after we send your photo report to approve payment or report an issue. If you do neither, we’ll charge your card at the next scheduled billing time after that window.\n\n${ISSUE_STEPS} ${ISSUE_CONFIRMATION} Only your new approval can authorize payment (closing the issue does not restart it).`;
+
 export function paymentEmailCopy(amount: string): string {
   const charge = amount && amount !== "—" ? amount : "the agreed visit amount";
-  return `Due today: $0.\n\nReview & pay: approving your photo report charges your card ${charge} immediately.\n\nAutomatic payment: if you don't approve or report an issue within 24 hours, we'll charge your card at the next scheduled billing time after that window.\n\nNeed help? Choose "Report an issue" on your visit page within 24 hours. This blocks automatic charging for this visit; closing the issue does not restart it.`;
+  return `Due today: $0.\n\nReview & pay: approving your photo report charges your card ${charge} immediately.\n\n${paymentReviewCopy}`;
 }
 
 export function emailDocument(options: {
@@ -68,12 +71,12 @@ export function reportEmail(options: {
   const paragraphs = options.autoChargeBlocked ? [
     "Automatic charging is blocked for this visit. Only you can approve payment.",
     approval,
-    "Something still wrong? Choose “Report an issue” on your visit page.",
+    `Something still wrong? ${ISSUE_STEPS}`,
   ] : [
     options.deadline ? `Review by ${options.deadline} (Atlanta time).` : "Please review your report within 24 hours.",
     approval,
-    "Something wrong? Choose “Report an issue” to stop automatic payment for this visit. It won’t restart on its own.",
-    "If you do neither within 24 hours, we’ll charge your card at the next scheduled billing time.",
+    `Something wrong? ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} It won’t restart on its own.`,
+    "If you do neither within 24 hours after we send your report, we’ll charge your card at the next scheduled billing time.",
   ];
   if (options.lockedUp) paragraphs.unshift("Your cleaner confirmed they locked up and left your home.");
   return reviewMessage(options.firstName, options.link, "Your cleaning report is ready", paragraphs);
@@ -94,8 +97,8 @@ export function reportReminderEmail(options: {
   const remaining = options.nowMs < options.issueDeadlineMs;
   const paragraphs = remaining ? [
     `Review by ${deadline} (Atlanta time).`,
-    "Choose “Approve & pay” to pay now or “Report an issue” to stop automatic payment. It won’t restart on its own.",
-    "If you do neither within 24 hours of the report, we’ll charge your card at the next scheduled billing time.",
+    `Choose “Approve & pay” to pay now. Something wrong? ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} It won’t restart on its own.`,
+    "If you do neither within 24 hours after we sent your report, we’ll charge your card at the next scheduled billing time.",
   ] : [
     "The 24-hour review period has ended. Check your payment status on your visit page.",
     "If you didn’t approve or report an issue, your card may be charged at the next scheduled billing time.",
@@ -103,11 +106,13 @@ export function reportReminderEmail(options: {
   return reviewMessage(options.firstName, options.link, heading, paragraphs);
 }
 
-export function receiptEmail(firstName: string, heading: string, details: string, link: string) {
-  const help = 'Something wrong? Open your report and tap "Report an issue". We’ll reply within one business day.';
+export function receiptEmail(firstName: string, heading: string, details: string, link: string, kind: "cleaning" | "cancellation" = "cleaning") {
+  const help = kind === "cancellation"
+    ? "Questions about this fee? Call Gatehouse at (770) 525-8599 with the booking number above."
+    : `Something wrong? ${ISSUE_STEPS} We’ll reply within one business day.`;
   return {
     text: [`Hi ${firstName},`, heading, details, help, link, "Gatehouse Home Cleaning"].join("\n\n") + "\n",
     html: emailDocument({ firstName, heading, paragraphs: [details, help], supportNote: false,
-      action: { url: link, label: "View report" } }),
+      action: { url: link, label: kind === "cancellation" ? "View my visit" : "View report" } }),
   };
 }
