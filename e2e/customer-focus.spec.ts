@@ -3,6 +3,86 @@ import { test, expect } from "@playwright/test";
 test.use({ serviceWorkers: "block" });
 
 for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], [1440, 900]]) {
+  test(`compact footer and contact links at ${width}px`, async ({ page, baseURL }) => {
+    const origin = new URL(baseURL!).origin;
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      return url.origin === origin && route.request().method() === "GET" && !url.pathname.startsWith("/api/")
+        ? route.continue() : route.abort();
+    });
+    await page.setViewportSize({ width, height });
+    const footer = page.getByRole("contentinfo");
+    const toggle = footer.getByRole("button", { name: "Site links" });
+    const links = footer.locator("#footer-links");
+    const contacts = ["tel:+17705258599", "mailto:hello@gatehousehomecleaning.com", "/privacy", "/terms"];
+    const checkLinks = async (expected: string[]) => {
+      const visible = footer.locator("a:visible");
+      await expect(visible).toHaveCount(expected.length);
+      const rendered = await visible.evaluateAll(nodes => nodes.map(node => {
+        const { left, right, height } = node.getBoundingClientRect();
+        return { to: node.getAttribute("href"), left, right, height };
+      }));
+      expect(rendered.map(item => item.to).sort()).toEqual([...expected].sort());
+      for (const item of rendered) {
+        expect(item.left).toBeGreaterThanOrEqual(0);
+        expect(item.right).toBeLessThanOrEqual(width);
+        expect(item.height).toBeGreaterThanOrEqual(44);
+      }
+      expect(await footer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    };
+
+    await page.goto("/");
+    await expect(footer).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect(footer.locator(".mobile-cta-space")).toBeHidden();
+    const homeHeight = (await footer.boundingBox())!.height;
+    console.log(`Home footer at ${width}px: ${homeHeight}px`);
+    expect(homeHeight).toBeLessThanOrEqual(width < 768 ? 150 : 116);
+    if (width < 768) {
+      await checkLinks(contacts);
+      await expect(links).toBeHidden();
+      await toggle.press("Enter");
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    } else {
+      await expect(toggle).toBeHidden();
+    }
+    await checkLinks([...contacts, "/about", "/services", "/areas", "/contact", "/whats-included", "/faq"]);
+    await links.locator('a[href="/faq"]').click();
+    await expect(page).toHaveURL(/\/faq$/);
+    if (width < 768) {
+      const bar = page.locator('nav[aria-label="Quick action"]');
+      const spacer = footer.locator(".mobile-cta-space");
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      // At the top of FAQ, the inline quote action is below the fold.
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(bar).toBeVisible();
+      await expect(spacer).toBeVisible();
+      expect((await spacer.boundingBox())!.height).toBeGreaterThanOrEqual((await bar.boundingBox())!.height);
+      expect(await page.locator("main").evaluate(el => getComputedStyle(el).paddingBottom)).toBe("0px");
+      await toggle.click();
+      await expect(links).toBeVisible();
+      await toggle.click();
+      await expect(links).toBeHidden();
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      // The inline action takes over at the end of FAQ. No duplicate button or empty strip.
+      await expect(page.locator("main [data-main-cta]")).toBeInViewport();
+      await expect(bar).toHaveCount(0);
+      await expect(spacer).toBeHidden();
+      await expect(footer.locator('a[href="/terms"]')).toBeInViewport({ ratio: 1 });
+      await expect(footer.locator('a[href="/privacy"]')).toBeInViewport({ ratio: 1 });
+      const blocked = await footer.locator("a:visible").evaluateAll(anchors => anchors.some(a => {
+        const rect = a.getBoundingClientRect();
+        return !a.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }));
+      expect(blocked).toBe(false);
+    }
+
+    await page.goto("/quote");
+    await expect(footer.locator("button, .mobile-cta-space")).toHaveCount(0);
+    await checkLinks(contacts);
+    expect((await footer.boundingBox())!.height).toBeLessThanOrEqual(width < 768 ? 104 : 64);
+  });
+
   test(`customer actions and disclosures at ${width}px`, async ({ page, baseURL }) => {
     const origin = new URL(baseURL!).origin;
     await page.route("**/*", route => {

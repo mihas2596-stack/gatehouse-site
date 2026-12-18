@@ -244,10 +244,11 @@ describe("LB-37 — extras toggle announces expanded state", () => {
 });
 
 describe("LB-38 — dead .quote-price-bar CSS is gone; mobile padding only with the sticky bar", () => {
-  it("index.css has no quote-price-bar rule and scopes main padding to the mounted bar", () => {
+  it("hides the footer spacer without a floating action and never adds a second gap to main", () => {
     const css = readFileSync(join(process.cwd(), "src", "index.css"), "utf8");
     expect(css).not.toContain("quote-price-bar");
-    expect(css).toContain('body:has(nav[aria-label="Quick action"]) main');
+    expect(css).toContain('body:not(:has(nav[aria-label="Quick action"])) .mobile-cta-space { display: none; }');
+    expect(css).not.toContain('body:has(nav[aria-label="Quick action"]) main');
   });
 });
 
