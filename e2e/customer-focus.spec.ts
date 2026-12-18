@@ -131,7 +131,9 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await owner.getByRole("link", { name: "About Gatehouse" }).click();
     await expect(page).toHaveURL(/\/about$/);
     await expect(page.getByRole("img", { name: "Nick, founder of Gatehouse Home Cleaning" })).toBeInViewport({ ratio: 0.98 });
-    await expect(page.locator("main").getByRole("link", { name: "Email Nick" })).toBeInViewport();
+    const directEmail = page.locator("main").getByRole("link", { name: "hello@gatehousehomecleaning.com" });
+    await expect(directEmail).toBeInViewport({ ratio: 1 });
+    await expect(directEmail).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
     await page.getByRole("link", { name: "View a sample photo report" }).click();
     await expect(page.getByText("SAMPLE — DEMO ONLY")).toBeInViewport({ ratio: 1 });
     await page.getByRole("button", { name: "Close sample report" }).click();

@@ -28,16 +28,16 @@ const About = () => {
           <div className="col-span-2 text-base leading-relaxed text-foreground md:col-span-1 md:text-lg">
             <p>I work with independent cleaning professionals in North Atlanta. I coordinate your visit and make sure you know who’s coming and when.</p>
             <p className="mt-2">Questions about your home or your cleaning? You can reach me directly.</p>
-            <div className="mt-2 flex flex-wrap items-center gap-x-5 text-base font-semibold text-primary underline-offset-4">
-              <a href="tel:+17705258599" aria-label="Call Gatehouse Home Cleaning (770) 525-8599" className="inline-flex min-h-11 items-center gap-2 underline">
+            <p className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2 text-base font-semibold text-primary underline-offset-4">
+              <a href="tel:+17705258599" aria-label="Call Gatehouse Home Cleaning (770) 525-8599" className="inline-flex min-h-[44px] items-center gap-2 underline">
                 <Phone className="h-4 w-4" aria-hidden="true" />(770) 525-8599
               </a>
-              <a href="mailto:hello@gatehousehomecleaning.com" className="inline-flex min-h-11 items-center gap-2 underline">
-                <Mail className="h-4 w-4" aria-hidden="true" />Email Nick
+              <a href="mailto:hello@gatehousehomecleaning.com" className="inline-flex min-h-[44px] min-w-0 items-center gap-2 underline max-[359px]:text-sm">
+                <Mail className="h-4 w-4 shrink-0 max-[359px]:hidden" aria-hidden="true" /><span className="[overflow-wrap:anywhere]">hello@gatehousehomecleaning.com</span>
               </a>
-            </div>
+            </p>
           </div>
-          <div className="col-span-2 md:col-span-1 md:self-start">
+          <div className="hidden md:block md:col-span-1 md:self-start">
             <Button variant="hero" size="lg" asChild className="w-full rounded-full sm:w-auto">
               <Link to="/quote" data-main-cta>See My Price</Link>
             </Button>
