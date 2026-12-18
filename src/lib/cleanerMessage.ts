@@ -17,9 +17,9 @@ export function cleanerEmailDraft(visit: Job, url: string): string {
   const body = [
     jobTime(visit),
     CLEANER_CALL,
-    CLEANER_NO_ENTRY,
+    "Confirm entry with the client before leaving. Unconfirmed? Stay home. Call Gatehouse.",
     "Job:", url, "",
-    "After cleaning, add photos where allowed. Tap “Finish & send report”.",
+    "After cleaning, tap “Finish & send report”.",
     "Keep this link private.",
   ].join("\r\n");
   return `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;

@@ -150,6 +150,7 @@ const ActionSchema = z.object({
   visit_id: z.string().uuid().optional(),
   sms_notice_key: z.string().min(1).max(100).optional(),
   cancellation_requested_by: z.enum(["gatehouse", "client"]).optional(),
+  entry_unconfirmed: z.boolean().optional(),
   expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
   amount_cents: z.number().int().positive().max(200000).optional(), // sanity cap $2000
@@ -1592,6 +1593,8 @@ export default async function handler(req: Req, res: Res) {
       const schedule = await loadCancellationJournal(visit.id);
       if (!schedule.ok) return json(503, { ok: false, error: "db_unreadable" });
       const requestedBy = parsed.data.cancellation_requested_by ?? "unspecified";
+      const noEntry = parsed.data.entry_unconfirmed === true;
+      if (noEntry && requestedBy !== "gatehouse") return json(409, { ok: false, error: "invalid_transition" });
       const { confirmed, feeCents: clientFee, review } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
       const fee = requestedBy === "client" ? clientFee : 0;
       const expected = parsed.data.expected_fee_cents;
@@ -1640,7 +1643,7 @@ export default async function handler(req: Req, res: Res) {
         }
         return json(503, { ok: false, error: "cancellation_not_saved" });
       }
-      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
+      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, ...(noEntry ? { entry_unconfirmed: true } : {}), fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
       if (!journaled) {
         await dbUpdateCount("gh_visits", `id=eq.${visit.id}&status=eq.cancelled`, { status: rowStatus });
         return json(503, { ok: false, error: "cancellation_not_saved" });
@@ -1669,7 +1672,8 @@ export default async function handler(req: Req, res: Res) {
             subject: "Your visit is cancelled — Gatehouse Home Cleaning",
             heading: "Your visit is cancelled",
             lines: [
-              requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
+              noEntry ? "Gatehouse cancelled this visit because we couldn’t confirm entry before your cleaner needed to leave. The cleaner did not travel to your home."
+                : requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
                 : requestedBy === "client" ? "We cancelled this visit at your request." : "This visit has been cancelled.",
               fee > 0
                 ? "The $25 late-cancellation fee applies because you cancelled less than 48 hours before your confirmed arrival window."

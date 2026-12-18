@@ -1020,11 +1020,13 @@ const Owner = () => {
     }
   };
 
-  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client") => {
+  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client", noEntry = false) => {
     const fee = requestedBy === "client" ? visit.cancel_fee_cents : 0;
     if (fee == null) return;
     const title = requestedBy === "gatehouse" ? "Gatehouse cancellation" : "Client-requested cancellation";
-    const message = requestedBy === "gatehouse"
+    const message = noEntry
+      ? "Has departure time arrived without confirmed entry? Confirm the cleaner hasn’t left. Cancel this visit for free and notify the client?"
+      : requestedBy === "gatehouse"
       ? "Cancel this visit because Gatehouse cannot provide it? The client will owe nothing for this visit."
       : fee > 0
         ? `Record the client's request to cancel? The ${money(fee)} late-cancellation fee applies. Recording it does not charge the card.`
@@ -1032,7 +1034,7 @@ const Owner = () => {
     if (!(await askConfirm(title, message, "Cancel visit", true))) return;
     await runAction("Cancel visit", {
       action: "owner_cancel", booking_id: visit.booking_id,
-      cancellation_requested_by: requestedBy, expected_fee_cents: fee,
+      cancellation_requested_by: requestedBy, expected_fee_cents: fee, ...(noEntry ? { entry_unconfirmed: true } : {}),
     }, (result) => {
       if (result.already_cancelled) {
         setActionMsg("This visit was already cancelled. Check Activity for the cancellation details.");
@@ -2037,7 +2039,10 @@ const Owner = () => {
                   <details className="mt-2">
                     <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
                     <ul className="list-disc space-y-2 pl-5">
-                      <li>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave. If entry is still unconfirmed at departure time, the cleaner must not travel. Use “Gatehouse needs to cancel” under More actions. Notify the client and cleaner. No cleaning report is due.</li>
+                      <li>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave. If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
+                        <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
+                          onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
+                      </li>
                       <li>Can’t get in? Pause the visit. Contact the client. If the client hasn’t responded within {ENTRY_WAIT} of the cleaner’s first attempt to reach them at the door, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
                       <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
                     </ul>
@@ -3159,7 +3164,7 @@ const Owner = () => {
                     return (
                       <li key={e.id} className="text-muted-foreground">
                         <span className="text-foreground">{fmtDateTimeET(e.created_at)}</span> — {e.event === "visit_cancelled" && e.detail?.requested_by === "gatehouse"
-                          ? "Gatehouse cancelled the visit. No fee."
+                          ? (e.detail?.entry_unconfirmed ? "Entry not confirmed before departure. Gatehouse cancelled the visit. No fee." : "Gatehouse cancelled the visit. No fee.")
                           : e.event === "visit_cancelled" && (e.detail?.requested_by === "client" || e.actor === "client")
                             ? "Client requested cancellation" : EVENT_LABELS[e.event] ?? e.event}
                         {typeof e.detail?.note === "string" && e.detail.note ? <> — “{e.detail.note}”</> : null}

@@ -931,6 +931,22 @@ describe("full cabinet chain", () => {
     expect(rep.body.delivery_failed).toBe(true);
   });
 
+  it("records unconfirmed access before departure without a fee, a report or a second cancellation", async () => {
+    const ct = confirmedWorld();
+    const payload = { action: "owner_cancel", booking_id: BID, cancellation_requested_by: "gatehouse", entry_unconfirmed: true, expected_fee_cents: 0 };
+    expect((await BA({ ...payload, cancellation_requested_by: "client" })).code).toBe(409);
+    expect((await BA(payload)).body).toMatchObject({ ok: true, fee_cents: 0 });
+    expect((await BA(payload)).body.error).toBe("already_cancelled");
+    const cancelled = evts.filter(e => e.event === "visit_cancelled");
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0].detail).toMatchObject({ requested_by: "gatehouse", entry_unconfirmed: true, fee_cents: 0 });
+    expect((await VSGET()).body).toMatchObject({ state: "cancelled", cancelled_by_gatehouse: true });
+    expect((await call(cleanerHandler, { method: "GET", headers: {}, query: { ct } })).body).toMatchObject({ cancelled: true, editable: false });
+    expect((await BA({ action: "charge_fee", booking_id: BID })).body.error).toBe("no_fee_due");
+    expect(rows[0].report_sent_at).toBeNull();
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("keeps a same-day cleaner no-show free across the visit, report, cleaner and fee handlers", async () => {
     const ct = confirmedWorld();
     expect((await VSGET()).body.state).toBe("confirmed");
@@ -1525,6 +1541,7 @@ describe("mobile visit through the real handlers", () => {
       await arrivalHelp.click();
       await owner.getByText(/calls the client 60–90 minutes before/).waitFor();
       await owner.getByText(/the cleaner must not travel/).waitFor();
+      await owner.getByRole("button", { name: "Cancel for free — entry not confirmed" }).waitFor();
       await owner.getByText(/within 15 minutes of the cleaner’s first attempt/).waitFor();
       await owner.getByText(/Leave the report unsent/).waitFor();
       await owner.getByText(/under More actions for a free cancellation/).waitFor();

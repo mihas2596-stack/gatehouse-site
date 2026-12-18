@@ -1199,7 +1199,6 @@ const Visit = () => {
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
-                {!data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
                 {!entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
                   <p className="mt-2">Will the home be empty? You can request a lock-up confirmation in your entry instructions.</p>}
                 {data.lockup_requested && !entryEditorOpen &&
@@ -1211,6 +1210,7 @@ const Visit = () => {
                 >
                   {entryEditorOpen ? "Hide entry settings" : entryReady ? "Edit entry instructions" : "Add entry instructions"}
                 </Button>
+                {!data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
                 <div id="visit-entry-editor" hidden={!entryEditorOpen} className="mt-4">
                 <h3 className="font-semibold mb-3">How would you like to arrange entry?</h3>
                 {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
@@ -1498,7 +1498,7 @@ const Visit = () => {
                   ))}
                   <button type="button" className="min-h-11 font-semibold underline" onClick={() => changeZones("No photos")}>Skip all photos</button>
                 </fieldset>
-                <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">Rooms to skip, separated by commas</label>
+                <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">Rooms you’d like us to skip in photos (separate with commas)</label>
                 <input
                   id="v-zones"
                   value={zones}
