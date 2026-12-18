@@ -85,16 +85,8 @@ const openOwner = () => {
   render(<HelmetProvider><Owner /></HelmetProvider>);
 };
 
-const showAllVisits = async () => {
-  const filters = await screen.findByRole("button", { name: "Filters" });
-  fireEvent.click(filters);
-  expect(filters).toHaveAttribute("aria-expanded", "true");
-  fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
-  expect(filters).toHaveAttribute("aria-expanded", "false");
-};
-
 const openCard = async (name = /Test MaxHigh/) => {
-  await showAllVisits();
+  fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
   fireEvent.click(await screen.findByRole("button", { name }));
   await screen.findByRole("heading", { name: "Test MaxHigh" });
 };
@@ -194,7 +186,7 @@ describe("MB-04: owner polling while a visit card is open", () => {
 
   it("MB-27/LB-19: a failed list reload keeps the loaded visits", async () => {
     openOwner();
-    await showAllVisits();
+    fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
     await screen.findByRole("button", { name: /Test MaxHigh/ });
     listFail = true;
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -236,7 +228,7 @@ describe("MB-04: owner polling while a visit card is open", () => {
     try { localStorage.setItem("gh_hide_test", "0"); } catch { /* ignore */ }
     listPages = [{ visits: [ownerVisit({ is_test: true })], next_offset: null }];
     openOwner();
-    await showAllVisits();
+    fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
     const badge = await screen.findByText("TEST");
     expect(badge.className).toContain("text-xs");
     expect(badge.className).not.toContain("text-[10px]");
@@ -246,7 +238,7 @@ describe("MB-04: owner polling while a visit card is open", () => {
   it("empty state: 'No visits yet' offers a Create a visit button", async () => {
     listPages = [{ visits: [], next_offset: null }];
     openOwner();
-    await showAllVisits();
+    fireEvent.click(await screen.findByRole("button", { name: /All visits/ }));
     expect(await screen.findByText("No visits in the database yet.")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Create a visit" })).toHaveAttribute("href", "/quote");
   });

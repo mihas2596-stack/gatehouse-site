@@ -1553,6 +1553,7 @@ const Owner = () => {
     { key: "cancelled", label: "Cancelled", empty: "No cancelled visits." },
     { key: "all", label: "All visits", empty: "No visits yet." },
   ];
+  const quickFilter = (key: OwnerFilter) => key === "attention" || key === "upcoming" || key === "all";
   const searchActive = Boolean(searchQuery.trim());
   const filterButton = (f: typeof FILTERS[number]) => {
     const active = !searchActive && filter === f.key;
@@ -1561,10 +1562,10 @@ const Owner = () => {
         onClick={() => {
           setSearchQuery("");
           setFilter(f.key);
-          if (filtersOpen && f.key !== "attention" && f.key !== "upcoming") filtersButton.current?.focus();
+          if (filtersOpen && !quickFilter(f.key)) filtersButton.current?.focus();
           setFiltersOpen(false);
         }}
-        className={`min-h-11 rounded-lg border px-2 py-1 text-sm font-semibold ${active ? "border-sage-foreground bg-sage-foreground text-white" : "border-border bg-card"}`}>
+        className={`min-h-11 min-w-0 rounded-lg border px-1 py-1 text-sm font-semibold sm:px-2 ${active ? "border-sage-foreground bg-sage-foreground text-white" : "border-border bg-card"}`}>
         {f.label} ({filterCounts[f.key]})
       </button>
     );
@@ -1623,7 +1624,7 @@ const Owner = () => {
             </div>
             <div id="visit-filters" hidden={!filtersOpen} className="mb-3 rounded-xl border border-border bg-card p-2">
               {(!loading || visits.length > 0) && (
-                <div className="grid grid-cols-2 gap-2">{FILTERS.slice(2).map(filterButton)}</div>
+                <div className="grid gap-2 sm:grid-cols-3">{FILTERS.filter(f => !quickFilter(f.key)).map(filterButton)}</div>
               )}
               <label className="flex min-h-11 items-center gap-2 px-1 text-sm">
                 <input type="checkbox" className="size-5" checked={hideTest} onChange={e => setHideTestPersist(e.target.checked)} />
@@ -1633,8 +1634,8 @@ const Owner = () => {
             {loading && visits.length === 0 ? (
               <p className="text-sm text-muted-foreground mb-4" role="status">Loading visits…</p>
             ) : (
-              <div className="mb-3 grid grid-cols-2 gap-2" role="group" aria-label="Filter visits">
-                {FILTERS.slice(0, 2).map(filterButton)}
+              <div className="mb-3 grid grid-cols-[1.25fr_1fr_1fr] gap-1.5 sm:gap-2" role="group" aria-label="Filter visits">
+                {FILTERS.filter(f => quickFilter(f.key)).map(filterButton)}
               </div>
             )}
             {searchActive ? (
@@ -1644,7 +1645,7 @@ const Owner = () => {
               </div>
             ) : !filtersOpen && (
               <div className="flex flex-wrap justify-between gap-1 text-sm">
-                {filter !== "attention" && filter !== "upcoming" && <p className="mb-2 font-semibold">{FILTERS.find(f => f.key === filter)?.label} ({filterCounts[filter]})</p>}
+                {!quickFilter(filter) && <p className="mb-2 font-semibold">{FILTERS.find(f => f.key === filter)?.label} ({filterCounts[filter]})</p>}
                 {hideTest && <p className="mb-2 text-muted-foreground">Test bookings hidden</p>}
               </div>
             )}
@@ -1661,18 +1662,18 @@ const Owner = () => {
                   </Button>}
                 </div>
               ) : (
-                  <ul className="mt-3 divide-y divide-border">
-                    {actionQueue.map(({ visit, action }, index) => (
-                      <li key={visit.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0">
-                          <p className="font-semibold">{visit.client_name ?? "Visit"}{visit.is_test && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">TEST</span>}</p>
-                          <p className="mt-1 text-sm font-medium text-sage-foreground">
-                            {!visit.visit_confirmed && visit.visit_date ? "Requested · " : ""}{fmtVisitDate(visit.visit_date)}
-                            {visit.window && <> · {formatArrivalWindow(visit.window)}</>}
-                          </p>
-                          <p className="mt-1 break-words text-sm">{action.reason}</p>
-                        </div>
-                        <Button variant={index === 0 ? "default" : "outline"} className="w-full sm:w-44 sm:shrink-0" aria-label={`${action.label}: ${visit.client_name ?? "visit"}`} onClick={() => {
+                <ul className="mt-3 divide-y divide-border">
+                  {actionQueue.map(({ visit, action }, index) => (
+                    <li key={visit.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="font-semibold">{visit.client_name ?? "Visit"}{visit.is_test && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">TEST</span>}</p>
+                        <p className="mt-1 text-sm font-medium text-sage-foreground">
+                          {!visit.visit_confirmed && visit.visit_date ? "Requested · " : ""}{fmtVisitDate(visit.visit_date)}
+                          {visit.window && <> · {formatArrivalWindow(visit.window)}</>}
+                        </p>
+                        <p className="mt-1 break-words text-sm">{action.reason}</p>
+                      </div>
+                      <Button variant={index === 0 ? "default" : "outline"} className="w-full sm:w-44 sm:shrink-0" aria-label={`${action.label}: ${visit.client_name ?? "visit"}`} onClick={() => {
                         if (requestedVisitId && requestedVisitId !== visit.id) clearRequestedVisit();
                         void openVisit(visit, action.focus === "schedule" && !visit.visit_confirmed && !visit.proposed_pending ? "summary" : action.focus);
                       }}>{action.label}</Button>
