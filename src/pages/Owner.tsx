@@ -3,7 +3,7 @@ import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
 import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
-import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
+import { allRoomsSkipped, scopeReviewRooms, reportSubmitted, roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
@@ -131,7 +131,7 @@ const topQueueAction = (v: Visit): QueueAction | null => {
   if (["cancelled", "paid", "refunded"].includes(v.status)) return null;
   if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
   if (v.payment_failed) return { order: 2, label: "Review payment", reason: v.payment_requires_action ? "The customer needs to confirm their card on the report page." : "A payment attempt failed.", focus: "payment" };
-  if (v.proposed_pending) return { order: 2, label: "Review date request", reason: v.visit_confirmed ? "The customer asked to change the date. The current date is still confirmed." : "The customer proposed a date. Review it before confirming.", focus: "schedule" };
+  if (v.proposed_pending && !reportSubmitted(v)) return { order: 2, label: "Review date request", reason: v.visit_confirmed ? "The customer asked to change the date. The current date is still confirmed." : "The customer proposed a date. Review it before confirming.", focus: "schedule" };
   if (isPastUnfinishedVisit(v) && ["none", "draft", "returned", ""].includes(v.report_status || "")) return { order: 3, label: "Review visit date", reason: "The visit date has passed.", focus: "schedule" };
   if (!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) return { order: 3, label: "Review visit record", reason: "This report has no recorded visit confirmation.", focus: "schedule" };
   if (v.report_status === "submitted") return { order: 3, label: "Review cleaning report", reason: "The cleaner submitted a report.", focus: "report" };
@@ -197,6 +197,8 @@ const humanActionError = (error: unknown, recleanBy?: unknown): string => {
       return "This visit changed in another tab — refresh the visit and try again.";
     case "needs_reminder_confirm":
       return "No reminder was sent for this report yet — confirm to charge without a reminder.";
+    case "no_work_completed": return "No rooms were cleaned. Keep the report on hold and contact the cleaner.";
+    case "scope_review_required": return "Review the unfinished work with the client before publishing.";
     case "report_locked":
       return "This report is locked — refresh the visit to see its current state before retrying.";
     case "invalid_link":
@@ -1878,6 +1880,9 @@ const Owner = () => {
           const linkActive = Boolean(v.cleaner_link_active);
           const linkReusable = Boolean(v.cleaner_link_reusable);
           const rooms = v.checklist?.rooms ?? [];
+          const noWork = allRoomsSkipped(rooms);
+          const workReview = scopeReviewRooms(rooms);
+          const scheduleLocked = reportSubmitted(v) || v.report_status === "sent" || !!v.report_sent_at;
           // Cabinets audit (fix 2): report photos vs the client's own
           // complaint attachments — labelled separately in the Report
           // block so a count never reads as the other kind.
@@ -1923,7 +1928,7 @@ const Owner = () => {
           // already sent (report_status === "sent" or
           // report_sent_at set). A submitted (not yet sent)
           // report does NOT block a cancel.
-          const canCancel = !isTerminal && v.report_status !== "sent" && !v.report_sent_at;
+          const canCancel = !isTerminal && !scheduleLocked;
 
           // Load the current link, then run fn with it; failures surface
           // in the cleaner status line (never a false "Copied").
@@ -2032,7 +2037,7 @@ const Owner = () => {
                   <details className="mt-2">
                     <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
                     <ul className="list-disc space-y-2 pl-5">
-                      <li>The cleaner calls the client {ENTRY_CALL_LEAD} before their planned arrival. No reply? Have the cleaner wait to leave until the client confirms entry.</li>
+                      <li>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave. If entry is still unconfirmed at departure time, the cleaner must not travel. Use “Gatehouse needs to cancel” under More actions. Notify the client and cleaner. No cleaning report is due.</li>
                       <li>Can’t get in? Pause the visit. Contact the client. If the client hasn’t responded within {ENTRY_WAIT} of the cleaner’s first attempt to reach them at the door, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
                       <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
                     </ul>
@@ -2630,19 +2635,19 @@ const Owner = () => {
                 className="rounded-xl border border-border bg-card p-4 mb-4">
                 <summary className="cursor-pointer font-heading text-lg font-bold">{isTerminal ? "Schedule" : v.visit_confirmed ? "Schedule & confirmation" : "Confirm this visit"}</summary>
                 <section id="block-schedule" tabIndex={-1} className="mt-3 scroll-mt-24">
-                {v.proposed_pending && v.proposed_date && !isTerminal && (
+                {v.proposed_pending && v.proposed_date && !isTerminal && !scheduleLocked && (
                   <p className="text-sm mb-3 rounded-lg bg-sky-50 border border-sky-200 p-3" role="status">
                     Client proposed <strong>{fmtVisitDate(v.proposed_date)}</strong> — awaiting your confirmation.
                     The confirmed date stays until you confirm the new one.
                   </p>
                 )}
-                {(v.visit_confirmed && !isTerminal) && !scheduleEditing ? (
+                {(v.visit_confirmed && !isTerminal) && (!scheduleEditing || scheduleLocked) ? (
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
-                      <Button variant="outline" size="sm" onClick={() => { syncSchedule(v, true); setScheduleEditing(true); }}>
+                      {!scheduleLocked && <Button variant="outline" size="sm" onClick={() => { syncSchedule(v, true); setScheduleEditing(true); }}>
                         Change
-                      </Button>
+                      </Button>}
                     </div>
                     {v.confirmation_email === "sent" && <p className="text-sm text-muted-foreground mt-1">Confirmation email: sent.</p>}
                     {v.confirmation_email === "failed" && (
@@ -2741,7 +2746,7 @@ const Owner = () => {
                         </Button>
                       )}
                     </div>
-                    <p className="text-sm text-muted-foreground mt-2">Confirm once the cleaner agrees. This emails the client.</p>
+                    <p className="text-sm text-muted-foreground mt-2">Confirm once the cleaner agrees. Check the arrival window with the client first. This emails the client.</p>
                     <details className="mt-3">
                       <summary className="text-sm underline text-muted-foreground cursor-pointer">More scheduling options</summary>
                       <div className="flex flex-wrap gap-2 mt-2">
@@ -2900,7 +2905,15 @@ const Owner = () => {
                   </div>
                 ))}
 
-                {v.report_status === "submitted" && (
+                {v.report_status === "submitted" && noWork && <p role="alert" className="mb-3 font-semibold">No rooms were cleaned. Publishing and payment are blocked. Contact the cleaner and return the report for review.</p>}
+                {v.report_status === "submitted" && !noWork && workReview.length > 0 && (
+                  <div className="mb-3 rounded-xl border border-amber-500 p-3">
+                    <h4 className="font-semibold">Review unfinished work before billing</h4>
+                    {workReview.map(room => <p key={room.name}>{room.name} — {room.skip_reason}</p>)}
+                    <p>Confirm what was completed and the full price with the client. If they disagree, keep payment on hold and open an issue or return the report.</p>
+                  </div>
+                )}
+                {v.report_status === "submitted" && !noWork && (
                   <div className="mb-3">
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -2908,8 +2921,9 @@ const Owner = () => {
                         disabled={acting !== ""}
                         onClick={() => {
                           void (async () => {
-                            if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Sending this report will close the issue. Automatic payment will stay blocked. Continue?", "Publish report"))) return;
-                            void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
+                            if (workReview.length && !(await askConfirm("Review unfinished work", "Has the client agreed to the completed work at the full booked price? If not, keep this report on hold.", "Yes, client agreed"))) return;
+                          if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Sending this report will close the issue. Automatic payment will stay blocked. Continue?", "Publish report"))) return;
+                            void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(workReview.length ? { reviewed_scope: true } : {}), ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
                             setPublishMsg(
                               j["email_sent"] === true
                                 ? "Published. The customer email was sent."

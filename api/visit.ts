@@ -1,3 +1,4 @@
+import { reportSubmitted } from "./_room_report.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -936,7 +937,7 @@ export default async function handler(req: Req, res: Res) {
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
-      const { feeCents: fee } = currentCancellation();
+      const { feeCents: fee } = reportSubmitted(row) ? { feeCents: 0 } : currentCancellation();
       return {
         requestId,
         ok: true,
@@ -1010,7 +1011,8 @@ export default async function handler(req: Req, res: Res) {
         // "awaiting confirmation" — that contradiction was the reported
         // break. Unpublished reports stay invisible to the client either
         // way; this flag only drives the "preparing" note.
-        report_preparing: Boolean(row && row.report_status === "submitted" && !row.report_sent_at && latestEvent(events, "visit_confirmed")),
+        schedule_locked: reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
+      report_preparing: Boolean(reportSubmitted(row) && !row?.report_sent_at),
         // Internal scope-review flag, surfaced to the customer only as a
         // plain explanation (the agreed price never changes silently).
         scope_review_needed: Boolean(latestEvent(events, "scope_review")),
@@ -1022,6 +1024,10 @@ export default async function handler(req: Req, res: Res) {
 
     if (req.method === "GET") {
       res.status(200).json(view());
+      return;
+    }
+    if (reportSubmitted(row) && ["cancel", "propose_date", "accept_alt_date", "update_access"].includes(action)) {
+      res.status(409).json({ requestId, ok: false, error: "report_locked" });
       return;
     }
     if (!customer.id && !(row && action === "cancel")) {
@@ -1296,6 +1302,10 @@ export default async function handler(req: Req, res: Res) {
             res.status(200).json({ ...view(), fee_cents: settledFee, already_cancelled: true, notification_email_sent: false });
             return;
           }
+          if (reportSubmitted(current)) {
+            res.status(409).json({ requestId, ok: false, error: "report_locked" });
+            return;
+          }
           if (currentStatus === "paid" || currentStatus === "refunded") {
             res.status(409).json({ requestId, ok: false, error: "visit_already_done" });
             return;
@@ -1372,7 +1382,11 @@ export default async function handler(req: Req, res: Res) {
 
     if (action === "update_access") {
       const notes = typeof body["notes"] === "string" ? body["notes"].slice(0, 500) : null;
-      const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"].slice(0, 200) : null;
+      const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"] : null;
+      if (zones !== null && zones.length > 200) {
+        res.status(400).json({ requestId, ok: false, error: "zones_too_long" });
+        return;
+      }
       const params: Record<string, string> = {};
       if (zones !== null) params["metadata[gh_no_photo_zones]"] = zones;
       if (Object.keys(params).length === 0 && notes === null) {
@@ -1418,7 +1432,7 @@ export default async function handler(req: Req, res: Res) {
         if (entryAvailable) entryView = clientEntryView(await loadAccess(row.id), true);
       }
       if (row && zones !== null) {
-        const changed = await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { no_photo_zones: zones });
+        const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), { no_photo_zones: zones });
         if (changed !== 1) {
           res.status(502).json({ requestId, ok: false, error: "db_error" });
           return;

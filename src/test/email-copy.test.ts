@@ -106,7 +106,7 @@ describe("customer email clarity", () => {
     expect(body).toContain("7–11 AM ET");
     expect(body.split(link)).toHaveLength(2);
     expect(body).toContain("Finish & send report");
-    expect(body).toContain("Call the client at least one hour before you plan to arrive.");
+    expect(body).toContain("Call the client 60–90 minutes before you plan to leave for the home.");
     expect(body).toContain("Confirm entry with the client before leaving");
     expect(body).not.toMatch(/Private address|@|\$|client phone|door code/);
     expect(body.split(/\s+/).length).toBeLessThan(50);
@@ -117,8 +117,8 @@ describe("customer email clarity", () => {
     expect(text).toContain("Jan 15, 2027 · 7–11 AM ET");
     expect(text).toContain("assigned Gatehouse visit");
     expect(text).toContain("Check entry and pet notes");
-    expect(text).toContain("Call the client at least one hour before you plan to arrive.");
-    expect(text).toContain("No answer? Wait and call Gatehouse.");
+    expect(text).toContain("Call the client 60–90 minutes before you plan to leave for the home.");
+    expect(text).toContain("No answer? Contact Gatehouse. If entry is still unconfirmed at departure time, don’t travel or send a report.");
     expect(text).toContain("Wait 15 minutes from your first call or text at the door.");
     expect(text).toContain("If the client still hasn’t responded, you may leave.");
     expect(text).toContain("Pause the visit and don’t submit a report.");

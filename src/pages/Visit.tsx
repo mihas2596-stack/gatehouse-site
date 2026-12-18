@@ -1,3 +1,4 @@
+import { photoBlocked, unrecognizedZone, zoneParts } from "@/lib/photoPolicy";
 import { SameCleanerRequest } from "@/components/SameCleanerRequest";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { trackFunnel } from "@/lib/measurement";
@@ -80,6 +81,7 @@ type VisitData = {
   card_last4?: string;
   card_confirmed?: boolean;
   report_preparing?: boolean;
+  schedule_locked?: boolean;
   scope_review_needed?: boolean;
   confirm_by?: string;
   error?: string;
@@ -918,6 +920,11 @@ const Visit = () => {
         setReviewedCancelFee(null);
         return true;
       }
+      if (j.error === "report_locked") {
+        await load();
+        setError("The cleaner already submitted the report. No changes were made.");
+        return false;
+      }
       if (j.error === "already_cancelled") {
         await load();
         return payload.action === "cancel";
@@ -973,16 +980,20 @@ const Visit = () => {
 
   const b = data?.booking ?? {};
   const fee = data?.cancel_fee_cents ?? 0;
+  const photoRooms = data?.rooms ?? [];
+  const excluded = photoRooms.filter(name => photoBlocked(zones, name, photoRooms));
+  const changeZones = (next: string) => { setAccessSaved(false); setZones(next); };
   // P0-4: preview mode is read-only — the server refuses every action
   // for preview tokens; the action sections hide here too.
   const isPreview = data?.preview === true;
-  const manageable =
+  const scheduleLocked = data?.schedule_locked || data?.report_preparing;
+  const manageable = !scheduleLocked &&
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined"].includes(data.state);
   // B6: a passed date is reschedulable/cancellable like a pending one —
   // but entry and no-photo zones only apply to a live visit.
-  const canReschedule =
+  const canReschedule = !scheduleLocked &&
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined", "date_passed"].includes(data.state);
-  const canCancel = canReschedule || (!isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
+  const canCancel = canReschedule || (!scheduleLocked && !isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
   // A parking-only note or an "add later" preference does not tell the cleaner how to get in.
   const entryReady = data?.entry?.method === "home" || data?.entry?.method === "someone"
     || (data?.entry?.method === "arrange" && (data.entry.has_secret
@@ -1125,7 +1136,7 @@ const Visit = () => {
               <RefreshCw className="w-4 h-4 mr-1" /> Refresh
             </Button>
             <h1 className="min-h-11 font-heading text-3xl md:text-4xl font-bold mb-3 text-left">
-              {STATE_HEADLINE[data.state] ?? "Your visit"}
+              {data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
             {data.state === "confirmed" && (
               <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
@@ -1317,7 +1328,7 @@ const Visit = () => {
                 your card ($0 today). {PENDING_VISIT_EMAIL}
               </p>
             )}
-            {data.state === "date_passed" && (
+            {!scheduleLocked && data.state === "date_passed" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a> before choosing a new date or cancelling.</> : <>
                   The date for this visit has already passed, so nothing is booked for that day and
@@ -1332,7 +1343,7 @@ const Visit = () => {
                 request details are kept.
               </p>
             )}
-            {data.state === "date_declined" && (
+            {!scheduleLocked && data.state === "date_declined" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 The date you picked doesn&apos;t work on our side. Pick one of the alternatives, or
                 suggest your own — your request and your saved card stay exactly as they are, and
@@ -1364,12 +1375,11 @@ const Visit = () => {
                 )}
               </div>
             )}
-            {data.report_preparing && data.state !== "report_sent" && (
-              <div ref={canReschedule ? focusReport : undefined} id={canReschedule ? "report" : undefined} className="scroll-mt-28 rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <p className="text-foreground font-semibold mb-1">Your cleaning is complete.</p>
+            {data.report_preparing && !["issue_open", "report_sent", "cancelled", "waived", "paid", "refunded"].includes(data.state) && (
+              <div ref={focusReport} id="report" className="scroll-mt-28 rounded-xl border border-border bg-card p-4 mb-6 text-left">
+                <p className="text-foreground font-semibold mb-1">We received your cleaner’s report.</p>
                 <p className="text-sm text-muted-foreground">
-                  We&apos;re preparing your photo report. Your review period has not started —
-                  it begins only when the report reaches you.
+                  We’ll email you when it’s ready. Your 24-hour review period starts when we send your report. No action is needed now.
                 </p>
               </div>
             )}
@@ -1476,20 +1486,37 @@ const Visit = () => {
             {manageable && (
               <details className="border-t border-border pb-1 text-left">
                 <summary className="cursor-pointer font-semibold py-3">Photo preferences</summary>
-                <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">
-                  Rooms you&apos;d rather we skip in photos (optional) — e.g. kids&apos; bedrooms.
-                </label>
+                <fieldset disabled={busy} className="mb-2">
+                  <legend className="font-semibold">Which rooms should we leave out of photos?</legend>
+                  <p className="text-sm">We’ll still clean them. Confirm room numbers with your cleaner before the visit.</p>
+                  {photoRooms.map(name => (
+                    <label key={name} className="flex min-h-11 items-center gap-3">
+                      <input type="checkbox" className="h-5 w-5" checked={zoneParts(zones).includes(name)}
+                        onChange={event => changeZones((event.target.checked ? [...zoneParts(zones), name] : zoneParts(zones).filter(value => value !== name)).join(", "))} />
+                      {name}
+                    </label>
+                  ))}
+                  <button type="button" className="min-h-11 font-semibold underline" onClick={() => changeZones("No photos")}>Skip all photos</button>
+                </fieldset>
+                <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">Rooms to skip, separated by commas</label>
                 <input
                   id="v-zones"
                   value={zones}
-                  onChange={(e) => setZones(e.target.value)}
+                  disabled={busy}
+                  onChange={(e) => changeZones(e.target.value)}
                   maxLength={200}
                   className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
-                  placeholder="e.g. Home office, nursery"
+                  placeholder="e.g. Bedroom 2"
                 />
+                {zones.trim() && <p role="status" className="mb-3 text-sm">
+                  {unrecognizedZone(zones, photoRooms) || !photoRooms.length
+                    ? "We can’t match every name. We’ll skip all photos for privacy. Clear the field and choose specific rooms to narrow this down."
+                    : "No photos in: " + excluded.join(", ") + "."}
+                </p>}
+                {zones.length > 200 && <p role="alert">This list is too long. Shorten it or choose Skip all photos.</p>}
                 <Button
                   variant="outline"
-                  disabled={busy}
+                  disabled={busy || zones.length > 200}
                   onClick={() => {
                     setAccessSaved(false);
                     void post({ action: "update_access", no_photo_zones: zones }).then((ok) => setAccessSaved(ok));
@@ -1557,10 +1584,11 @@ const Visit = () => {
                   // A paid visit is finished — every step is done, none is
                   // current. (current past the last index marks all done.)
                   ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
+                  : data.report_preparing ? 3
                   : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed"].includes(data.state) ? 0
                   : data.state === "confirmed" && isCleaningDay ? 2
                   : ["confirmed", "date_declined"].includes(data.state) ? 1
-                  : data.report_preparing ? 3
+                  
                   : 4
                 }
               />

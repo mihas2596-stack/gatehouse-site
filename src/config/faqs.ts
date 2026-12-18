@@ -31,7 +31,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What about pets?",
     group: "Booking",
-    a: "Pets are welcome. Add the pet option when you book so we can plan for hair and paw prints. Let us know if a pet should stay in a closed room while we work.",
+    a: "Pets are welcome. Tell us about pets and any closed rooms in your visit instructions. The Pets add-on covers extra pet-hair cleanup and applies to each visit.",
   },
   {
     q: "How do I pause or cancel?",
@@ -78,7 +78,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What if you can't get into my home?",
     group: "Access",
-    a: `${CLIENT_CALL} If we can’t reach you, the cleaner will wait to leave. ${CLIENT_WAIT} Save codes only in Home entry on your private visit page.`,
+    a: `${CLIENT_CALL} ${CLIENT_WAIT} Save codes only in Home entry on your private visit page.`,
   },
   {
     q: "What if something gets damaged?",

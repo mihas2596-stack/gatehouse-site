@@ -49,7 +49,7 @@ import { cleanerLinkSecretCandidates, verifyCleanerLinkV2 } from "./_cleaner_lin
 import { isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS, photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
 import { buildWorkRooms } from "./_work_scope.js";
-import { roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
+import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
 import { emailReviewDeadline, reportEmail } from "./_email_copy.js";
 import { cleanerEntryView, deleteAccess, loadAccess } from "./_visit_access.js";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
@@ -376,7 +376,8 @@ async function journalRecleanDate(visitId: string): Promise<string | null> {
 }
 
 export function missingRooms(checklist: Checklist, photos: { room: string; kind: string }[], zones: string | null = null): string[] {
-  return checklist.rooms.filter((r) => roomNeeds(r, photos, zones)).map((r) => r.name);
+  const names = checklist.rooms.map(r => r.name);
+  return checklist.rooms.filter((r) => roomNeeds(r, photos, zones, names)).map((r) => r.name);
 }
 
 // Keep the booked tasks and the owner's decisions when a phone saves an older draft.
@@ -392,7 +393,7 @@ function mergeRoomWork(scope: Checklist, edits: Checklist): Checklist {
 function submissionState(visit: VisitRow) {
   return { ok: true, already: true, report_status: visit.report_status,
     published: visit.report_status === "sent", email_sent: visit.report_status === "sent" && visit.report_bounced === false,
-    held: visit.report_status === "submitted" && (visit.issue_open === true || !!visit.checklist?.previous_report || visit.reclean_status === "submitted") };
+    held: visit.report_status === "submitted" && (scopeReviewRooms(visit.checklist?.rooms).length > 0 || visit.issue_open === true || !!visit.checklist?.previous_report || visit.reclean_status === "submitted") };
 }
 
 async function photosOf(visitId: string): Promise<PhotoRow[]> {
@@ -1446,6 +1447,9 @@ export default async function handler(req: Req, res: Res) {
         return json(400, { ok: false, error: "invalid_checklist", unknown_labels: unknownLabels });
       }
       checklist = mergeRoomWork(scope, checklist);
+      if (allRoomsSkipped(checklist.rooms)) {
+        return json(409, { ok: false, error: "no_work_completed" });
+      }
       if (checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns))) {
         return json(409, { ok: false, error: "owner_decision_required" });
       }
@@ -1523,11 +1527,12 @@ export default async function handler(req: Req, res: Res) {
       // client's report. Exceptions stay with the owner: an open issue
       // holds the report in the review queue, and a failed publish falls
       // back to the same queue instead of starting an invisible clock.
-      const held = visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
+      const review = scopeReviewRooms(checklist.rooms);
+      const held = review.length > 0 || visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
       if (held) {
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
-          `The cleaner submitted the photo report, but it is HELD for review: an issue is open on this visit.\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to resolve the issue and send the report.`,
+          `The report is on hold. ${review.length ? "Check unfinished work in " + review.map(r => r.name).join(", ") + " and confirm the scope with the client before publishing." : "Review the issue or return visit before publishing."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to review the report.`,
         );
         if (!emailed) {
           await logEvent(visit.id, visit.booking_id, "system", "owner_email_failed", {

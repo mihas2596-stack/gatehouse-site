@@ -22,10 +22,10 @@ export type Checklist = {
   previous_report?: { rooms: ChecklistRoom[]; paths: string[] };
 };
 
-export function roomNeeds(room: ChecklistRoom, photos: { room: string; kind: string }[], zones?: string | null): string | null {
+export function roomNeeds(room: ChecklistRoom, photos: { room: string; kind: string }[], zones?: string | null, names?: string[]): string | null {
   if (!room.result) return "Choose a room result.";
   if (room.result !== "complete" && !room.skip_reason?.trim()) return "Add what you skipped and why.";
-  if (room.result !== "skipped" && !room.no_photos && !photoBlocked(zones, room.name) &&
+  if (room.result !== "skipped" && !room.no_photos && !photoBlocked(zones, room.name, names) &&
       !photos.some((p) => p.room === room.name && p.kind === "after")) return "Add one after photo.";
   return null;
 }
@@ -36,7 +36,7 @@ export function skipNeedsOwner(room: ChecklistRoom, concerns: CleanerConcern[] =
 }
 
 export function roomPhotosBlocked(checklist: Pick<Checklist, "rooms"> | null | undefined, zones: string | null | undefined, room: string): boolean {
-  return photoBlocked(zones, room) || checklist?.rooms?.some((r) => r.name === room && r.no_photos) === true;
+  return photoBlocked(zones, room, checklist?.rooms?.map(r => r.name)) || checklist?.rooms?.some((r) => r.name === room && r.no_photos) === true;
 }
 
 export function customerRooms(rooms: ChecklistRoom[]): ChecklistRoom[] {
@@ -45,4 +45,22 @@ export function customerRooms(rooms: ChecklistRoom[]): ChecklistRoom[] {
     ...(r.result ? { result: r.result } : {}), ...(r.skip_reason ? { skip_reason: r.skip_reason } : {}),
     ...(r.no_photos ? { no_photos: true } : {}),
   }));
+}
+
+// An explicit no-work report is never billable, even when all skips were agreed.
+// A completed room with a photo opt-out still counts as work.
+export function allRoomsSkipped(rooms?: ChecklistRoom[] | null): boolean {
+  return Array.isArray(rooms) && rooms.length > 0 && rooms.every(r => r.result === "skipped");
+}
+
+// The cleaner marks results per room. Use server-owned scope labels, not a
+// guess about which item the free-text note describes.
+export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[] {
+  return (Array.isArray(rooms) ? rooms : []).filter(r => (r.result === "partial" || r.result === "skipped") &&
+    (r.name === "Additional agreed work" || (r.items ?? []).some(it =>
+      /^Inside (oven|fridge|cabinets)\b/i.test(it.label))));
+}
+
+export function reportSubmitted(row?: { report_status?: string | null; status?: string | null } | null): boolean {
+  return row?.report_status === "submitted" || row?.status === "report_submitted";
 }

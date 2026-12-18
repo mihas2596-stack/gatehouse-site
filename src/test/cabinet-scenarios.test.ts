@@ -10,6 +10,8 @@ import checkoutHandler from "../../api/create-checkout-session";
 import { signBooking } from "../../api/create-checkout-session";
 import { mintCleanerLinkV2 } from "../../api/_cleaner_link";
 import { hashToken } from "../../api/_db";
+import { buildWorkRooms } from "../../api/_work_scope";
+import { scopeReviewRooms } from "../../api/_room_report";
 
 // End-to-end cabinet scenarios on ONE shared mocked world (Stripe customers
 // + Supabase rows + gh_events journal), so the chain is tested as a chain:
@@ -450,6 +452,113 @@ beforeEach(() => {
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+describe("visit exceptions at report handoff", () => {
+  const scope = () => buildWorkRooms({ bedrooms: "3", fullBaths: "2", halfBaths: "0", deep: false });
+  it("never publishes a visit with every room skipped, including client-requested skips and a stale owner retry", async () => {
+    const ct = confirmedWorld();
+    const rooms = scope().map(room => ({ ...room, result: "skipped", client_requested_skip: true, skip_reason: "Client asked us not to clean." }));
+    rows[0].checklist = { rooms: scope() };
+    photos = [];
+    for (let i = 0; i < 2; i++) {
+      const response = await CL({ ct, action: "submit", checklist: { rooms } });
+      expect(response.code).toBe(409);
+      expect(response.body.error).toBe("no_work_completed");
+    }
+    expect(rows[0].status).toBe("confirmed");
+    Object.assign(rows[0], { status: "report_submitted", report_status: "submitted", checklist: { rooms } });
+    expect((await BA({ action: "send_report", booking_id: BID, reviewed_scope: true })).body.error).toBe("no_work_completed");
+    expect(evts.some(e => e.event === "report_sent")).toBe(false);
+    expect(rows[0].report_sent_at).toBeNull();
+    expect(acceptedEmails.size).toBe(0);
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("preserves one agreed room skip without escalating ordinary work", async () => {
+    const ct = confirmedWorld();
+    const rooms = checklist().rooms.map((room, i) => i === 0 ? { ...room, result: "skipped", client_requested_skip: true, skip_reason: "Client asked to skip" } : room);
+    photos = photos.filter(photo => photo.room !== "Kitchen");
+    expect((await CL({ ct, action: "submit", checklist: { rooms } })).body.published).toBe(true);
+  });
+
+  it("requires a separate scope review before releasing a report with unfinished paid work", async () => {
+    const ct = confirmedWorld();
+    const booked = checklist();
+    booked.rooms[0].items.push({ label: "Inside oven cleaned", done: false });
+    rows[0].checklist = booked;
+    const edit = { rooms: booked.rooms.map((room,i) => i === 0 ? { ...room, items: room.items.slice(0,1), result: "partial", skip_reason: "The oven was hot" } : room) };
+    const result = await CL({ ct, action: "submit", checklist: edit });
+    expect(result.body).toMatchObject({ published: false, held: true });
+    expect(rows[0].report_sent_at).toBeNull();
+    expect((await BA({ action: "send_report", booking_id: BID })).body.error).toBe("scope_review_required");
+    expect((await VSGET()).body).toMatchObject({ schedule_locked: true, report_preparing: true });
+    expect(evts.some(e => e.event === "report_sent")).toBe(false);
+    const reviewed = await BA({ action: "send_report", booking_id: BID, reviewed_scope: true });
+    expect(reviewed.code).toBe(200);
+    expect(rows[0].report_status).toBe("sent");
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("reviews paid add-ons even when the cleaner says a customer requested the skip", () => {
+    const rooms = buildWorkRooms({ deep: true, addons: { pets: true, interiorWindows: 2 } });
+    expect(scopeReviewRooms(rooms.map(room => ({ ...room, result: "skipped", client_requested_skip: true }))).map(r => r.name))
+      .toEqual(["Kitchen", "Additional agreed work"]);
+    expect(scopeReviewRooms(rooms.map(room => ({ ...room, result: "complete" })))).toEqual([]);
+  });
+
+  it("blocks cancellation and date changes on both sides during a publication failure", async () => {
+    const ct = confirmedWorld();
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: Parameters<typeof fetchMock>[1]) =>
+      new URL(url).host === "api.stripe.com" ? res(503, {}) : fetchMock(url, init)));
+    const result = await CL({ ct, action: "submit", checklist: checklist() });
+    expect(result.body.published).toBe(false);
+    vi.stubGlobal("fetch", vi.fn(fetchMock));
+    expect((await VSGET()).body).toMatchObject({ report_preparing: true, schedule_locked: true, cancel_fee_cents: 0 });
+    for (const action of ["cancel", "accept_alt_date", "propose_date"]) {
+      expect((await VS({ action, date: nyDate(3), expected_fee_cents: 2500 })).body.error).toBe("report_locked");
+    }
+    for (const by of ["client", "gatehouse"]) {
+      expect((await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: by, expected_fee_cents: 2500 })).body.error).toBe("report_locked");
+    }
+    expect(rows[0]).toMatchObject({ report_status: "submitted", status: "report_submitted" });
+    expect(evts.some(e => e.event === "visit_cancelled")).toBe(false);
+    expect((await BA({ action: "send_report", booking_id: BID })).code).toBe(200);
+    expect(rows[0].report_status).toBe("sent");
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("honors Nursery before signing, filters existing photos, never requires excluded photos", async () => {
+    const ct = confirmedWorld();
+    const rooms = scope().map(r => ({ ...r, result: "complete" }));
+    rows[0].checklist = { rooms };
+    photos = rooms.map((r, i) => ({ ...basePhotos()[1], id: "room-" + i, room: r.name, storage_path: "r/after-" + i + ".jpg" }));
+    expect((await VS({ action: "update_access", no_photo_zones: "Nursery" })).code).toBe(200);
+    for (const name of ["Bedroom 1", "Bedroom 2", "Bedroom 3"]) {
+      expect((await CL({ ct, action: "photo_sign", room: name, kind: "after" })).code).toBe(403);
+    }
+    const view = await call(cleanerHandler, { method: "GET", headers: {}, query: { ct } });
+    expect((view.body.photos as Row[]).map(p => p.room)).toEqual(["Kitchen", "Bathroom 1", "Bathroom 2", "Living room"]);
+    photos = photos.filter(p => !String(p.room).startsWith("Bedroom"));
+    expect((await CL({ ct, action: "submit", checklist: { rooms } })).body.published).toBe(true);
+  });
+
+  it("fails closed on unknown names, respects exact rooms and allows a fully private completed cleaning", async () => {
+    const ct = confirmedWorld();
+    rows[0].checklist = { rooms: scope() };
+    const sign = (room: string) => CL({ ct, action: "photo_sign", room, kind: "after" });
+    expect((await VS({ action: "update_access", no_photo_zones: "Kitchen, blue playroom" })).code).toBe(200);
+    expect((await sign("Bedroom 2")).code).toBe(403);
+    expect((await VS({ action: "update_access", no_photo_zones: "Bedroom 2" })).code).toBe(200);
+    expect((await sign("Bedroom 2")).code).toBe(403);
+    expect((await sign("Bedroom 1")).code).toBe(200);
+    expect((await VS({ action: "update_access", no_photo_zones: "x".repeat(201) })).code).toBe(400);
+    expect(rows[0].no_photo_zones).toBe("Bedroom 2");
+    expect((await VS({ action: "update_access", no_photo_zones: "No photos" })).code).toBe(200);
+    photos = [];
+    const rooms = scope().map(room => ({ ...room, result: "complete" }));
+    expect((await CL({ ct, action: "submit", checklist: { rooms } })).body.published).toBe(true);
+  });
+});
 
 describe("full cabinet chain", () => {
   it("renews a stored visit’s expired cleaner link without a Stripe customer or a billing change", async () => {
@@ -1160,6 +1269,66 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("protects private rooms and locks a visit while its report awaits publication", async () => {
+    const ct = confirmedWorld();
+    const rooms = buildWorkRooms({ bedrooms: "3", fullBaths: "2", halfBaths: "0", deep: false });
+    rows[0].checklist = { rooms };
+    const { browser, page, origin, openRoom, context } = await mobileWorld();
+    try {
+      const client = await context.newPage();
+      client.setDefaultTimeout(10000);
+      await client.goto(origin + "/visit?bt=" + bt());
+      await client.getByText("Photo preferences", { exact: true }).click();
+      const prefs = client.locator("details").filter({ has: client.locator("#v-zones") }).last();
+      await client.locator("#v-zones").fill("Nursery");
+      await prefs.getByText(/No photos in: Bedroom 1, Bedroom 2, Bedroom 3/).waitFor();
+      await client.locator("#v-zones").fill("Upstairs playroom");
+      await prefs.getByText(/skip all photos for privacy/).waitFor();
+      await client.locator("#v-zones").fill("");
+      await prefs.getByLabel("Bedroom 2", { exact: true }).check();
+      await prefs.getByRole("button", { name: "Save", exact: true }).click();
+      await prefs.getByText("Saved.", { exact: true }).waitFor();
+      for (const width of [320, 390, 430, 820, 1440]) {
+        await client.setViewportSize({ width, height: 844 });
+        expect(await client.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      }
+      await client.setViewportSize({ width: 390, height: 844 });
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      const bedroom = await openRoom("Bedroom 2");
+      await bedroom.getByText("No photos in this room.").waitFor();
+      expect(await bedroom.getByLabel("Take after photo").count()).toBe(0);
+      Object.assign(rows[0], { status: "report_submitted", report_status: "submitted", report_sent_at: null });
+      await client.reload();
+      await client.getByRole("heading", { name: "Your report is being prepared" }).waitFor();
+      await client.getByText(/24-hour review period starts when we send/).waitFor();
+      expect(await client.getByRole("button", { name: /Cancel options/ }).count()).toBe(0);
+      expect(await client.getByText("Need a different date?").count()).toBe(0);
+      const owner = await context.newPage();
+      await owner.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await owner.goto(origin + "/owner?visit=" + ROW_ID);
+      await owner.getByText("Publish & notify customer", { exact: true }).waitFor({ state: "attached", timeout: 9000 });
+      expect(await owner.getByText("Client asked to cancel", { exact: true }).count()).toBe(0);
+      expect(await owner.getByText("Gatehouse needs to cancel", { exact: true }).count()).toBe(0);
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 95000);
+
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("prevents an all-skipped finish on a cleaner phone", async () => {
+    const ct = confirmedWorld();
+    const rooms = checklist().rooms.map(r => ({ ...r, result: "skipped", client_requested_skip: true, skip_reason: "Client requested" }));
+    Object.assign(rows[0], { checklist: { rooms }, report_status: "draft" });
+    photos = [];
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      await page.getByText(/No rooms were cleaned/).waitFor();
+      expect(await page.getByRole("button", { name: "No cleaning completed" }).isDisabled()).toBe(true);
+      expect(await page.getByText(/Ready to send/).count()).toBe(0);
+      expect(rows[0].report_sent_at).toBeNull();
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("keeps the quoted amount from home to receipt with isolated booking and card fixtures", async () => {
     const { browser, page, origin } = await mobileWorld();
     const token = bt();
@@ -1250,7 +1419,7 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/cleaner?ct=" + ct);
       await page.getByText(/Do not travel to the home/).waitFor();
       expect(await page.getByText(/Before you go|Finish & send report|Getting in|awaiting confirmation/).count()).toBe(0);
-      expect(await page.getByText(/Call the client at least one hour|Wait 15 minutes/).count()).toBe(0);
+      expect(await page.getByText(/Call the client 60–90 minutes|Wait 15 minutes/).count()).toBe(0);
       const callAfterCancellation = page.getByRole("link", { name: "Call Gatehouse (770) 525-8599", exact: true });
       await callAfterCancellation.waitFor({ state: "visible" });
       expect(await callAfterCancellation.getAttribute("href")).toBe("tel:+17705258599");
@@ -1276,7 +1445,7 @@ describe("mobile visit through the real handlers", () => {
       expect(await contact.getAttribute("href")).toBe("tel:+17705258599");
       expect(await contact.isVisible()).toBe(true);
       await page.getByText(/call us before cancelling/).waitFor();
-      await page.getByText(/Your cleaner will call at least one hour before they plan to arrive/).waitFor();
+      await page.getByText(/Your cleaner will call 60–90 minutes before they plan to leave for your home/).waitFor();
       const prep = page.getByText("Before your visit", { exact: true });
       await prep.click();
       await page.getByText(/If you opted in to texts and your visit is confirmed at least 24 hours/).waitFor();
@@ -1302,8 +1471,8 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/cleaner?ct=" + ct);
       const lock = page.getByLabel("I locked up and left the home.");
       await lock.waitFor();
-      await page.getByText(/Call the client at least one hour before you plan to arrive/).waitFor();
-      await page.getByText(/Wait to leave and contact Gatehouse/).waitFor();
+      await page.getByText(/Call the client 60–90 minutes before you plan to leave for the home/).waitFor();
+      await page.getByText(/don’t travel or send a report/).waitFor();
       await page.getByText(/Wait 15 minutes from your first call or text at the door/).waitFor();
       await page.getByText(/If the client still hasn’t responded, you may leave/).waitFor();
       await page.getByText(/pause the visit. Don’t submit a report/).waitFor();
@@ -1354,8 +1523,8 @@ describe("mobile visit through the real handlers", () => {
       await owner.getByText("Next: Send the cleaner link if you haven’t already").waitFor();
       const arrivalHelp = owner.getByText("Entry or arrival problem?", { exact: true });
       await arrivalHelp.click();
-      await owner.getByText(/calls the client at least one hour before/).waitFor();
-      await owner.getByText(/wait to leave until the client confirms entry/).waitFor();
+      await owner.getByText(/calls the client 60–90 minutes before/).waitFor();
+      await owner.getByText(/the cleaner must not travel/).waitFor();
       await owner.getByText(/within 15 minutes of the cleaner’s first attempt/).waitFor();
       await owner.getByText(/Leave the report unsent/).waitFor();
       await owner.getByText(/under More actions for a free cancellation/).waitFor();

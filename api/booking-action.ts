@@ -7,7 +7,7 @@ import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { priceWithFrequency, type BookingFrequency } from "../src/lib/bookingFrequency.js";
-import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
+import { allRoomsSkipped, scopeReviewRooms, reportSubmitted, customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
 // Operator actions for a booking: approve | dispute | resolve | charge | status | confirm | send_report.
@@ -187,6 +187,7 @@ const ActionSchema = z.object({
   // send_report: explicit owner decision to resolve an open customer
   // issue together with the re-send (C3 — never silently).
   resolve_issue: z.boolean().optional(),
+  reviewed_scope: z.boolean().optional(),
   // charge: owner confirms charging a report whose 20h reminder never
   // went out (C16 — the cron's reminder-before-charge guard, applied
   // to the manual charge too). False/absent without a reminder = 409.
@@ -1584,6 +1585,7 @@ export default async function handler(req: Req, res: Res) {
       if (rowStatus === "cancelled") return json(409, { ok: false, error: "already_cancelled" });
       if (rowStatus === "paid") return json(409, { ok: false, error: "already_paid" });
       if (rowStatus === "refunded") return json(409, { ok: false, error: "already_refunded" });
+      if (reportSubmitted(visit)) return json(409, { ok: false, error: "report_locked" });
       if (visit.report_status === "sent" || visit.report_sent_at) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -2295,6 +2297,7 @@ export default async function handler(req: Req, res: Res) {
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current; neither send_report nor a
       // re-submission can fix it). An exact repeat stays a no-op.
+      if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -2469,6 +2472,7 @@ export default async function handler(req: Req, res: Res) {
       // re-confirmed to a new date — the sent report would be orphaned
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current). An exact repeat stays a no-op.
+      if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -3334,6 +3338,10 @@ export default async function handler(req: Req, res: Res) {
         if (visitRow.status === "cancelled") {
           return json(409, { ok: false, error: "visit_cancelled", status: visitRow.status });
         }
+        if (allRoomsSkipped(visitRow.checklist?.rooms)) return json(409, { ok: false, error: "no_work_completed" });
+        if (visitRow.report_status === "submitted" && scopeReviewRooms(visitRow.checklist?.rooms).length && !parsed.data.reviewed_scope) {
+          return json(409, { ok: false, error: "scope_review_required" });
+        }
         if (visitRow.checklist?.concerns?.some((c) => !c.decision)) return json(409, { ok: false, error: "owner_decision_required" });
         if (visitRow.report_status !== "submitted" && visitRow.report_status !== "sent") {
           return json(409, { ok: false, error: "report_not_ready", report_status: visitRow.report_status });
@@ -3465,7 +3473,7 @@ export default async function handler(req: Req, res: Res) {
             photoDownloadTtl(p.created_at, photoPublicationSentAt(p.created_at, p.kind, visitRow.report_sent_at, publications.publications, p.id), 1) > 0);
           const rooms = visitRow.checklist?.rooms ?? [];
           const modern = rooms.some((r) => r.result);
-          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
+          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones, rooms.map(room => room.name)) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
             return json(409, { ok: false, error: "rooms_incomplete" });
           }
           if (!modern && dbPhotos.length === 0) {
@@ -3869,6 +3877,7 @@ export default async function handler(req: Req, res: Res) {
         const journaled = await logEventStrict(visitRow.id, bookingId, "owner", "report_sent", {
           version, report_sent_at: sentAt, ...photoPublication,
           email_sent: true, photos: reportPhotoCount, reminders_rearmed: true,
+            ...(parsed.data.reviewed_scope ? { reviewed_scope: true } : {}),
         });
         if (!journaled) {
           logErr("send_report", "email sent but report_sent journal failed — retry repairs it");
