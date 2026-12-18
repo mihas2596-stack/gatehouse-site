@@ -790,7 +790,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   placeholder="e.g. 30024"
                   aria-invalid={zipOutOfArea || !!step1ZipError}
                   aria-describedby="zip-msg"
-                  className={`w-full px-2 sm:px-4 py-3 rounded-lg border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring ${
+                  className={`w-full px-2 py-2 sm:px-4 sm:py-3 rounded-lg border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring ${
                     zipOutOfArea ? "border-destructive" : "border-border"
                   }`}
                 />
@@ -798,7 +798,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
               <div className="min-w-0">
                 <label htmlFor="q-bed" className="block text-sm font-medium mb-1.5">Bedrooms</label>
-                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {BEDROOM_CHOICES.map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
@@ -818,7 +818,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
               <div className="min-w-0">
                 <label htmlFor="q-fullba" className="block text-sm font-medium mb-1.5">Full bathrooms</label>
-                <select id="q-fullba" value={fullBaths} aria-describedby="bath-help" onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-fullba" value={fullBaths} aria-describedby="bath-help" onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {FULL_BATH_CHOICES.map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
@@ -827,13 +827,13 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
               <div className="min-w-0">
                 <label htmlFor="q-halfba" className="block text-sm font-medium mb-1.5">Half bathrooms</label>
-                <select id="q-halfba" value={halfBaths} aria-describedby="bath-help" onChange={(e) => setHalfBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-halfba" value={halfBaths} aria-describedby="bath-help" onChange={(e) => setHalfBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {HALF_BATH_CHOICES.map((n) => <option key={n} value={n}>{n}</option>)}
                 </select>
               </div>
             </div>
-            <p id="bath-help" className="mt-2 text-sm text-muted-foreground">
-              <span>2½ baths? Select 2 full and 1 half.</span>{" "}
+            <p id="bath-help" className="mt-1 text-base leading-snug text-muted-foreground sm:mt-2">
+              <span>2½ baths? Pick 2 full and 1 half.</span>{" "}
               <span>Half bathrooms don&apos;t change your price.</span>
             </p>
             <details className="mt-3 rounded-lg border border-border px-3 sm:px-4">
@@ -1063,7 +1063,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               <div className="min-w-0">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-3">
                 <div className="text-sm text-muted-foreground sm:col-start-2 sm:row-start-1 sm:self-center">
-                  {!isLargeHome && <p className="font-medium text-foreground">Save a card with Stripe after you send your request. <strong className="text-sage-foreground">$0 charged today</strong></p>}
+                  {!isLargeHome && <p className="font-medium text-foreground">Next, save or choose a card with Stripe. <strong className="text-sage-foreground">$0 charged today</strong></p>}
                   <p className="mt-1">* Required</p>
                 </div>
                 <div className="min-w-0 sm:col-start-1 sm:row-start-1">
@@ -1119,7 +1119,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
-                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "We’ll call to confirm entry. Texts are optional."}</p>
+                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Your cleaner will call to confirm access. Texts are optional."}</p>
                 </div>
                 <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
                 <div className="sm:col-span-2">

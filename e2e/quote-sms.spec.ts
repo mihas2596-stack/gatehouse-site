@@ -35,7 +35,7 @@ test("optional service texts and policy links precede the final summary and Send
     const elements = ["#b-terms", "#b-sms", "#b-sms-details", "#request-heading", "button[type=submit]"].map(selector => el.querySelector(selector)!);
     return elements.slice(1).every((next, i) => elements[i].compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
   })).toBe(true);
-  for (const width of [320, 390, 430, 820, 1440]) {
+  for (const width of [320, 390, 430, 820, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     const [summary, consent, box, submit, ...legal] = await Promise.all([
       form.getByRole("heading", { name: "Your request", exact: true }).locator("..").locator(".."), terms,
