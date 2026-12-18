@@ -1,4 +1,4 @@
-import { fillVisitDetails, showExtras } from "./quote-form";
+import { fillVisitDetails } from "./quote-form";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -22,13 +22,12 @@ const fillStep2 = () => {
 };
 
 describe("half bathrooms", () => {
-  it("shows a Half bathrooms selector (0, 1, 2) in optional extras, default 0", () => {
+  it("shows a Half bathrooms selector (0, 1, 2) next to full bathrooms with extras closed, default 0", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
     openQuote();
-    expect(screen.queryByLabelText("Half bathrooms")).not.toBeInTheDocument();
-    showExtras();
+    expect(screen.getByRole("button", { name: /Add extras/ })).toHaveAttribute("aria-expanded", "false");
     const select = screen.getByLabelText("Half bathrooms") as HTMLSelectElement;
-    expect(select).toBeInTheDocument();
+    expect(select).toBeVisible();
     expect(select).toHaveValue("0");
     expect(Array.from(select.options).map((o) => o.value)).toEqual(["0", "1", "2"]);
     expect(screen.getByLabelText("Full bathrooms")).toBeInTheDocument();
@@ -41,7 +40,6 @@ describe("half bathrooms", () => {
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByText("$219")).toBeInTheDocument();
-    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "1" } });
     expect(screen.getByText("$219")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
@@ -67,7 +65,6 @@ describe("half bathrooms", () => {
     sessionStorage.removeItem("gh_quote_draft_v1");
     const first = openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     first.unmount();
@@ -75,7 +72,6 @@ describe("half bathrooms", () => {
     openQuote();
     expect(screen.getByRole("heading", { name: "Your visit" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Back to price" }));
-    showExtras();
     expect(screen.getByLabelText("Half bathrooms")).toHaveValue("2");
     sessionStorage.removeItem("gh_quote_draft_v1");
   });
@@ -90,7 +86,6 @@ describe("half bathrooms", () => {
     }));
     openQuote();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
-    showExtras();
     fireEvent.change(screen.getByLabelText("Half bathrooms"), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     fillStep2();

@@ -1,4 +1,3 @@
-import { showExtras } from "./quote-form";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -121,7 +120,6 @@ describe("LB-23 — 6 full bathrooms is selectable and reaches the custom quote"
 describe("LB-24 — half-bath price note on step 1", () => {
   it("states under the half-bath selector that half baths don't change the price", () => {
     openQuote();
-    showExtras();
     expect(screen.getByText("Half bathrooms don't change your price.")).toBeInTheDocument();
   });
 });

@@ -1429,9 +1429,14 @@ describe("mobile visit through the real handlers", () => {
         ok: true, url: origin + "/save-card?saved=1&session_id=cs_test_fixture&bt=" + encodeURIComponent(token),
       } }));
       await page.goto(origin + "/");
+      await page.getByRole("link", { name: "How free re-cleans work" }).click();
+      await page.locator('#reclean[data-state="open"]').getByText(/re-clean that area for free/).waitFor();
+      await page.goto(origin + "/");
       await page.locator(".hero-section a[data-main-cta]").click();
       await page.locator("#q-zip").fill("30024");
+      await page.locator("#q-halfba").selectOption("1");
       await page.getByRole("button", { name: "Choose a date" }).click();
+      await page.locator('aside[aria-labelledby="request-heading"]').getByText(/1 half bathroom/).waitFor();
       for (const [id, value] of Object.entries({ date, name: "Casey Client", email: EMAIL, phone: "7705550100", address: "123 Example St", city: "Suwanee" })) {
         await page.locator("#b-" + id).fill(value);
       }
@@ -1441,7 +1446,7 @@ describe("mobile visit through the real handlers", () => {
       await page.getByRole("button", { name: "Save my card with Stripe" }).click();
       await page.getByText("Card saved. $0 charged today.").waitFor();
       expect(requests).toHaveLength(1);
-      expect(requests[0]).toMatchObject({ reviewed_price_cents: 21900, terms_version: "2026-12-18", sms_consent: false });
+      expect(requests[0]).toMatchObject({ half_baths: "1", reviewed_price_cents: 21900, terms_version: "2026-12-18", sms_consent: false });
       expect(piCalls).toHaveLength(0);
       const amount = requests[0].reviewed_price_cents;
       rows = [baseRow({ amount_cents: amount, visit_date: date })];

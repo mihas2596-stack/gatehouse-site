@@ -389,6 +389,11 @@ body[data-menu-open="true"] .mobile-quick-actions {
 /* Marketing pages use a static header, so their page shell needs no
    top offset for a fixed bar. Higher specificity than .page-shell. */
 header.site-static + main .page-shell { padding-top: 0; }
+/* Keep the viewport as the scroll container for the desktop request summary.
+   Hidden horizontal overflow on body also creates a vertical scroll ancestor. */
+@media (min-width: 1024px) {
+  body:has(#booking-request #request-heading) { overflow-x: clip; }
+}
 .skip-link { position: fixed; top: -100px; left: 1rem; z-index: 200; background: white; padding: .75rem 1rem; color: hsl(var(--primary)); }
 .skip-link:focus { top: .5rem; }
 a:focus-visible, button:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 4px; }
@@ -397,7 +402,6 @@ a:focus-visible, button:focus-visible { outline: 2px solid hsl(var(--ring)); out
   header .font-script { font-size: clamp(1.125rem, 5.2vw, 1.4rem); letter-spacing: normal; }
   footer .font-script { font-size: 1.75rem; letter-spacing: normal; }
   input, select, textarea { font-size: 1rem; }
-  #booking-request { padding-bottom: 6rem; }
   #booking-request .grid > * { min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

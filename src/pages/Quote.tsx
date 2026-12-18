@@ -350,7 +350,6 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     pets && "Pets",
     interiorWindows > 0 && `${interiorWindows} window${interiorWindows > 1 ? "s" : ""}`,
   ].filter(Boolean).join(", ");
-  const extrasAndBaths = [halfBaths > 0 && `${halfBaths} half bath${halfBaths === 1 ? "" : "s"}`, extrasSummary].filter(Boolean).join(", ");
   const firstStepRender = useRef(true);
   // Land at the top of the new step with focus on its heading. The
   // old code scrolled BEFORE React re-rendered (smooth scroll plus
@@ -741,8 +740,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         description="See your cleaning price online before sharing your contact details, then request a visit."
         url="https://gatehousehomecleaning.com/quote"
       />
-      <section className="container max-w-4xl pb-10 pt-3 sm:pt-6">
-        <div className="mb-4 sm:mb-5">
+      <section className={`container pb-8 pt-3 sm:pt-6 ${step === 2 ? "max-w-6xl" : "max-w-4xl"}`}>
+        <div className="mb-3 sm:mb-4">
           <div className="flex items-center gap-3 text-sm font-semibold text-muted-foreground">
             <span aria-current="step">Step {step} of 2</span>
             <div className="flex w-20 gap-1" role="progressbar" aria-valuemin={1} aria-valuemax={2}
@@ -756,10 +755,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             {step === 1 ? "See your cleaning price" : "Your visit"}
           </h1>
           <p className="mt-1 text-base text-muted-foreground">
-            {step === 1 ? "No email or card needed to see your price." : "Choose your preferred date. We’ll confirm availability by email. We’ll agree on an arrival window with you before confirming the visit."}
+            {step === 1 ? "No email or card needed to see your price." : "Request a date. We’ll confirm availability by email and agree on an arrival window with you."}
           </p>
         </div>
-        <div className="rounded-2xl border border-border bg-card p-3 sm:p-6 md:p-7">
+        <div className="rounded-2xl border border-border bg-card p-3 sm:p-5 md:p-6 lg:p-7">
             {testMode && (
               <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
                 Test booking: prices on this page are reduced for a payment test.
@@ -773,8 +772,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
             {step === 1 && (<>
 
-            <div className="grid grid-cols-2 items-end gap-3 sm:items-start sm:grid-cols-[1.35fr_1fr_1fr] sm:gap-4">
-              <div className="col-span-2 sm:col-span-1">
+            <div className="grid grid-cols-2 items-end gap-x-3 gap-y-2 sm:grid-cols-4 sm:gap-x-4">
+              <div className="min-w-0">
                 <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code<span className="sr-only"> (service area check)</span></label>
                 <input
                   id="q-zip"
@@ -791,41 +790,52 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   placeholder="e.g. 30024"
                   aria-invalid={zipOutOfArea || !!step1ZipError}
                   aria-describedby="zip-msg"
-                  className={`w-full px-4 py-3 rounded-lg border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring ${
+                  className={`w-full px-2 py-2 sm:px-4 sm:py-3 rounded-lg border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring ${
                     zipOutOfArea ? "border-destructive" : "border-border"
                   }`}
                 />
-                <p id="zip-msg" className="mt-1 text-sm empty:hidden" role={zipOutOfArea || step1ZipError ? "alert" : undefined}>
-                  {step1ZipError && <span className="text-destructive">{step1ZipError}</span>}
-                  {!step1ZipError && zipPartial && <span className="text-muted-foreground">Enter a 5-digit ZIP code, e.g. 30518.</span>}
-                  {zipInArea && <span className="text-foreground">We clean homes in {zip}.</span>}
-                  {zipOutOfArea && (
-                    <span className="text-destructive">
-                      We don't serve this ZIP yet. We serve Sugar Hill, Suwanee, Buford, Duluth, Johns Creek, Alpharetta and Roswell. <a href="mailto:hello@gatehousehomecleaning.com" className="underline">Email us</a> and we’ll let you know when we expand to your area.
-                    </span>
-                  )}
-                </p>
               </div>
 
               <div className="min-w-0">
                 <label htmlFor="q-bed" className="block text-sm font-medium mb-1.5">Bedrooms</label>
-                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {BEDROOM_CHOICES.map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
               </div>
 
+              <p id="zip-msg" className="col-span-full text-sm empty:hidden sm:order-last" role={zipOutOfArea || step1ZipError ? "alert" : undefined}>
+                {step1ZipError && <span className="text-destructive">{step1ZipError}</span>}
+                {!step1ZipError && zipPartial && <span className="text-muted-foreground">Enter a 5-digit ZIP code, e.g. 30518.</span>}
+                {zipInArea && <span className="text-foreground">We clean homes in {zip}.</span>}
+                {zipOutOfArea && (
+                  <span className="text-destructive">
+                    We don't serve this ZIP yet. We serve Sugar Hill, Suwanee, Buford, Duluth, Johns Creek, Alpharetta and Roswell. <a href="mailto:hello@gatehousehomecleaning.com" className="underline">Email us</a> and we’ll let you know when we expand to your area.
+                  </span>
+                )}
+              </p>
+
               <div className="min-w-0">
                 <label htmlFor="q-fullba" className="block text-sm font-medium mb-1.5">Full bathrooms</label>
-                <select id="q-fullba" value={fullBaths} onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-fullba" value={fullBaths} aria-describedby="bath-help" onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {FULL_BATH_CHOICES.map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
               </div>
 
+              <div className="min-w-0">
+                <label htmlFor="q-halfba" className="block text-sm font-medium mb-1.5">Half bathrooms</label>
+                <select id="q-halfba" value={halfBaths} aria-describedby="bath-help" onChange={(e) => setHalfBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
+                  {HALF_BATH_CHOICES.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </div>
             </div>
+            <p id="bath-help" className="mt-1 text-base leading-snug text-muted-foreground sm:mt-2">
+              <span>2½ baths? Pick 2 full and 1 half.</span>{" "}
+              <span>Half bathrooms don&apos;t change your price.</span>
+            </p>
             <details className="mt-3 rounded-lg border border-border px-3 sm:px-4">
               <summary className="min-h-11 cursor-pointer py-2.5 text-base font-semibold">
                 <span>{SERVICE_LABEL_CALC[service]}</span> <span className="ml-2 text-sm font-medium text-primary underline">Change cleaning type</span>
@@ -916,19 +926,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 className="min-h-11 w-full py-2 text-left text-sm font-semibold text-primary"
               >
                 <span aria-hidden="true" className="mr-2">{extrasOpen ? "−" : "+"}</span>
-                Add extras (optional)<span className={extrasAndBaths ? "font-normal text-foreground" : "sr-only"}> — {extrasAndBaths || "None selected"}</span>
-                {!extrasAndBaths && <span className="block pl-5 font-normal text-muted-foreground sm:ml-2 sm:inline sm:pl-0">Half bathrooms and add-ons</span>}
+                Add extras (optional)<span className={extrasSummary ? "font-normal text-foreground" : "sr-only"}> — {extrasSummary || "None selected"}</span>
               </button>
               {extrasOpen && (<div className="flex flex-col gap-3 mt-1">
-              <div>
-                <label htmlFor="q-halfba" className="block text-sm font-medium mb-1.5">Half bathrooms</label>
-                <select id="q-halfba" value={halfBaths} onChange={(e) => setHalfBaths(Number(e.target.value))} className={selectClass}>
-                  {HALF_BATH_CHOICES.map((n) => (
-                    <option key={n} value={n}>{n} {n === 1 ? "half bathroom" : "half bathrooms"}</option>
-                  ))}
-                </select>
-                <p className="mt-1.5 text-sm text-muted-foreground">Half bathrooms don&apos;t change your price.</p>
-              </div>
                 {!includedAddons.includes("insideOven") && (
                   <label htmlFor="q-addon-oven" className="flex min-h-[44px] items-center gap-2 py-1 text-sm">
                     <input id="q-addon-oven" type="checkbox" className="h-5 w-5" checked={insideOven} onChange={(e) => setInsideOven(e.target.checked)} />
@@ -1059,10 +1059,14 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               className="scroll-mt-24"
             >
               {step === 2 && (<fieldset disabled={isSubmitting} className="min-w-0">
-              {!isLargeHome && <p className="mb-2 font-medium">Next, save or choose a card with Stripe. $0 charged today.</p>}
-              <p className="text-sm text-muted-foreground mb-3">Fields marked * are required.</p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-4">
-                <div className="min-w-0 sm:col-span-2">
+              <div className="grid min-w-0 grid-cols-1 items-start gap-y-4 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.58fr)] lg:gap-x-10">
+              <div className="min-w-0">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-3">
+                <div className="text-sm text-muted-foreground sm:col-start-2 sm:row-start-1 sm:self-center">
+                  {!isLargeHome && <p className="font-medium text-foreground">Next, save or choose a card with Stripe. <strong className="text-sage-foreground">$0 charged today</strong></p>}
+                  <p className="mt-1">* Required</p>
+                </div>
+                <div className="min-w-0 sm:col-start-1 sm:row-start-1">
                   <label htmlFor="b-date" className="block text-sm font-medium mb-1.5">Preferred date *</label>
                   <input
                     id="b-date" name="date" type="date" lang="en-US" min={minDate} ref={refs.date}
@@ -1076,7 +1080,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
                 </div>
-                <h2 className="mt-2 border-t border-border pt-4 font-heading text-xl font-bold sm:col-span-2">Contact details</h2>
+                <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Contact details</h2>
                 <div className="sm:col-span-2">
                   <label htmlFor="b-name" className="block text-sm font-medium mb-1.5">Your name *</label>
                   <input
@@ -1115,9 +1119,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
-                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Entering your number doesn’t sign you up for texts."}</p>
+                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Your cleaner will call to confirm access. Texts are optional."}</p>
                 </div>
-                <h2 className="mt-2 border-t border-border pt-4 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
+                <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
                 <div className="sm:col-span-2">
                   <label htmlFor="b-address" className="block text-sm font-medium mb-1.5">Street address *</label>
                   <input
@@ -1162,9 +1166,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                   </details>
                 </div>
-                <p className="text-sm text-muted-foreground sm:col-span-2">After confirmation, add entry instructions, parking details and any pets on your private visit page.</p>
+                <p className="text-sm text-muted-foreground sm:col-span-2">Add entry, parking and pet details on your private visit page after confirmation.</p>
               </div>
-              <h2 className="mt-5 border-t border-border pt-4 font-heading text-xl font-bold mb-2">Your private photo report</h2>
+              <h2 className="mt-4 border-t border-border pt-3 font-heading text-xl font-bold mb-2">Your private photo report</h2>
               <p className="mb-3 text-sm">You can exclude rooms from photos on your visit page before cleaning.</p>
               <div className="flex items-start gap-3">
                 <input
@@ -1178,17 +1182,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
                 </label>
               </div>
-              <details className="mt-3 mb-5"><summary className="min-h-[44px] cursor-pointer text-base font-semibold">Photo privacy &amp; rooms to skip</summary><p className="mt-2 text-base leading-relaxed">{PHOTO_CONSENT_SUB}</p></details>
+              <details className="mt-1"><summary className="min-h-11 cursor-pointer py-2 text-base font-semibold text-primary underline underline-offset-4">Photo privacy &amp; rooms to skip</summary><p className="mt-2 text-base leading-relaxed">{PHOTO_CONSENT_SUB}</p></details>
               {bookingErrors.photoConsent && <p id="b-photo-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.photoConsent}</p>}
               <div hidden aria-hidden="true"><label htmlFor="b-website">Leave this empty</label><input id="b-website" name="website" tabIndex={-1} autoComplete="off" value={booking.website} onChange={handleBookingChange} /></div>
               {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : (
-                <div className="mt-5 border-t border-border pt-4 text-sm leading-relaxed">
+                <div className="mt-2 border-t border-border pt-3 text-base leading-snug">
                   <h2 className="mb-2 font-heading text-xl font-bold">When you pay</h2>
-                  <p>After we send your photo report, you have 24 hours to approve your report or report an issue. If you don’t approve or report an issue, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
+                  <p>After we send your photo report, you have 24 hours to approve your report or report an issue. If you do neither, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
                 </div>
               )}
-              <p className="mt-4 text-base leading-relaxed">{CANCELLATION_POLICY_SUMMARY}</p>
-              <div className="mt-4 flex items-start gap-3">
+              <p className="mt-2 text-base font-medium leading-snug text-sage-foreground">{CANCELLATION_POLICY_SUMMARY}</p>
+              <div className="mt-3 flex items-start gap-3">
                 <input
                   id="b-terms" name="termsConsent" type="checkbox" required ref={refs.termsConsent}
                   checked={booking.termsConsent} onChange={handleBookingChange}
@@ -1203,10 +1207,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </label>
               </div>
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
-              <p className="mt-2 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
+              <p className="mt-1.5 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
               {showSmsChoice && (
-                <div className="mt-5">
-                  <p className="mb-2 text-sm font-medium">{import.meta.env.VITE_QUO_QUOTE_ACTIVE ? "We’ll email you about this request. You can also opt in to text updates for this visit." : "We’ll email you about this request. Text updates aren’t available yet."}</p>
+                <section aria-labelledby="sms-heading" className="mt-4 border-t border-border pt-3">
+                  <h2 id="sms-heading" className="mb-2 font-heading text-xl font-bold">Text updates <span className="font-body text-base font-normal text-muted-foreground">(optional)</span></h2>
+                  {!import.meta.env.VITE_QUO_QUOTE_ACTIVE && <p className="mb-2 text-sm">We’ll email you about this request. Text updates aren’t available yet.</p>}
                   <label htmlFor="b-sms" className="flex cursor-pointer items-start gap-3 text-base leading-snug">
                     <input
                       id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
@@ -1215,27 +1220,33 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                     <span>{smsDisclosure.label}</span>
                   </label>
-                  <p id="b-sms-details" className="mt-2 text-sm leading-normal text-muted-foreground sm:pl-8">
+                  <p id="b-sms-details" className="mt-1.5 text-base leading-snug text-muted-foreground sm:pl-8">
                     {smsDisclosure.details}{" "}
                     <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.privacy}</a>
                     {" "}and{" "}
                     <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.terms}</a>.
                   </p>
-                </div>
+                </section>
               )}
-              <div className="mt-6 rounded-xl border border-border bg-background p-4">
-                <div className="mb-2">
-                  <h2 className="font-heading text-xl font-bold">Your request</h2>
-                </div>
-                <p className="text-sm">{serviceAndFrequency}</p>
-                <p className="text-sm">{homeSummary} · ZIP {zip}</p>
-                {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-1 space-y-1 text-sm">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
-                <p className="mt-2 text-sm">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="underline min-h-11" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
-                <p className="mt-2 text-lg"><strong>Your price:</strong> {reviewPrice}</p>
-                {capNote}
-                <p className="mt-1 font-semibold">$0 charged today</p>
               </div>
-              <div className="mt-4">
+              <aside aria-labelledby="request-heading" className="min-w-0 rounded-xl border border-border bg-background p-3 sm:p-5 lg:sticky lg:top-28 lg:col-start-2 lg:row-start-1 lg:row-span-2">
+                <div className="mb-2">
+                  <h2 id="request-heading" className="font-heading text-xl font-bold lg:text-2xl">Your request</h2>
+                </div>
+                <div className="grid gap-x-5 gap-y-2 sm:grid-cols-[1fr_auto] sm:items-start lg:grid-cols-1">
+                  <div className="min-w-0">
+                    <p className="text-base font-semibold">{serviceAndFrequency}</p>
+                    <p className="text-base leading-snug">{homeSummary} · ZIP {zip}</p>
+                    {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-base leading-snug">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
+                    <p className="mt-1 text-base leading-snug">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="min-h-11 text-left underline" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
+                  </div>
+                  <div className="border-t border-border pt-2 sm:max-lg:max-w-[15rem] sm:max-lg:border-l sm:max-lg:border-t-0 sm:max-lg:pl-4 sm:max-lg:pt-0">
+                    <p className="text-lg leading-snug text-sage-foreground"><strong>Your price:</strong> {reviewPrice}</p>
+                    {capNote}
+                  </div>
+                </div>
+              </aside>
+              <div className="min-w-0 lg:col-start-1 lg:row-start-2">
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting
                     ? "Sending..."
@@ -1244,8 +1255,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                       : isLargeHome ? "Request my custom quote" : "Send request"}
                 </Button>
                 {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</p>}
+                <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </div>
-              <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
+              </div>
               </fieldset>)}
             </form>
         </div>
