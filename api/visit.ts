@@ -1014,8 +1014,8 @@ export default async function handler(req: Req, res: Res) {
         // break. Unpublished reports stay invisible to the client either
         // way; this flag only drives the "preparing" note.
         cleaning_started: cleaningStarted(row) && row?.report_status === "draft",
-      schedule_locked: cleaningStarted(row) || reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
-      report_preparing: Boolean(reportSubmitted(row) && !row?.report_sent_at),
+        schedule_locked: cleaningStarted(row) || reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
+        report_preparing: Boolean(reportSubmitted(row) && !row?.report_sent_at),
         // Internal scope-review flag, surfaced to the customer only as a
         // plain explanation (the agreed price never changes silently).
         scope_review_needed: Boolean(latestEvent(events, "scope_review")),
@@ -1029,7 +1029,7 @@ export default async function handler(req: Req, res: Res) {
       res.status(200).json(view());
       return;
     }
-    if (cleaningStarted(row) && row?.report_status === "draft" && ["cancel", "propose_date", "accept_alt_date"].includes(action)) {
+    if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned") && ["cancel", "propose_date", "accept_alt_date"].includes(action)) {
       res.status(409).json({ requestId, ok: false, error: "cleaning_started" });
       return;
     }

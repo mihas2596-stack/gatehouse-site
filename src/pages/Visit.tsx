@@ -1145,7 +1145,8 @@ const Visit = () => {
             <h1 className="min-h-11 font-heading text-3xl md:text-4xl font-bold mb-3 text-left">
               {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
-            {data.state === "confirmed" && (
+            {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, <a className="underline" href="tel:+17705258599">call Gatehouse</a>.</p>}
+        {data.state === "confirmed" && (
               <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
                 <dl className="grid gap-3 sm:grid-cols-2 border-b border-border mb-3 pb-3">
                   <div>
@@ -1197,7 +1198,7 @@ const Visit = () => {
                 Your cleaner confirmed they locked up and left your home on {fmtDateUS(data.locked_on)}.
               </p>
             )}
-            {!isPreview && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
+            {!isPreview && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
               <section className="rounded-xl border border-border bg-card p-4 mb-4 text-left" aria-labelledby="visit-entry-heading">
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
@@ -1462,7 +1463,7 @@ const Visit = () => {
               </section>
             )}
 
-            {(data.state === "confirmed" || data.state === "awaiting_confirmation") && (
+            {!data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.state === "awaiting_confirmation") && (
               <details className="border-t border-border pb-1 text-left">
                 <summary className="cursor-pointer py-3 font-semibold">Before your visit</summary>
                 <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-foreground">

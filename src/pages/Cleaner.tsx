@@ -762,10 +762,10 @@ const Cleaner = () => {
             unconfirmed visit still needs its address/entry.) */}
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
-          <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
-          {!locked && <p className="text-base"><strong>{CLEANER_CALL}</strong> {CLEANER_NO_ENTRY}</p>}
-          <p className="text-sm text-muted-foreground">Bring your supplies and check pet notes and photo restrictions.</p>
-          <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
+          <h2 className="font-heading text-xl font-bold">{checklist.started_at && !data.reclean ? "1. Visit details" : "1. Before you go"}</h2>
+          {!locked && (!checklist.started_at || data.reclean) && <p className="text-base"><strong>{CLEANER_CALL}</strong> {CLEANER_NO_ENTRY}</p>}
+          <p className="text-sm text-muted-foreground">{checklist.started_at && !data.reclean ? "Check pet notes and photo restrictions." : "Bring your supplies and check pet notes and photo restrictions."}</p>
+          {(!checklist.started_at || data.reclean) && <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>}
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>

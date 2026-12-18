@@ -272,11 +272,17 @@ async function publishFixtureReport(overrides: Row = {}) {
   expect(assigned.body, "assignment").toMatchObject({ ok: true, booking_confirmed: true });
   const ct = new URL(assigned.body.url).searchParams.get("ct")!;
   const confirmationEmailCount = emails.length;
+  expect(emails.find(e => /Your cleaning is confirmed/.test(e.subject))?.text).toContain("cancel for free any time before cleaning starts");
+  expect(emails.some(e => e.text?.includes("Later cancellations cost $25"))).toBe(false);
   const repeat = await call(ownerAction, { action: "assign_confirm", booking_id: bid, cleaner_id: tables.gh_cleaners[0].id, confirmed_date: VISIT_DATE, confirmed_window: "morning" }, { owner: true });
   expect(repeat.body).toMatchObject({ ok: true, already_confirmed: true });
   expect(emails).toHaveLength(confirmationEmailCount);
   expect((await call(visit, undefined, { query: { bt } })).body).toMatchObject({ ok: true, state: "confirmed" });
   vi.setSystemTime("2026-12-05T18:00:00.000Z");
+  const earlyPhoto = await call(cleaner, { action: "photo_sign", ct, room: "Kitchen", kind: "after" });
+  expect(earlyPhoto.body).toMatchObject({ ok: false, error: "start_required" });
+  expect((await call(cleaner, { action: "start_cleaning", ct })).body).toMatchObject({ ok: true });
+  expect((await call(visit, undefined, { query: { bt } })).body).toMatchObject({ cleaning_started: true, schedule_locked: true });
   const read = await call(cleaner, undefined, { query: { ct } });
   expect(read.body).toMatchObject({ ok: true });
   const checklist = JSON_COPY(read.body.checklist);

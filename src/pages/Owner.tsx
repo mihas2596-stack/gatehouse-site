@@ -270,7 +270,7 @@ function entryStatusText(v: Visit): string {
 // test booking, a visit that already happened (report sent), or a
 // date in the past.
 export function entryNeedsAttention(v: Visit): boolean {
-  if (v.entry_agreed) return false;
+  if (v.entry_agreed || cleaningStarted(v)) return false;
   if (!v.visit_confirmed) return false;
   if (isClosedVisit(v)) return false;
   if (v.is_test) return false;

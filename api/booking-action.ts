@@ -2311,7 +2311,7 @@ export default async function handler(req: Req, res: Res) {
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current; neither send_report nor a
       // re-submission can fix it). An exact repeat stays a no-op.
-      if (cleaningStarted(row) && row?.report_status === "draft") return json(409, { ok: false, error: "cleaning_started" });
+      if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned")) return json(409, { ok: false, error: "cleaning_started" });
       if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
@@ -2488,7 +2488,7 @@ export default async function handler(req: Req, res: Res) {
       // re-confirmed to a new date — the sent report would be orphaned
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current). An exact repeat stays a no-op.
-      if (cleaningStarted(row) && row?.report_status === "draft") return json(409, { ok: false, error: "cleaning_started" });
+      if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned")) return json(409, { ok: false, error: "cleaning_started" });
       if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
