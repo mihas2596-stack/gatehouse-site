@@ -69,6 +69,11 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await expect(page.getByText(/send your message. Wait for confirmation/)).toBeVisible();
     await page.getByRole("button", { name: /get into my home/ }).click();
     await expect(page.getByText(/pause the visit and contact you/)).toBeVisible();
+    await expect(page.getByText(/cleaner will call at least one hour before/)).toBeVisible();
+    await expect(page.getByText(/within 15 minutes of their first call or text at the door/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.getByRole("button", { name: /When will my cleaner arrive/ }).click();
+    await expect(page.getByText(/If you opted in to texts and your visit is confirmed at least 24 hours/)).toBeVisible();
     await page.getByRole("button", { name: /if the cleaner can't make it/ }).click();
     await expect(page.getByText(/offer a new date or cancel at no charge/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

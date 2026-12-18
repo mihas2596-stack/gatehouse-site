@@ -1,3 +1,4 @@
+import { ENTRY_CALL_LEAD, ENTRY_WAIT } from "@/config/entry";
 import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
 import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
@@ -2031,8 +2032,8 @@ const Owner = () => {
                   <details className="mt-2">
                     <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
                     <ul className="list-disc space-y-2 pl-5">
-                      <li>No reply from the client? Have the cleaner wait to leave until the client confirms entry.</li>
-                      <li>Can’t get in? Pause the visit. Contact the client to arrange entry or a new date. Leave the report unsent.</li>
+                      <li>The cleaner calls the client {ENTRY_CALL_LEAD} before their planned arrival. No reply? Have the cleaner wait to leave until the client confirms entry.</li>
+                      <li>Can’t get in? Pause the visit. Contact the client. If the client hasn’t responded within {ENTRY_WAIT} of the cleaner’s first attempt to reach them at the door, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
                       <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
                     </ul>
                   </details>

@@ -1250,6 +1250,7 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/cleaner?ct=" + ct);
       await page.getByText(/Do not travel to the home/).waitFor();
       expect(await page.getByText(/Before you go|Finish & send report|Getting in|awaiting confirmation/).count()).toBe(0);
+      expect(await page.getByText(/Call the client at least one hour|Wait 15 minutes/).count()).toBe(0);
       const callAfterCancellation = page.getByRole("link", { name: "Call Gatehouse (770) 525-8599", exact: true });
       await callAfterCancellation.waitFor({ state: "visible" });
       expect(await callAfterCancellation.getAttribute("href")).toBe("tel:+17705258599");
@@ -1275,6 +1276,13 @@ describe("mobile visit through the real handlers", () => {
       expect(await contact.getAttribute("href")).toBe("tel:+17705258599");
       expect(await contact.isVisible()).toBe(true);
       await page.getByText(/call us before cancelling/).waitFor();
+      await page.getByText(/Your cleaner will call at least one hour before they plan to arrive/).waitFor();
+      const prep = page.getByText("Before your visit", { exact: true });
+      await prep.click();
+      await page.getByText(/If you opted in to texts and your visit is confirmed at least 24 hours/).waitFor();
+      await page.getByText(/within 15 minutes of their first call or text at the door/).waitFor();
+      await fit();
+      await prep.click();
       await fit();
       await late.click();
       expect(rows[0].status).toBe("confirmed");
@@ -1294,7 +1302,10 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/cleaner?ct=" + ct);
       const lock = page.getByLabel("I locked up and left the home.");
       await lock.waitFor();
+      await page.getByText(/Call the client at least one hour before you plan to arrive/).waitFor();
       await page.getByText(/Wait to leave and contact Gatehouse/).waitFor();
+      await page.getByText(/Wait 15 minutes from your first call or text at the door/).waitFor();
+      await page.getByText(/If the client still hasn’t responded, you may leave/).waitFor();
       await page.getByText(/pause the visit. Don’t submit a report/).waitFor();
       await fit();
       const finish = page.getByRole("button", { name: "Finish & send report" });
@@ -1343,7 +1354,9 @@ describe("mobile visit through the real handlers", () => {
       await owner.getByText("Next: Send the cleaner link if you haven’t already").waitFor();
       const arrivalHelp = owner.getByText("Entry or arrival problem?", { exact: true });
       await arrivalHelp.click();
+      await owner.getByText(/calls the client at least one hour before/).waitFor();
       await owner.getByText(/wait to leave until the client confirms entry/).waitFor();
+      await owner.getByText(/within 15 minutes of the cleaner’s first attempt/).waitFor();
       await owner.getByText(/Leave the report unsent/).waitFor();
       await owner.getByText(/under More actions for a free cancellation/).waitFor();
       await arrivalHelp.click();

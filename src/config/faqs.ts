@@ -1,3 +1,4 @@
+import { CLIENT_CALL, CLIENT_WAIT, ENTRY_REMINDER } from "./entry";
 import { ISSUE_CONFIRMATION, ISSUE_STEPS, RECLEAN_PROMISE } from "./reclean";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
@@ -55,7 +56,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "When will my cleaner arrive, and how long will the cleaning take?",
     group: "Booking",
-    a: "Your confirmation shows your cleaner’s arrival window in Atlanta time. The cleaning itself can take longer than that window. It depends on your home’s size and the service you choose.",
+    a: `Your confirmation shows your cleaner’s arrival window in Atlanta time. ${ENTRY_REMINDER} The cleaning itself can take longer than that window. It depends on your home’s size and the service you choose.`,
     link: { href: "/contact", label: "Ask for a time estimate" },
   },
   {
@@ -77,7 +78,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What if you can't get into my home?",
     group: "Access",
-    a: "Your cleaner will contact you to confirm entry before leaving. If we can’t reach you, the cleaner will wait to leave. If they arrive but can’t get in, we’ll pause the visit and contact you to arrange entry or a new date. Save codes only in Entry details on your private visit page.",
+    a: `${CLIENT_CALL} If we can’t reach you, the cleaner will wait to leave. ${CLIENT_WAIT} Save codes only in Home entry on your private visit page.`,
   },
   {
     q: "What if something gets damaged?",
