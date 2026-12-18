@@ -400,6 +400,17 @@ a:focus-visible, button:focus-visible { outline: 2px solid hsl(var(--ring)); out
 .readable-flow select, .readable-flow textarea { font-size: 18px; }
 .readable-flow input[type="checkbox"], .readable-flow input[type="radio"] { flex-shrink: 0; width: 22px; height: 22px; }
 .readable-flow h1 { line-height: 1.15 !important; }
+/* The cleaner's room bar sticks below the fixed help header. */
+body:has(.cleaner-progress) { overflow-x: clip; }
+html:has(.cleaner-progress) { scroll-padding-top: 124px; }
+html:has(.cleaner-progress [role="alert"]) { scroll-padding-top: 184px; }
+@media (min-width: 768px) {
+  html:has(.cleaner-progress) { scroll-padding-top: 148px; }
+  html:has(.cleaner-progress [role="alert"]) { scroll-padding-top: 208px; }
+}
+@media (max-height: 440px) {
+  .cleaner-progress.sticky { position: static; }
+}
 .cleaner-flow { font-size: 16px; line-height: 1.6; }
 .cleaner-flow input[type="checkbox"] { flex-shrink: 0; width: 24px; height: 24px; }
 .cleaner-flow summary { scroll-margin-top: 80px; }

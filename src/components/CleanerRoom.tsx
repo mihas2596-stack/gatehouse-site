@@ -45,7 +45,8 @@ function ConcernForm({ room, concerns, disabled, send }: {
 }
 
 export default function CleanerRoom({ room, index, total, open, setOpen, roomRef, photos, zones, roomNames, concerns, busy, awaitingOwner,
-  update, upload, uploads, retry, dismiss, remove, contact, next }: {
+  pendingSave, update, upload, uploads, retry, dismiss, remove, contact, next }: {
+  pendingSave?: import("@/lib/autosaveQueue").AutosaveState;
   room: ChecklistRoom; index: number; total: number; open: boolean; setOpen: () => void; roomRef: RefCallback<HTMLDetailsElement>;
   photos: CleanerPhoto[]; zones: string | null; roomNames?: string[]; concerns: CleanerConcern[]; busy: boolean; awaitingOwner: boolean;
   update: (changes: Partial<ChecklistRoom>) => void; upload: (kind: "before" | "after", file: File) => void;
@@ -59,11 +60,16 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
   const hasFailedUpload = roomUploads.some(([, u]) => u.status === "error");
   const isUploading = roomUploads.some(([, u]) => u.status === "working");
   const status = hasFailedUpload ? "Photo needs retry" : isUploading ? "Uploading photo" :
-    awaitingOwner ? "Approval needed" : need ? (room.result ? "Needs attention" : "Not started") : "Ready";
+    pendingSave === "failed" ? "Not saved" : pendingSave === "stale" ? "Reload needed" :
+    pendingSave === "saving" ? "Saving changes" : awaitingOwner ? "Approval needed" : need ? (room.result ? "Needs attention" : "Not started") : "Ready";
   const controls = () => {
     const kind = "after";
     return <div className="mt-2">
-      <p className="text-sm text-muted-foreground">Take one clear photo of the cleaned room. Wait for it to upload.</p>
+      <p className="text-sm text-muted-foreground">
+        {photos.some(p => p.kind === kind) && !isUploading && !hasFailedUpload
+          ? <strong className="text-sage-foreground">After photo uploaded</strong>
+          : "Take one clear photo of the cleaned room. Wait for it to upload."}
+      </p>
       <div className="my-2 grid grid-cols-3 gap-2">{photos.filter((p) => p.kind === kind).map((p) => <div key={p.id} className="relative">
         {p.url ? <img src={p.thumb_url ?? p.url} alt={room.name + " " + p.kind} loading="lazy" className="h-24 w-full rounded-lg object-cover"
           onError={(e) => { if (p.thumb_url && p.url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }} /> : <span>Preview unavailable</span>}

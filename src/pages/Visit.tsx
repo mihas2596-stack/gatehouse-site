@@ -11,7 +11,7 @@ import { AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
+import { ApprovalDateNotice, ReviewNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
 import { IssueForm, IssueContact, draftHelp, damageHelp, paidHelp, ReceiptStatus, support } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
@@ -179,19 +179,6 @@ type ReportData = {
   payment_intent?: string;
 };
 
-const fmtDeadline = (iso: string): string => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
-};
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
 // page, anchored at #report (the report email links straight here).
@@ -504,9 +491,9 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
             </div>
           )}
           {rep.amount && (
-            <div className="flex justify-between gap-4 text-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-border py-2 text-base">
               <dt className="text-muted-foreground">This visit</dt>
-              <dd className="font-semibold text-right">{priceWithFrequency(rep.amount, rep.booking?.frequency)}</dd>
+              <dd className="text-right text-xl font-bold text-sage-foreground">{priceWithFrequency(rep.amount, rep.booking?.frequency)}</dd>
             </div>
           )}
           {cleanerName && (
@@ -648,10 +635,10 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
           Refunded — no charge stands for this visit. If you have any questions, reply to your receipt email or contact us.
         </p>
       )}
-      {rep.state === "awaiting" && !rep.review_elapsed && fmtDeadline(rep.report_window_ends ?? (!rep.charge_timer_blocked ? rep.deadline ?? "" : "")) && (
-        <p className="mb-3 text-sm">
-          Review by <strong>{fmtDeadline(rep.report_window_ends ?? rep.deadline ?? "")}</strong> (Atlanta time).
-        </p>
+      {rep.state === "awaiting" && (
+        <ReviewNotice report={rep}>
+          If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
+        </ReviewNotice>
       )}
       {rep.review_elapsed && !rep.issue_window_closed && !showIssue && (paid || canAct) && <p className="mb-3 text-sm">{damageHelp} Contact {support}.</p>}
       <ReportContent
@@ -688,7 +675,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
             <figure>
               {/* Cabinets audit (fix 6): the grid loads the small
                   variant; the full size is requested only for zoom. */}
-              <img src={p.thumb_url ?? p.url} alt={`${p.room ?? "Your home"} — ${p.kind === "before" ? "before" : "after"} cleaning`} className="w-full rounded-lg object-cover aspect-[4/3]" loading="lazy" onError={(e) => { if (p.thumb_url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }} />
+              <img src={p.thumb_url ?? p.url} alt={`${p.room ?? "Your home"} — ${p.kind === "before" ? "before" : "after"} cleaning`} className="max-h-80 w-full rounded-lg object-contain aspect-[4/3] bg-muted" loading="lazy" onError={(e) => { if (p.thumb_url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }} />
               <figcaption className="mt-1 text-xs text-muted-foreground">
                 {ctx.frameLabel}{p.note ? ` — ${p.note}` : ""}
               </figcaption>
@@ -703,14 +690,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
       <PhotoPrivacyNote />
-      {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (
-        <p className="mb-3 text-sm">Automatic payment is paused for this visit because an issue was reported.</p>
-      )}
-      {rep.deadline && !rep.review_elapsed && rep.state === "awaiting" && !rep.charge_timer_blocked && (
-        <p className="mb-3 text-sm">
-          If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
-        </p>
-      )}
+
       {issuePhotoWarning && <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">{issuePhotoWarning}</p>}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
       {!showIssue && needsCardChoice && (
@@ -723,7 +703,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
           early Approve; this explains why the button is gone. */}
       {isFutureVisit && canAct && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
       {canAct && !showIssue && rep.state === "awaiting" && (
-        <div className="flex flex-wrap gap-2">
+        <div className="grid gap-3 sm:grid-cols-2 [&>button]:min-h-12 [&>button]:text-base">
           {/* B: the Approve button is gone for a future visit (see the
               note above); "Report an issue" stays — the client can
               still flag a problem with the report. */}

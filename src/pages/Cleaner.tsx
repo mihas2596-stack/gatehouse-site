@@ -104,6 +104,8 @@ const Cleaner = () => {
   const [missing, setMissing] = useState<string[]>([]);
   // K06: visible autosave status — "Saved" only after the server confirms.
   const [saveState, setSaveState] = useState<AutosaveState>("idle");
+  // A save writes the whole checklist, including changes in previous rooms.
+  const unsavedRooms = useRef(new Set<string>());
   // Last successful refresh (Atlanta time) — the page refetches when
   // the tab becomes visible again, so a stale entry/date never sits
   // unnoticed.
@@ -166,7 +168,10 @@ const Cleaner = () => {
       }
       return false;
     },
-    setSaveState,
+    state => {
+      if (state === "saved") unsavedRooms.current.clear();
+      setSaveState(state);
+    },
   ), [post]);
   useEffect(() => { saver.activate(); return () => saver.dispose(); }, [saver]);
 
@@ -245,7 +250,8 @@ const Cleaner = () => {
   }, [load]);
 
   const saveChecklist = useCallback(
-    (next: Checklist) => {
+    (next: Checklist, room?: string) => {
+      if (room) unsavedRooms.current.add(room);
       setChecklist(next);
       saver.schedule(next);
     },
@@ -588,6 +594,9 @@ const Cleaner = () => {
                 : retryable ? "Check your connection, then try again."
                 : "The link may be incomplete or no longer active. Ask the office for a fresh link."}
         </p>
+        {!retryable && <Button asChild variant="hero" size="lg" className="mt-5">
+          <a href="tel:+17705258599">Call Gatehouse</a>
+        </Button>}
         {retryable && (
           <button type="button" onClick={() => void load()} className="mt-6 px-5 py-3 rounded-lg border border-border bg-background font-semibold min-h-[44px]">
             Try again
@@ -668,7 +677,8 @@ const Cleaner = () => {
   const roomAwaitingOwner = (room: Checklist["rooms"][number]) =>
     skipNeedsOwner(room, checklist.concerns) || !!checklist.concerns?.some((c) => c.room === room.name && !c.decision);
   const readyRoomCount = checklist.rooms.filter((room) => !unfinished.includes(room) &&
-    !roomAwaitingOwner(room) && !Object.values(uploads).some((u) => u.room === room.name)).length;
+    !unsavedRooms.current.has(room.name) && !roomAwaitingOwner(room) &&
+    !Object.values(uploads).some((u) => u.room === room.name)).length;
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
   const noWork = allRoomsSkipped(checklist.rooms);
   const scopeReview = scopeReviewRooms(checklist.rooms).length > 0;
@@ -686,6 +696,84 @@ const Cleaner = () => {
   // same list, so a jump never points at nothing.
   const publishedRooms = checklist.rooms.filter((room) =>
     photos.some((ph) => ph.room === room.name && ph.kind !== "client") || room.skip_reason,
+  );
+
+  const inside = Boolean(checklist.started_at && !data.reclean);
+  const arrivalDetails = (
+    <>
+      {v.address && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>
+          <a className="text-base underline shrink-0" target="_blank" rel="noreferrer" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.address)}`}>
+            Open in Maps
+          </a>
+        </div>
+      )}
+      {!locked && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
+      <div className="rounded-xl border border-border bg-card p-4">
+        <p className="font-heading text-lg font-bold mb-2">Getting in</p>
+        {(() => {
+          // A preparation note alone does not replace an agreed entry
+          // choice or imply that an entry code is required.
+          if (v.entry && (v.entry.method || v.entry.secret || v.entry.secret_undecryptable)) {
+            if (v.entry.method === "home") return (
+              <div className="text-base space-y-1">
+                <p>Client will be home to let you in.</p>
+                {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
+              </div>
+            );
+            if (v.entry.method === "someone") return (
+              <div className="text-base space-y-1">
+                <p>Someone else will meet you.</p>
+                {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
+              </div>
+            );
+            if (v.entry.secret) return (
+              <div className="text-base space-y-1">
+                <p><span className="font-semibold">Entry details:</span> {v.entry.secret}</p>
+                {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
+              </div>
+            );
+            if (v.entry.secret_undecryptable) return <div className="text-base space-y-1">
+              <p>The saved entry code couldn’t be read. Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse.</p>
+            </div>;
+            return (
+              <div className="text-base space-y-1">
+                <p>No entry code has been provided. Contact the client before you leave.</p>
+                {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
+              </div>
+            );
+          }
+          const choice = { ...v.entry_choice, notes: v.entry?.note ?? v.entry_choice?.notes };
+          if (choice?.method === "home") return (
+            <div className="text-base space-y-1">
+              <p>Client will be home to let you in.</p>
+              {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
+            </div>
+          );
+          if (choice?.method === "other_person") return (
+            <div className="text-base space-y-1">
+              <p>Someone else will meet you.</p>
+              {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
+            </div>
+          );
+          if (choice?.method === "arrange_before" && (choice.detail === "door_code" || choice.detail === "lockbox")) {
+            return (
+              <div className="text-base space-y-1">
+                <p>No entry code has been provided. Contact the client before you leave.</p>
+                {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
+              </div>
+            );
+          }
+          return (
+            <div className="text-base space-y-1">
+              <p>Entry arrangements are still missing. Contact the client before you leave.</p>
+              {choice?.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
+            </div>
+          );
+        })()}
+      </div>
+    </>
   );
 
   return (
@@ -762,83 +850,22 @@ const Cleaner = () => {
             unconfirmed visit still needs its address/entry.) */}
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
-          <h2 className="font-heading text-xl font-bold">{checklist.started_at && !data.reclean ? "1. Visit details" : "1. Before you go"}</h2>
-          {!locked && (!checklist.started_at || data.reclean) && <p className="text-base"><strong>{CLEANER_CALL}</strong> {CLEANER_NO_ENTRY}</p>}
-          <p className="text-sm text-muted-foreground">{checklist.started_at && !data.reclean ? "Check pet notes and photo restrictions." : "Bring your supplies and check pet notes and photo restrictions."}</p>
-          {(!checklist.started_at || data.reclean) && <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>}
-          {v.address && (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>
-              <a className="text-base underline shrink-0" target="_blank" rel="noreferrer" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.address)}`}>
-                Open in Maps
-              </a>
-            </div>
+          {inside ? (
+            <details>
+              <summary className="cursor-pointer py-3 font-semibold">1. Visit details &amp; client contact</summary>
+              <div className="mt-2 space-y-3">{arrivalDetails}</div>
+            </details>
+          ) : (
+            <>
+              <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
+              {!locked && <p><strong>{CLEANER_CALL}</strong> {CLEANER_NO_ENTRY}</p>}
+              <p className="text-sm text-muted-foreground">Bring your supplies and check pet notes and photo restrictions.</p>
+              <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
+              {arrivalDetails}
+            </>
           )}
-          {!locked && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
-          <div className="rounded-xl border border-border bg-card p-4">
-            <p className="font-heading text-lg font-bold mb-2">Getting in</p>
-            {v.lockup_on && <p className="mb-2 font-semibold">No one will be home. Confirm how to lock up with the client before you go.</p>}
-            {(() => {
-              // A preparation note alone does not replace an agreed entry
-              // choice or imply that an entry code is required.
-              if (v.entry && (v.entry.method || v.entry.secret || v.entry.secret_undecryptable)) {
-                if (v.entry.method === "home") return (
-                  <div className="text-base space-y-1">
-                    <p>Client will be home to let you in.</p>
-                    {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
-                  </div>
-                );
-                if (v.entry.method === "someone") return (
-                  <div className="text-base space-y-1">
-                    <p>Someone else will meet you.</p>
-                    {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
-                  </div>
-                );
-                if (v.entry.secret) return (
-                  <div className="text-base space-y-1">
-                    <p><span className="font-semibold">Entry details:</span> {v.entry.secret}</p>
-                    {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
-                  </div>
-                );
-                if (v.entry.secret_undecryptable) return <div className="text-base space-y-1">
-                  <p>The saved entry code couldn’t be read. Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse.</p>
-                </div>;
-                return (
-                  <div className="text-base space-y-1">
-                    <p>No entry code has been provided. Contact the client before you leave.</p>
-                    {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
-                  </div>
-                );
-              }
-              const choice = { ...v.entry_choice, notes: v.entry?.note ?? v.entry_choice?.notes };
-              if (choice?.method === "home") return (
-                <div className="text-base space-y-1">
-                  <p>Client will be home to let you in.</p>
-                  {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
-                </div>
-              );
-              if (choice?.method === "other_person") return (
-                <div className="text-base space-y-1">
-                  <p>Someone else will meet you.</p>
-                  {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
-                </div>
-              );
-              if (choice?.method === "arrange_before" && (choice.detail === "door_code" || choice.detail === "lockbox")) {
-                return (
-                  <div className="text-base space-y-1">
-                    <p>No entry code has been provided. Contact the client before you leave.</p>
-                    {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
-                  </div>
-                );
-              }
-              return (
-                <div className="text-base space-y-1">
-                  <p>Entry arrangements are still missing. Contact the client before you leave.</p>
-                  {choice?.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
-                </div>
-              );
-            })()}
-          </div>
+          {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with the client before you go."}</p>}
+          {inside && v.entry?.note && <p className="break-words"><strong>Entry note:</strong> {v.entry.note}</p>}
           {v.client_notes && (
             <p className="text-base"><span className="font-semibold">Customer notes:</span> {v.client_notes}</p>
           )}
@@ -852,26 +879,13 @@ const Cleaner = () => {
             visible after the report is submitted too. One support
             block: the call names the owner, and texting gets its own
             sms: link instead of sharing the tel: one. */}
-        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!locked ? <> If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. Contact Gatehouse right away. {CLEANER_WAIT} </> : " "}
+        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!locked && !inside ? <> If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. Contact Gatehouse right away. {CLEANER_WAIT} </> : " "}
           {/* Cabinets audit (fix 4): Call / Text as real 44px tap
               zones, not inline text links. */}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="tel:+17705258599">Call Gatehouse (owner Nick)</a>{" or "}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="sms:+17705258599">Text Gatehouse</a> at (770) 525-8599.{!locked && " If you damage something or skip a room without the client’s agreement, use Contact Gatehouse in that room."}</p>
 
-        {!locked && saveState !== "idle" && (
-          <p className="text-base text-muted-foreground mt-4" role="status">
-            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "All changes saved." : saveState === "stale" ? (
-              <>This checklist changed in another tab —{" "}
-                <button type="button" className="underline font-semibold" onClick={() => window.location.reload()}>
-                  reload to see the latest version
-                </button>
-                . Your unsaved edits will be replaced.
-              </>
-            ) : (
-              <>Not saved — <button type="button" className="underline font-semibold" onClick={retrySave}>Retry</button></>
-            )}
-          </p>
-        )}
+
 
         {/* Item 9: the "Entry not arranged yet" warning used to live
             here as a second copy of the entry state — the "Getting
@@ -1011,12 +1025,40 @@ const Cleaner = () => {
               onClick={() => void startCleaning()}>{busy ? "Checking visit…" : "Start cleaning"}</Button>
             {startError && <p role="alert" className="text-destructive">{startError}</p>}
           </section>}
-          {!locked && !needsStart && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
-          <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
-          <p className="mt-2 font-semibold" aria-live="polite">Rooms ready: {readyRoomCount} of {checklist.rooms.length}</p>
-          <progress className="mt-1 h-2 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={readyRoomCount} />
-          <p className="mt-1 text-sm text-muted-foreground">Choose any room. You can reopen it at any time.</p>
-        </div>}
+        {!locked && !needsStart && checklist.rooms.length > 0 && (
+          <div className="mt-4">
+            <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Choose any room. You can reopen it at any time.</p>
+          </div>
+        )}
+        {!locked && !needsStart && (checklist.rooms.length > 0 || saveState !== "idle") && (
+          <div className="cleaner-progress sticky top-14 z-20 mt-2 rounded-xl border bg-card px-3 py-2 shadow-sm md:top-[72px] lg:top-[88px]">
+            {checklist.rooms.length > 0 && <>
+              <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm">
+                <p className="font-semibold" aria-live="polite">Rooms ready: {readyRoomCount} of {checklist.rooms.length}</p>
+                {(saveState === "saving" || saveState === "saved") && (
+                  <span role="status" className="text-sage-foreground">
+                    {saveState === "saving" ? "Saving…" : uploadingCount || failedUploadCount ? "Checklist saved." : "All changes saved."}
+                  </span>
+                )}
+              </div>
+              <progress className="mt-1 block h-1.5 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={readyRoomCount} />
+            </>}
+            {saveState === "failed" && (
+              <div role="alert" className="mt-1 flex items-center justify-between gap-1 rounded-lg bg-red-50 px-2 text-sm font-semibold text-red-900">
+                Checklist not saved
+                <button type="button" className="min-h-11 px-2 underline" onClick={retrySave}>Retry</button>
+              </div>
+            )}
+            {saveState === "stale" && (
+              <p className="mt-2 text-sm text-destructive" role="alert">
+                This checklist changed in another tab —{" "}
+                <button type="button" className="underline font-semibold" onClick={() => window.location.reload()}>reload to see the latest version</button>.
+                Your unsaved edits will be replaced.
+              </p>
+            )}
+          </div>
+        )}
         {!locked && !needsStart && checklist.rooms.map((room, i) => {
           const open = openRoom === undefined ? i === 0 : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
@@ -1024,7 +1066,9 @@ const Cleaner = () => {
           return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
             photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} roomNames={roomNames} concerns={checklist.concerns ?? []}
-            busy={busy || verifyRemoval} awaitingOwner={roomAwaitingOwner(room)} update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) })}
+            pendingSave={unsavedRooms.current.has(room.name) ? saveState : undefined}
+            busy={busy || verifyRemoval} awaitingOwner={roomAwaitingOwner(room)}
+            update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) }, room.name)}
             upload={(kind, file) => void uploadPhoto(room.name, kind, file)} uploads={uploads} retry={retryUpload} dismiss={dismissUpload}
             remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
         })}
@@ -1093,7 +1137,7 @@ const Cleaner = () => {
               {noWork && <p role="alert">No rooms were cleaned. Don’t send a completion report. <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse</a> to arrange the next step.</p>}
                 {!noWork && waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && !needsLockup && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>{scopeReview ? "Gatehouse will review the unfinished work before the client gets this report." : "Ready to send. The client will get a private report link by email."}</p>}
+              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>{scopeReview ? "Gatehouse will review the unfinished work before the client gets this report." : "Ready to send. The client will get a private report link by email."}</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}

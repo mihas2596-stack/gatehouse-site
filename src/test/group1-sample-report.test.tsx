@@ -12,7 +12,14 @@ describe("sample report copy (group 1d)", () => {
     render(<ReportShowcase />);
     // Kitchen and Bathroom (the rooms without a photo) render after expanding.
     fireEvent.click(screen.getByRole("button", { name: /Show all rooms/ }));
-    expect(screen.getAllByText("Example checklist")).toHaveLength(3);
+    expect(screen.getAllByRole("article")).toHaveLength(3);
+    expect(within(screen.getByRole("article", { name: "Bedroom" })).getByText("Complete")).toBeVisible();
+    const kitchen = within(screen.getByRole("article", { name: "Kitchen" }));
+    expect(kitchen.getByText("Partially complete")).toBeVisible();
+    expect(kitchen.getByText(/counter behind the microwave/)).toBeVisible();
+    const bathroom = within(screen.getByRole("article", { name: "Bathroom" }));
+    expect(bathroom.getByText("Skipped")).toBeVisible();
+    expect(bathroom.getByText(/leave this room closed/)).toBeVisible();
     expect(screen.queryByText(/photos appear here/)).not.toBeInTheDocument();
     expect(screen.queryByText(/in progress/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/hidden/i)).not.toBeInTheDocument();
@@ -24,12 +31,12 @@ describe("sample report copy (group 1d)", () => {
     expect(detail).toHaveAttribute("src", bedroomPhoto);
     expect(screen.getByText("Floor and baseboard detail from our homepage photo.")).toBeVisible();
     expect(screen.getByText("SAMPLE — DEMO ONLY")).toBeVisible();
-    const example = screen.getByText("Example checklist");
-    expect(example).toBeVisible();
-    const skipped = screen.getByText(/Trash removed/).closest("li")!;
-    expect(example.compareDocumentPosition(skipped) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(skipped).getByText("Not done")).toBeVisible();
-    expect(within(skipped).getByText("There was no wastebasket in this room.")).toBeVisible();
+    const example = screen.getByRole("article", { name: "Bedroom" });
+    expect(example).toContainElement(detail);
+    expect(within(example).getByText("Complete")).toBeVisible();
+    expect(screen.getByText(/These are example results/)).toBeVisible();
+    expect(screen.queryByText(/Example checklist|Not done/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Kitchen" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Sample note|left as shown/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Show all rooms/ }));
     expect(screen.getAllByRole("img")).toHaveLength(1);
