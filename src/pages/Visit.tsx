@@ -16,7 +16,7 @@ import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { fmtDateUS } from "@/lib/formatDate";
 import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
-import { toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
+import { CLIENT_CALL, CLIENT_WAIT, ENTRY_REMINDER, toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
 
 type VisitStateName =
   | "invalid_link"
@@ -1184,10 +1184,11 @@ const Visit = () => {
                 <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
-                  {entryReady ? <><span>Entry instructions saved.</span> Please reply when your cleaner contacts you to confirm entry before leaving.</>
+                  {entryReady ? <span>Entry instructions saved.</span>
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
+                {!data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
                 {!entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
                   <p className="mt-2">Will the home be empty? You can request a lock-up confirmation in your entry instructions.</p>}
                 {data.lockup_requested && !entryEditorOpen &&
@@ -1454,7 +1455,7 @@ const Visit = () => {
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
-                  Your cleaner will wait for you to confirm entry before leaving for your home. If they arrive but can’t get in, we’ll pause the visit and contact you to arrange entry or a new date.
+                  {ENTRY_REMINDER} {(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}
                 </p>
               </details>
             )}

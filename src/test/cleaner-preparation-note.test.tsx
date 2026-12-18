@@ -52,6 +52,7 @@ describe("cleaner preparation notes without a new entry choice", () => {
     expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
     expect(screen.queryByText(STALE_NOTE)).not.toBeInTheDocument();
     expect(screen.queryByText("Client will be home to let you in.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Call the client at least one hour|Wait 15 minutes/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "1. Before you go" })).not.toBeInTheDocument();
   });
 });

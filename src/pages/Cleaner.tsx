@@ -1,3 +1,4 @@
+import { CLEANER_CALL, CLEANER_WAIT } from "@/config/entry";
 import { SMS_CLEANER, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { resolveLinkToken } from "@/lib/tokenStrip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -735,7 +736,8 @@ const Cleaner = () => {
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
         <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
           <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
-          <p className="text-sm text-muted-foreground">Before leaving for this job, call or text the client to confirm how to get in. <strong>No answer? Wait to leave and contact Gatehouse.</strong> Bring your supplies and check pet notes and photo restrictions.</p>
+          {!locked && <p className="text-base"><strong>{CLEANER_CALL}</strong> Confirm how to get in before you leave. No answer? Wait to leave and contact Gatehouse.</p>}
+          <p className="text-sm text-muted-foreground">Bring your supplies and check pet notes and photo restrictions.</p>
           <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
           {v.address && (
             <div className="flex flex-wrap items-center gap-2">
@@ -822,7 +824,7 @@ const Cleaner = () => {
             visible after the report is submitted too. One support
             block: the call names the owner, and texting gets its own
             sms: link instead of sharing the tel: one. */}
-        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!locked ? " If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. " : " "}
+        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!locked ? <> If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. Contact Gatehouse right away. {CLEANER_WAIT} </> : " "}
           {/* Cabinets audit (fix 4): Call / Text as real 44px tap
               zones, not inline text links. */}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="tel:+17705258599">Call Gatehouse (owner Nick)</a>{" or "}

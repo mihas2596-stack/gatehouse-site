@@ -55,3 +55,12 @@ export function entrySummaryLabel(
   if (method === "arrange_before" && detail) return `${ENTRY_METHOD_LABEL[method]} (${ENTRY_DETAIL_LABEL[detail]})`;
   return ENTRY_METHOD_LABEL[method];
 }
+
+// The call happens before travel. The wait applies only at the home.
+export const ENTRY_CALL_LEAD = "at least one hour";
+export const ENTRY_WAIT = "15 minutes";
+export const CLEANER_CALL = `Call the client ${ENTRY_CALL_LEAD} before you plan to arrive.`;
+export const CLEANER_WAIT = `Wait ${ENTRY_WAIT} from your first call or text at the door. If the client still hasn’t responded, you may leave. Let Gatehouse know when you leave.`;
+export const CLIENT_CALL = `Your cleaner will call ${ENTRY_CALL_LEAD} before they plan to arrive. Please confirm how they’ll get in before they leave for your home.`;
+export const CLIENT_WAIT = `If your cleaner can’t get in, we’ll pause the visit and contact you. Your cleaner may leave if you don’t respond within ${ENTRY_WAIT} of their first call or text at the door.`;
+export const ENTRY_REMINDER = "If you opted in to texts and your visit is confirmed at least 24 hours in advance, look for a reminder the day before.";
