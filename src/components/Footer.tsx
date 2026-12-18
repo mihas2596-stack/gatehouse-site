@@ -1,69 +1,88 @@
-import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
-import { Mail, MapPin, Phone } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { ChevronDown, Mail, Phone } from "lucide-react";
 
-const cities = ["Sugar Hill", "Suwanee", "Buford", "Duluth", "Johns Creek", "Alpharetta", "Roswell"];
+const siteLinks = [
+  { to: "/services", label: "Services" },
+  { to: "/whats-included", label: "What's Included" },
+  { to: "/areas", label: "Areas we serve" },
+  { to: "/faq", label: "FAQ" },
+  { to: "/about", label: "About Gatehouse" },
+  { to: "/contact", label: "Contact" },
+];
 
-const Footer = ({ children }: { children?: ReactNode }) => {
-  const home = useLocation().pathname === "/";
+const linkClass = "inline-flex min-h-11 min-w-11 items-center gap-2 underline-offset-4 hover:underline";
+
+const Footer = ({ compact = false, children }: { compact?: boolean; children?: ReactNode }) => {
+  const [expanded, setExpanded] = useState(false);
+  const menu = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (expanded) menu.current?.scrollIntoView?.({ block: "nearest" });
+  }, [expanded]);
+
+  const contacts = (
+    <div className="flex w-full flex-wrap items-center justify-center gap-x-6 font-semibold md:w-auto md:justify-end">
+      <a href="tel:+17705258599" aria-label="Call Gatehouse Home Cleaning (770) 525-8599" className={linkClass}>
+        <Phone aria-hidden="true" className="h-4 w-4" />
+        (770) 525-8599
+      </a>
+      <a href="mailto:hello@gatehousehomecleaning.com" className={linkClass}>
+        <Mail aria-hidden="true" className="h-4 w-4" />
+        <span className="md:hidden">Email us</span>
+        <span className="hidden md:inline">hello@gatehousehomecleaning.com</span>
+      </a>
+    </div>
+  );
+  const policies = (
+    <div className="flex items-center gap-x-4 lg:gap-x-6">
+      <Link to="/privacy" className={linkClass}><span>Privacy<span className="hidden lg:inline"> Policy</span></span></Link>
+      <Link to="/terms" className={linkClass}><span>Terms<span className="hidden lg:inline"> of Service</span></span></Link>
+    </div>
+  );
+  const brand = (
+    <span>
+      &copy; {new Date().getFullYear()} Gatehouse<span className={compact ? "hidden lg:inline" : ""}> Home Cleaning</span>
+      <span className="hidden xl:inline"> · North Atlanta, GA</span>
+    </span>
+  );
+
+  if (compact) {
+    return (
+      <footer className="border-t border-border text-sm text-muted-foreground">
+        <div className="container flex flex-wrap items-center justify-between gap-x-3 py-1">
+          <div className="w-full md:order-2 md:w-auto md:ml-auto md:mr-3">{contacts}</div>
+          {brand}
+          <nav aria-label="Policies" className="md:order-3">{policies}</nav>
+        </div>
+      </footer>
+    );
+  }
+
   return (
-    <footer className="bg-secondary text-[#3D2B1F]">
-      <div className="container py-6 md:py-9">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:gap-8">
-          <div>
-            <span className="font-script text-3xl text-[#6B3A1F] font-bold block leading-none">
-              Gatehouse Home Cleaning
-            </span>
-            <span
-              className="block font-semibold uppercase mt-1 mb-2"
-              style={{ color: '#6B3A1F', fontSize: '12px', letterSpacing: '0.18em' }}
-            >
-              North Atlanta, GA
-            </span>
-            {!home && <p className="mt-4 text-[#3D2B1F] text-sm leading-relaxed">
-              House cleaning with a clear price and a private photo report. One-time and every-other-week visits, confirmed with you.
-            </p>}
+    <footer className="bg-secondary text-sm text-[#3D2B1F]">
+      <div className="container grid items-center pt-1 pb-3 md:grid-cols-[1fr_auto] md:py-2">
+        <div className="md:col-start-2 md:row-start-1">{contacts}</div>
+        <nav ref={menu} aria-label="Footer navigation" className="grid grid-cols-[auto_auto] items-center justify-between gap-x-3 border-t border-[#3D2B1F]/20 md:col-span-2 md:flex md:flex-wrap">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls="footer-links"
+            className="inline-flex min-h-11 items-center gap-1 font-semibold md:hidden"
+            onClick={() => setExpanded(open => !open)}
+          >
+            Site links
+            <ChevronDown aria-hidden="true" className={expanded ? "h-4 w-4 rotate-180" : "h-4 w-4"} />
+          </button>
+          <div
+            id="footer-links"
+            className={`${expanded ? "grid" : "hidden"} col-span-2 row-start-2 grid-cols-2 gap-x-3 md:flex md:flex-wrap md:gap-x-4 lg:gap-x-6`}
+          >
+            {siteLinks.map(({ to, label }) => <Link key={to} to={to} className={linkClass}>{label}</Link>)}
           </div>
-
-          <div className="flex flex-col gap-0 text-sm md:items-start md:gap-3">
-            <a href="mailto:hello@gatehousehomecleaning.com" className="flex min-h-[44px] items-center gap-2 text-[#3D2B1F] hover:text-[#5C3D2E] transition-colors font-medium break-all md:min-h-0">
-              <Mail className="w-4 h-4 text-[#3D2B1F]" />
-              hello@gatehousehomecleaning.com
-            </a>
-            <a href="tel:+17705258599" aria-label="Call Gatehouse Home Cleaning (770) 525-8599" className="flex min-h-[44px] items-center gap-2 text-[#3D2B1F] hover:text-[#5C3D2E] transition-colors font-medium md:min-h-0">
-              <Phone className="w-4 h-4 text-[#3D2B1F]" />
-              (770) 525-8599
-            </a>
-            {!home && <div className="flex items-start gap-2 text-[#3D2B1F] font-medium">
-              <MapPin className="w-4 h-4 text-[#3D2B1F] mt-0.5 shrink-0" />
-              <span>{cities.join(" · ")}</span>
-            </div>}
-          </div>
-        </div>
-
-        <div className="border-t border-[#3D2B1F]/20 mt-4 pt-4 md:mt-6 flex flex-col-reverse lg:flex-row items-center justify-between gap-3">
-          <p className="text-[#3D2B1F]/75 text-sm">
-            &copy; {new Date().getFullYear()} Gatehouse Home Cleaning. All rights reserved.
-          </p>
-          <nav aria-label="Footer navigation" className="grid w-full grid-cols-2 gap-x-3 sm:flex sm:w-auto sm:flex-wrap sm:justify-center sm:items-center sm:gap-x-4">
-            <Link to="/about" className="inline-flex min-h-[44px] items-center text-sm">About Gatehouse</Link>
-            <Link to="/services" className="inline-flex min-h-[44px] items-center text-sm">Services</Link>
-            <Link to="/areas" className="inline-flex min-h-[44px] items-center text-sm">Areas we serve</Link>
-            <Link to="/contact" className="inline-flex min-h-[44px] items-center text-sm">Contact</Link>
-            <Link to="/whats-included" className="inline-flex min-h-[44px] items-center px-1 text-[#3D2B1F]/75 hover:text-[#5C3D2E] text-sm transition-colors md:min-h-0 md:px-0">
-              What's Included
-            </Link>
-            <Link to="/faq" className="inline-flex min-h-[44px] items-center px-1 text-[#3D2B1F]/75 hover:text-[#5C3D2E] text-sm transition-colors md:min-h-0 md:px-0">
-              FAQ
-            </Link>
-            <Link to="/privacy" className="inline-flex min-h-[44px] items-center px-1 text-[#3D2B1F]/75 hover:text-[#5C3D2E] text-sm transition-colors md:min-h-0 md:px-0">
-              Privacy Policy
-            </Link>
-            <Link to="/terms" className="inline-flex min-h-[44px] items-center px-1 text-[#3D2B1F]/75 hover:text-[#5C3D2E] text-sm transition-colors md:min-h-0 md:px-0">
-              Terms of Service
-            </Link>
-          </nav>
-        </div>
+          {policies}
+        </nav>
+        <p className="mt-1 text-center md:col-start-1 md:row-start-1 md:mt-0 md:text-left">{brand}</p>
       </div>
       {children}
     </footer>

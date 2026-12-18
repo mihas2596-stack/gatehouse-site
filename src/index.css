@@ -311,23 +311,8 @@
   .mb-2.font-script, .font-script.mb-2 { margin-bottom: 0.125rem !important; }
 }
 
-/* === M-08: Mobile sticky bottom CTA bar (56px) clearance ====================
-   Every page that mounts the PricingBlock renders a fixed bottom bar on mobile
-   (<=768px). Reserve space at the end of the scroll container so the last lines
-   of content are never hidden under it. Uses env(safe-area-inset-bottom) so
-   iPhones with a home indicator also clear; requires viewport-fit=cover (set
-   on the <meta name="viewport"> in index.html).
-============================================================================ */
+/* Reserve space once, inside the footer, only when the floating action is mounted. */
 body:not(:has(nav[aria-label="Quick action"])) .mobile-cta-space { display: none; }
-@media (max-width: 767px) {
-  /* LB-38: reserve room for the mobile sticky bar ONLY when it is
-     actually mounted — it renders on marketing routes only
-     (MobileStickyCTA returns null on funnel/account pages). Pages
-     without the bar get no bottom padding. */
-  body:has(nav[aria-label="Quick action"]) main {
-    padding-bottom: calc(56px + env(safe-area-inset-bottom)) !important;
-  }
-}
 
 /* === M-17: Mobile-only heading scale-down ===================================
    Hero + section headings can overflow narrow viewports. clamp() shrinks them
@@ -400,7 +385,6 @@ a:focus-visible, button:focus-visible { outline: 2px solid hsl(var(--ring)); out
 @media (max-width: 767px) {
   .page-shell { padding-top: 64px; }
   header .font-script { font-size: clamp(1.125rem, 5.2vw, 1.4rem); letter-spacing: normal; }
-  footer .font-script { font-size: 1.75rem; letter-spacing: normal; }
   input, select, textarea { font-size: 1rem; }
   #booking-request .grid > * { min-width: 0; }
 }
