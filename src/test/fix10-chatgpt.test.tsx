@@ -28,7 +28,9 @@ describe("fix10 — ChatGPT spec, item 1: canonical payment sentence", () => {
 
     // The two canonical paragraphs, verbatim.
     expect(screen.getByText("Save your card at booking — you pay $0 today.")).toBeInTheDocument();
-    expect(screen.getByText(CANONICAL)).toBeInTheDocument();
+    const policy = document.querySelector("#when-you-pay p:nth-of-type(2)")!;
+    expect(policy.textContent?.replace(/\s+/g, " ").trim()).toBe(CANONICAL);
+    expect(policy.querySelector("strong")).toHaveTextContent("24 hours");
 
     // The old definition-list wordings are gone.
     expect(screen.queryByText("At booking")).not.toBeInTheDocument();

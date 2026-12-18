@@ -16,17 +16,17 @@ const howItWorks = [
   {
     n: "01",
     title: "See your price",
-    text: "Tell us about your home and choose a cleaning.",
+    text: "Enter your ZIP code, bedroom count and number of full bathrooms.",
   },
   {
     n: "02",
-    title: "Request your visit",
+    title: "Request a date",
     text: "We’ll email you to confirm your date, arrival window and who’s coming.",
   },
   {
     n: "03",
-    title: "Review your clean",
-    text: "Get a private photo report and checklist after the visit. You can approve the report to pay.",
+    title: "Check the results",
+    text: "Get a private photo report and checklist after the visit. Approve to pay or tell us what we missed.",
   },
 ];
 
@@ -39,8 +39,16 @@ const Index = () => {
     window.addEventListener("hashchange", syncSampleLink);
     return () => window.removeEventListener("hashchange", syncSampleLink);
   }, []);
-  // Tell the floating action to stand down while the sample is open:
-  // its checklist otherwise scrolls underneath the pill.
+  const samplePanelRef = useRef<HTMLDivElement>(null);
+  // Anchor navigation can happen before the demo has been mounted.
+  useEffect(() => {
+    if (!sampleOpen) return;
+    const frame = requestAnimationFrame(() => {
+      samplePanelRef.current?.focus({ preventScroll: true });
+      samplePanelRef.current?.scrollIntoView?.({ block: "start", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sampleOpen]);
   useEffect(() => {
     document.body.dataset.sampleOpen = sampleOpen ? "true" : "false";
     return () => { delete document.body.dataset.sampleOpen; };
@@ -123,35 +131,18 @@ const Index = () => {
       </div>
     </section>
 
-    <section aria-labelledby="meet-nick" className="border-b border-border/60 bg-card">
-      <div className="container mx-auto grid max-w-5xl grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 py-5 sm:gap-x-6 sm:py-6">
-        <img
-          src={ownerPortrait}
-          alt="Nick, owner of Gatehouse Home Cleaning"
-          width={112}
-          height={112}
-          loading="lazy"
-          className="h-16 w-16 rounded-full object-cover object-top ring-1 ring-border sm:row-span-3 sm:h-28 sm:w-28"
-        />
-        <h2 id="meet-nick" className="font-heading text-2xl font-bold leading-tight text-sage-foreground sm:text-3xl">
-          Meet Nick, your direct contact
-        </h2>
-        <p className="col-span-2 max-w-[62ch] text-base text-foreground sm:col-span-1 sm:text-lg">
-          I own Gatehouse. I’ll coordinate your cleaning and help with any concerns. You’ll know who’s coming before your visit.
-        </p>
-        <div className="col-span-2 flex flex-wrap gap-x-5 sm:col-span-1">
-          <Link to="/about" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Contact Nick</Link>
-          <Link to="/faq#reclean" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">How free re-cleans work</Link>
-        </div>
+    <div id="sample-report">
+      <div id="home-sample-report" ref={samplePanelRef} hidden={!sampleOpen} tabIndex={-1}
+        role="region" aria-label="Sample photo report" className="outline-none">
+        {sampleOpen && <ReportShowcase onClose={closeSample} />}
       </div>
-    </section>
+    </div>
 
-    {/* 2. HOW IT WORKS — three numbered steps, sample on demand, pay memo. */}
-    <section className="border-b border-border/60 bg-[hsl(var(--surface-alt))] py-10 sm:py-12 lg:py-14" aria-labelledby="how-it-works">
+    <section className="border-b border-border/60 bg-[hsl(var(--surface-alt))] py-7 sm:py-9 lg:py-12" aria-labelledby="how-it-works">
       <div className="container">
-        <div className="mx-auto max-w-5xl lg:grid lg:grid-cols-2 lg:grid-rows-[auto_1fr_auto] lg:items-start lg:gap-x-14">
+        <div className="mx-auto max-w-5xl md:grid md:grid-cols-2 md:grid-rows-[auto_auto_1fr] md:items-start md:gap-x-7 lg:gap-x-14">
           <h2 id="how-it-works" className="mb-5 font-heading text-[1.875rem] font-bold leading-tight text-sage-foreground sm:mb-6 sm:text-[2.125rem] lg:text-[2.25rem]">How it works</h2>
-          <ol className="flex flex-col gap-5 lg:col-start-1 lg:row-start-2">
+          <ol className="flex flex-col gap-4 md:col-start-1 md:row-start-2 lg:gap-5">
             {howItWorks.map(({ n, title, text }) => (
               <li key={n} className="flex items-start gap-3">
                 <span
@@ -162,51 +153,54 @@ const Index = () => {
                 </span>
                 <div className="min-w-0">
                   <p className="font-heading text-[1.375rem] font-bold leading-tight text-sage-foreground lg:text-[1.5rem]">{title}</p>
-                  <p className="mt-1 max-w-[60ch] text-base leading-normal text-foreground sm:text-lg">{text}</p>
+                  <p className="mt-1 max-w-[60ch] text-base leading-normal text-foreground lg:text-lg">{text}</p>
                 </div>
               </li>
             ))}
           </ol>
           {/* 3. WHEN YOU PAY — always visible, no manual-only implication. */}
-          <section id="when-you-pay" aria-labelledby="when-you-pay-heading" className="mt-6 scroll-mt-24 rounded-2xl border border-border bg-card p-4 sm:p-6 lg:col-start-2 lg:row-start-1 lg:row-span-2 lg:mt-0">
+          <section id="when-you-pay" aria-labelledby="when-you-pay-heading" className="mt-4 scroll-mt-24 rounded-2xl border border-border bg-card px-4 pt-4 pb-2 sm:px-5 sm:pt-5 md:col-start-2 md:row-start-1 md:row-span-3 md:mt-0 lg:px-6 lg:pt-6 lg:pb-3">
             <h3 id="when-you-pay-heading" className="font-heading !text-[1.625rem] font-bold leading-tight text-sage-foreground sm:!text-[1.875rem] lg:!text-[2rem]">When you pay</h3>
-            <p className="mt-3 text-lg leading-normal text-sage-foreground"><strong>Save your card at booking — you pay $0 today.</strong></p>
-            <p className="mt-3 max-w-[60ch] text-base leading-relaxed text-foreground sm:text-lg">
+            <p className="mt-3 text-base leading-normal text-sage-foreground lg:text-lg"><strong>Save your card at booking — you pay $0 today.</strong></p>
+            <p className="mt-3 max-w-[60ch] text-base leading-normal text-foreground lg:text-lg">
               See your photo report before payment. Approve to pay, or report an issue.{" "}
               <br />
-              You have 24 hours to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
+              You have <strong>24 hours</strong> to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
             </p>
+            <Link to="/faq#reclean" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">How free re-cleans work</Link>
           </section>
-          <div id="sample-report" className="mt-3 scroll-mt-24 lg:col-span-2">
-            <div className="flex flex-wrap items-center gap-x-4">
-              {sampleOpen && (
-                <Button variant="outline" size="sm" className="min-h-[48px] rounded-full px-5 text-[1.125rem]" onClick={closeSample}>
-                  Hide sample report
-                </Button>
-              )}
-              <Link to="/whats-included" className="inline-flex min-h-[48px] items-center font-semibold text-primary underline">
-                See what&rsquo;s included
-              </Link>
-              <Link to="/faq" className="inline-flex min-h-12 items-center font-semibold text-primary underline">Read the FAQ</Link>
-            </div>
-            <div id="home-sample-report" className="mt-6" hidden={!sampleOpen}>
-              {sampleOpen && (
-                <>
-                  <ReportShowcase />
-                  <div className="mt-4 text-center">
-                    <Button variant="outline" size="sm" className="min-h-[48px] rounded-full px-5 text-[1.125rem]" onClick={closeSample}>
-                      Close sample report
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-5 md:col-start-1 md:row-start-3">
+            <Link to="/whats-included" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">See what&rsquo;s included</Link>
+            <Link to="/faq" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Read the FAQ</Link>
           </div>
         </div>
       </div>
     </section>
 
-    <section className="pt-6 pb-3 md:pt-9">
+    <section aria-labelledby="meet-nick" className="border-b border-border/60 bg-card">
+      <div className="container mx-auto grid max-w-5xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 py-5 sm:gap-x-6 sm:py-6">
+        <img
+          src={ownerPortrait}
+          alt="Nick, owner of Gatehouse Home Cleaning"
+          width={96}
+          height={96}
+          loading="lazy"
+          className="h-16 w-16 rounded-full object-cover object-top ring-1 ring-border sm:row-span-3 sm:h-24 sm:w-24"
+        />
+        <h2 id="meet-nick" className="font-heading text-2xl font-bold leading-tight text-sage-foreground sm:text-3xl">
+          Hi, I’m Nick<span className="mt-0.5 block font-body text-base font-medium text-muted-foreground">Owner of Gatehouse</span>
+        </h2>
+        <p className="col-span-2 max-w-[62ch] text-base text-foreground sm:col-span-1 lg:text-lg">
+          I coordinate your visit with your cleaner. If you have a question or something was missed, you can reach me directly.
+        </p>
+        <div className="col-span-2 flex flex-wrap gap-x-6 sm:col-span-1">
+          <a href="mailto:hello@gatehousehomecleaning.com" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Email Nick</a>
+          <Link to="/about" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">About Gatehouse</Link>
+        </div>
+      </div>
+    </section>
+
+    <section className="pt-6 pb-3 md:pt-8">
       <div className="container text-center">
         <Button asChild variant="hero" size="lg" className="w-full rounded-full px-8 sm:w-auto">
           <Link to="/quote" data-main-cta>See My Price</Link>

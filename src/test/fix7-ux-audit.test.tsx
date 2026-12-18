@@ -166,10 +166,21 @@ describe("fix7 — UX audit fixes", () => {
     expect(roswell.sections[0].text).toContain("for homes with 6+ bedrooms or 6+ full bathrooms, email us for a custom quote.");
   });
 
-  it("Services cards explain that the exact price depends on bedrooms and bathrooms", () => {
+  it("explains the price on every service card and pairs each price with the correct quote", () => {
     render(<MemoryRouter><Services /></MemoryRouter>);
-    expect(screen.getAllByText(/your exact price depends on bedrooms and bathrooms\./)).toHaveLength(4);
-    expect(screen.getByText("From $149 per visit — your exact price depends on bedrooms and bathrooms.")).toBeInTheDocument();
+    const cards = screen.getAllByRole("article");
+    expect(cards).toHaveLength(4);
+    const expected = [
+      ["$149", "/quote?service=standard&frequency=onetime"],
+      ["$129", "/quote?service=recurring"],
+      ["$249", "/quote?service=deep"],
+      ["$279", "/quote?service=moveinout"],
+    ];
+    cards.forEach((card, i) => {
+      expect(card).toHaveAccessibleDescription(/up to 2 bedrooms and 2 full bathrooms\. Your exact price depends on room counts and optional extras/);
+      expect(card).toHaveTextContent(`From ${expected[i][0]} per visit`);
+      expect(card.querySelector("a")).toHaveAttribute("href", expected[i][1]);
+    });
   });
 
   it("Contact: no privacy checkbox, one reply-time line, map caption, submit works", async () => {
