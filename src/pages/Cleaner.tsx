@@ -95,6 +95,7 @@ const Cleaner = () => {
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [busy, setBusy] = useState(false);
+  const [startError, setStartError] = useState("");
   const sending = useRef(false);
   const [removingPhoto, setRemovingPhoto] = useState(false);
   const [verifyRemoval, setVerifyRemoval] = useState(false);
@@ -624,6 +625,21 @@ const Cleaner = () => {
     </div>
   );
   const locked = !data.editable || data.confirmed === false;
+  const needsStart = !locked && checklist.free_cancellation && !checklist.started_at &&
+    (data.report_status === "none" || data.report_status === "draft");
+  const startCleaning = async () => {
+    setBusy(true);
+    setStartError("");
+    try {
+      const result = await post({ action: "start_cleaning" });
+      if (!result.ok) setStartError("Check the visit date and status with Gatehouse before starting.");
+    } catch {
+      setStartError("We couldn’t confirm the start. Check your connection and try again before cleaning.");
+    } finally {
+      await load();
+      setBusy(false);
+    }
+  };
 
   // B (payment-date gate): the visit has not happened yet — the report
   // may be sent only on or after the visit date, never before. "Today"
@@ -984,13 +1000,24 @@ const Cleaner = () => {
           </div>
         )}
 
-        {!locked && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
+        {needsStart && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
+            <h2 className="font-heading text-xl font-bold">2. Start at the home</h2>
+            <p>Tap only when you’re inside and ready to clean. Wait for the checklist to open before starting. The client can cancel for free until then.</p>
+            <details>
+              <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
+              <ReportChecklistView checklist={checklist} />
+            </details>
+            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || searchParams.get("pv") === "1"}
+              onClick={() => void startCleaning()}>{busy ? "Checking visit…" : "Start cleaning"}</Button>
+            {startError && <p role="alert" className="text-destructive">{startError}</p>}
+          </section>}
+          {!locked && !needsStart && checklist.rooms.length > 0 && <div className="mt-4 rounded-xl border bg-card p-4">
           <h2 className="font-heading text-xl font-bold">2. Clean each room</h2>
           <p className="mt-2 font-semibold" aria-live="polite">Rooms ready: {readyRoomCount} of {checklist.rooms.length}</p>
           <progress className="mt-1 h-2 w-full accent-primary" aria-label="Rooms ready" max={checklist.rooms.length} value={readyRoomCount} />
           <p className="mt-1 text-sm text-muted-foreground">Choose any room. You can reopen it at any time.</p>
         </div>}
-        {!locked && checklist.rooms.map((room, i) => {
+        {!locked && !needsStart && checklist.rooms.map((room, i) => {
           const open = openRoom === undefined ? i === 0 : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
             .find((candidate) => !roomAwaitingOwner(candidate) && (unfinished.includes(candidate) || roomHasFailedUpload(candidate.name)));
@@ -1002,7 +1029,7 @@ const Cleaner = () => {
             remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
         })}
 
-        {!locked && (
+        {!locked && !needsStart && (
           <>
             <details className="rounded-xl border border-border bg-card p-4 mt-4">
               <summary className="min-h-[44px] cursor-pointer font-semibold">Add a note for Gatehouse (optional)</summary>

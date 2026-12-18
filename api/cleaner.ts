@@ -40,7 +40,7 @@ import {
 // calendar-validated copy (an impossible date like "2026-13-40" is
 // never future). The regex-only local copy used to read it as future.
 // Re-exported so existing imports keep working.
-import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate } from "./_visit_date.js";
+import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork } from "./_visit_date.js";
 export { isFutureVisitDate };
 // M5: orphan accounting — objects signed for upload but never
 // registered are listed from Storage and counted against the cap.
@@ -1097,6 +1097,27 @@ export default async function handler(req: Req, res: Res) {
 
     if (!EDITABLE.has(visit.report_status) && action !== "submit") {
       return json(409, { ok: false, error: "report_locked", report_status: visit.report_status });
+    }
+
+    // For new bookings, entry alone is not the start of cleaning. Compete
+    // with cancellation against the same confirmed visit and revision.
+    const needsStart = visit.checklist?.free_cancellation === true && !visit.checklist.started_at &&
+      (visit.report_status === "none" || visit.report_status === "draft");
+    if (action === "start_cleaning") {
+      if (visit.checklist?.started_at) return json(200, { ok: true, already: true });
+      if (!needsStart || visit.status !== "confirmed" || visit.visit_date !== todayInNewYork(Date.now())) {
+        return json(409, { ok: false, error: "check_visit_date" });
+      }
+      const guard = visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "";
+      const saved = await dbUpdateCount("gh_visits",
+        `id=eq.${visit.id}&status=eq.confirmed&report_status=in.(none,draft)${guard}`,
+        { report_status: "draft", checklist: { ...effectiveChecklist(visit), started_at: new Date().toISOString() } });
+      if (saved !== 1) return json(saved < 0 ? 502 : 409, { ok: false, error: "visit_state_changed" });
+      await logEvent(visit.id, visit.booking_id, "cleaner", "cleaning_started", {});
+      return json(200, { ok: true });
+    }
+    if (needsStart && ["checklist", "photo_sign", "photo_register", "submit"].includes(action)) {
+      return json(409, { ok: false, error: "start_required" });
     }
 
     if (action === "contact_gatehouse") {

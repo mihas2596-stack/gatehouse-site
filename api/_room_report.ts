@@ -14,6 +14,8 @@ export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_
 export type Checklist = {
   rooms: ChecklistRoom[];
   problem_note?: string;
+  free_cancellation?: boolean; // Set by the server only on new requests.
+  started_at?: string;
   submitted_at?: string;
   locked_on?: string; // Server-recorded cleaner confirmation for this service date.
   concerns?: CleanerConcern[];
@@ -63,4 +65,9 @@ export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[
 
 export function reportSubmitted(row?: { report_status?: string | null; status?: string | null } | null): boolean {
   return row?.report_status === "submitted" || row?.status === "report_submitted";
+}
+
+export function cleaningStarted(row?: { checklist?: unknown } | null): boolean {
+  const c = row?.checklist;
+  return !!c && typeof c === "object" && "started_at" in c && typeof c.started_at === "string" && !!c.started_at;
 }

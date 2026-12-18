@@ -453,6 +453,52 @@ beforeEach(() => {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
+describe("cancellation policy fixed at booking", () => {
+  function freeVisit() {
+    const ct = confirmedWorld();
+    rows[0].checklist = { ...checklist(), free_cancellation: true };
+    return ct;
+  }
+  it.each(["owner", "client"])("allows a same-day cancellation via %s and blocks even a stale fee instruction", async who => {
+    const ct = freeVisit();
+    expect((await VSGET()).body).toMatchObject({ schedule_locked: false, cancel_fee_cents: 0 });
+    const result = who === "owner"
+      ? await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", expected_fee_cents: 0 })
+      : await VS({ action: "cancel", scope: "once", expected_fee_cents: 0 });
+    expect(result.body).toMatchObject({ fee_cents: 0 });
+    expect((await CL({ ct, action: "start_cleaning" })).code).toBe(409);
+    const cancelled = evts.find(e => e.event === "visit_cancelled")!;
+    expect(cancelled.detail).toMatchObject({ fee_cents: 0 });
+    cancelled.detail = { fee_cents: 2500, confirmed_at_cancellation: true };
+    expect((await BA({ action: "charge_fee", booking_id: BID })).body.error).toBe("no_fee_due");
+    expect(piCalls).toHaveLength(0);
+  });
+  it("can recover a new booking's cancellation policy from its own journal", async () => {
+    confirmedWorld();
+    evts.push({ visit_id: ROW_ID, booking_id: BID, event: "visit_created", detail: { terms_version: "2026-12-18" }, created_at: new Date(Date.now() - 120000).toISOString() });
+    expect((await VSGET()).body.cancel_fee_cents).toBe(0);
+    expect((await VS({ action: "cancel", scope: "once", expected_fee_cents: 0 })).body.fee_cents).toBe(0);
+  });
+  it("requires a dated start, rejects cancellation afterwards and never bills for the start", async () => {
+    const ct = freeVisit();
+    const start = { ct, action: "start_cleaning" };
+    rows[0].visit_date = nyDate(1);
+    expect((await CL(start)).body.error).toBe("check_visit_date");
+    rows[0].visit_date = VISIT_DATE;
+    expect((await CL({ ct, action: "submit", checklist: checklist() })).body.error).toBe("start_required");
+    expect((await CL(start)).body.ok).toBe(true);
+    expect((await CL(start)).body.already).toBe(true);
+    expect(evts.filter(e => e.event === "cleaning_started")).toHaveLength(1);
+    expect((await VSGET()).body).toMatchObject({ schedule_locked: true, cleaning_started: true, report_preparing: false });
+    expect((await VS({ action: "cancel", scope: "once", expected_fee_cents: 0 })).body.error).toBe("cleaning_started");
+    expect((await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", expected_fee_cents: 0 })).body.error).toBe("cleaning_started");
+    expect((await CL({ ct, action: "checklist", checklist: checklist() })).body.ok).toBe(true);
+    expect((await VSGET()).body.cleaning_started).toBe(true);
+    expect((await CL({ ct, action: "submit", checklist: checklist() })).body.published).toBe(true);
+    expect(piCalls).toHaveLength(0);
+  });
+});
+
 describe("visit exceptions at report handoff", () => {
   const scope = () => buildWorkRooms({ bedrooms: "3", fullBaths: "2", halfBaths: "0", deep: false });
   it("never publishes a visit with every room skipped, including client-requested skips and a stale owner retry", async () => {
@@ -931,18 +977,6 @@ describe("full cabinet chain", () => {
     expect(rep.body.delivery_failed).toBe(true);
   });
 
-  it("waives the fee for a confirmed same-day client cancellation on the call before travel", async () => {
-    const ct = confirmedWorld();
-    const cancel = await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", cancelled_on_call: true, expected_fee_cents: 0 });
-    expect(cancel.body).toMatchObject({ ok: true, fee_cents: 0 });
-    expect(evts.find(e => e.event === "visit_cancelled")?.detail).toMatchObject({ requested_by: "client", cancelled_on_call: true, fee_cents: 0 });
-    expect((await VSGET()).body).toMatchObject({ state: "cancelled", cancelled_by_gatehouse: false, cancelled_on_call: true, cancel_fee_cents: 0 });
-    expect((await call(cleanerHandler, { method: "GET", headers: {}, query: { ct } })).body).toMatchObject({ cancelled: true, editable: false });
-    expect((await BA({ action: "charge_fee", booking_id: BID })).body.error).toBe("no_fee_due");
-    expect(rows[0].report_sent_at).toBeNull();
-    expect(piCalls).toHaveLength(0);
-  });
-
   it("records unconfirmed access before departure without a fee, a report or a second cancellation", async () => {
     const ct = confirmedWorld();
     const payload = { action: "owner_cancel", booking_id: BID, cancellation_requested_by: "gatehouse", entry_unconfirmed: true, expected_fee_cents: 0 };
@@ -1297,6 +1331,24 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows free cancellation terms and switches to work in progress only after entry", async () => {
+    const ct = confirmedWorld();
+    rows[0].checklist = { ...checklist(), free_cancellation: true };
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.goto(origin + "/terms");
+      await page.getByText(/cancel for free any time before cleaning starts/).first().waitFor();
+      expect(await page.getByText(/\$25\b/).count()).toBe(0);
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      await page.getByRole("button", { name: "Start cleaning", exact: true }).click();
+      await page.getByRole("heading", { name: "2. Clean each room" }).waitFor();
+      await page.goto(origin + "/visit?bt=" + bt());
+      await page.getByRole("heading", { name: "Cleaning in progress" }).waitFor();
+      expect(await page.getByRole("button", { name: /Cancel/i }).count()).toBe(0);
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("protects private rooms and locks a visit while its report awaits publication", async () => {
     const ct = confirmedWorld();
     const rooms = buildWorkRooms({ bedrooms: "3", fullBaths: "2", halfBaths: "0", deep: false });
@@ -1389,7 +1441,7 @@ describe("mobile visit through the real handlers", () => {
       await page.getByRole("button", { name: "Save my card with Stripe" }).click();
       await page.getByText("Card saved. $0 charged today.").waitFor();
       expect(requests).toHaveLength(1);
-      expect(requests[0]).toMatchObject({ reviewed_price_cents: 21900, terms_version: "2026-12-17", sms_consent: false });
+      expect(requests[0]).toMatchObject({ reviewed_price_cents: 21900, terms_version: "2026-12-18", sms_consent: false });
       expect(piCalls).toHaveLength(0);
       const amount = requests[0].reviewed_price_cents;
       rows = [baseRow({ amount_cents: amount, visit_date: date })];
@@ -1554,7 +1606,6 @@ describe("mobile visit through the real handlers", () => {
       await owner.getByText(/calls the client 60–90 minutes before/).waitFor();
       await owner.getByText(/the cleaner must not travel/).waitFor();
       await owner.getByRole("button", { name: "Cancel for free — entry not confirmed" }).waitFor();
-      await owner.getByRole("button", { name: "Client cancelled on the call — no fee" }).waitFor();
       await owner.getByText(/within 15 minutes of the cleaner’s first attempt/).waitFor();
       await owner.getByText(/Leave the report unsent/).waitFor();
       await owner.getByText(/under More actions for a free cancellation/).waitFor();

@@ -1,4 +1,5 @@
-import { reportSubmitted } from "./_room_report.js";
+import { freeCancellation } from "../src/config/cancellation.js";
+import { cleaningStarted, reportSubmitted } from "./_room_report.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -135,7 +136,7 @@ async function bookingEventsStrict(bookingId: string, visitId: string): Promise<
   );
   if (!r.ok) return { ok: false, events: [] };
   const scheduleEvent = (event: BookingEvent) =>
-    event.event === "visit_confirmed" || event.event === "date_proposed" || event.event === "visit_cancelled";
+    event.event === "visit_created" || event.event === "visit_confirmed" || event.event === "date_proposed" || event.event === "visit_cancelled";
   const events = r.rows.filter((event) =>
     !scheduleEvent(event) || event.visit_id === undefined || event.visit_id === visitId);
   if (r.rows.length < 60) return { ok: true, events };
@@ -144,7 +145,7 @@ async function bookingEventsStrict(bookingId: string, visitId: string): Promise<
   // this visit's scheduling decisions before determining its current fee.
   const history = await loadCancellationJournal(visitId);
   if (!history.ok) return { ok: false, events: [] };
-  const agreementOrCancellation = (event: BookingEvent) => event.event === "visit_confirmed" || event.event === "visit_cancelled"
+  const agreementOrCancellation = (event: BookingEvent) => event.event === "visit_created" || event.event === "visit_confirmed" || event.event === "visit_cancelled"
     || (event.event === "date_proposed" && typeof event.detail?.["alt_dates"] === "string");
   const combined = [
     ...history.rows.filter(agreementOrCancellation),
@@ -649,7 +650,8 @@ function confirmedSchedule(confirmation: Confirmation | null, row: ScheduleRow) 
   };
 }
 
-export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number) {
+export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number, free = false) {
+  if (free) return { confirmed: Boolean(confirmation), feeCents: 0, review: false };
   const schedule = confirmedSchedule(confirmation, row);
   const meta = { ...schedule, gh_state: typeof row.status === "string" ? row.status : "" };
   return { confirmed: Boolean(confirmation), ...cancellationAssessment(meta, "", nowMs) };
@@ -880,7 +882,7 @@ export default async function handler(req: Req, res: Res) {
     // B6: the token often carries no date (owner-minted links) — fall
     // back to the visit row so /visit shows the date instead of blank rows.
     const requestedDate = payload.date || row?.visit_date || "";
-    const currentCancellation = () => cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
+    const currentCancellation = () => freeCancellation(row?.checklist, events, row?.id) ? { feeCents: 0, review: false } : cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
 
     // §3: the saved card's brand/last4 + whether THIS booking confirmed it.
     // A card on file without a card_confirmed event is a choice waiting
@@ -982,7 +984,6 @@ export default async function handler(req: Req, res: Res) {
         cancel_fee: money(fee) ?? "$0",
         cancelled_scope: meta["gh_cancel_scope"] ?? "",
         cancelled_by_gatehouse: latestEvent(events, "visit_cancelled")?.detail?.["requested_by"] === "gatehouse",
-        cancelled_on_call: latestEvent(events, "visit_cancelled")?.detail?.["cancelled_on_call"] === true,
         // Legacy access_notes are no longer a secret channel: entry
         // arrangements live in gh_visit_access (see entry below).
         access_notes: "",
@@ -1012,7 +1013,8 @@ export default async function handler(req: Req, res: Res) {
         // "awaiting confirmation" — that contradiction was the reported
         // break. Unpublished reports stay invisible to the client either
         // way; this flag only drives the "preparing" note.
-        schedule_locked: reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
+        cleaning_started: cleaningStarted(row) && row?.report_status === "draft",
+      schedule_locked: cleaningStarted(row) || reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
       report_preparing: Boolean(reportSubmitted(row) && !row?.report_sent_at),
         // Internal scope-review flag, surfaced to the customer only as a
         // plain explanation (the agreed price never changes silently).
@@ -1025,6 +1027,10 @@ export default async function handler(req: Req, res: Res) {
 
     if (req.method === "GET") {
       res.status(200).json(view());
+      return;
+    }
+    if (cleaningStarted(row) && row?.report_status === "draft" && ["cancel", "propose_date", "accept_alt_date"].includes(action)) {
+      res.status(409).json({ requestId, ok: false, error: "cleaning_started" });
       return;
     }
     if (reportSubmitted(row) && ["cancel", "propose_date", "accept_alt_date", "update_access"].includes(action)) {
@@ -1303,7 +1309,7 @@ export default async function handler(req: Req, res: Res) {
             res.status(200).json({ ...view(), fee_cents: settledFee, already_cancelled: true, notification_email_sent: false });
             return;
           }
-          if (reportSubmitted(current)) {
+          if (reportSubmitted(current) || cleaningStarted(current)) {
             res.status(409).json({ requestId, ok: false, error: "report_locked" });
             return;
           }
@@ -1317,7 +1323,7 @@ export default async function handler(req: Req, res: Res) {
               res.status(503).json({ requestId, ok: false, error: "db_unreadable" });
               return;
             }
-            const fresh = cancellationForVisit(activeVisitConfirmation(journal.events), current, Date.now());
+            const fresh = cancellationForVisit(activeVisitConfirmation(journal.events), current, Date.now(), freeCancellation(current.checklist, journal.events, current.id));
             if (typeof expectedFee === "number" && fresh.feeCents > expectedFee) {
               res.status(409).json({ requestId, ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
             } else {

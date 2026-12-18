@@ -3,7 +3,7 @@ import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
 import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
-import { allRoomsSkipped, scopeReviewRooms, reportSubmitted, roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
+import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
@@ -199,6 +199,7 @@ const humanActionError = (error: unknown, recleanBy?: unknown): string => {
       return "No reminder was sent for this report yet — confirm to charge without a reminder.";
     case "no_work_completed": return "No rooms were cleaned. Keep the report on hold and contact the cleaner.";
     case "scope_review_required": return "Review the unfinished work with the client before publishing.";
+    case "cleaning_started": return "Cleaning has started. Contact the cleaner before making any changes.";
     case "report_locked":
       return "This report is locked — refresh the visit to see its current state before retrying.";
     case "invalid_link":
@@ -1020,15 +1021,11 @@ const Owner = () => {
     }
   };
 
-  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client", reason?: "no_entry" | "on_call") => {
-    const noEntry = reason === "no_entry";
-    const onCall = reason === "on_call";
-    const fee = requestedBy === "client" && !onCall ? visit.cancel_fee_cents : 0;
+  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client", noEntry = false) => {
+    const fee = requestedBy === "client" ? visit.cancel_fee_cents : 0;
     if (fee == null) return;
     const title = requestedBy === "gatehouse" ? "Gatehouse cancellation" : "Client-requested cancellation";
-    const message = onCall
-      ? "Did the client cancel during the call before the cleaner left home? Confirm the cleaner is staying home. The client will pay $0."
-      : noEntry
+    const message = noEntry
       ? "Has departure time arrived without confirmed entry? Confirm the cleaner hasn’t left. Cancel this visit for free and notify the client?"
       : requestedBy === "gatehouse"
       ? "Cancel this visit because Gatehouse cannot provide it? The client will owe nothing for this visit."
@@ -1038,7 +1035,7 @@ const Owner = () => {
     if (!(await askConfirm(title, message, "Cancel visit", true))) return;
     await runAction("Cancel visit", {
       action: "owner_cancel", booking_id: visit.booking_id,
-      cancellation_requested_by: requestedBy, expected_fee_cents: fee, ...(noEntry ? { entry_unconfirmed: true } : {}), ...(onCall ? { cancelled_on_call: true } : {}),
+      cancellation_requested_by: requestedBy, expected_fee_cents: fee, ...(noEntry ? { entry_unconfirmed: true } : {}),
     }, (result) => {
       if (result.already_cancelled) {
         setActionMsg("This visit was already cancelled. Check Activity for the cancellation details.");
@@ -1888,7 +1885,7 @@ const Owner = () => {
           const rooms = v.checklist?.rooms ?? [];
           const noWork = allRoomsSkipped(rooms);
           const workReview = scopeReviewRooms(rooms);
-          const scheduleLocked = reportSubmitted(v) || v.report_status === "sent" || !!v.report_sent_at;
+          const scheduleLocked = cleaningStarted(v) || reportSubmitted(v) || v.report_status === "sent" || !!v.report_sent_at;
           // Cabinets audit (fix 2): report photos vs the client's own
           // complaint attachments — labelled separately in the Report
           // block so a count never reads as the other kind.
@@ -2045,9 +2042,7 @@ const Owner = () => {
                     <ul className="list-disc space-y-2 pl-5">
                       <li>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave. If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
                         <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
-                          onClick={() => void cancelVisit(v, "gatehouse", "no_entry")}>Cancel for free — entry not confirmed</Button>
-                        <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
-                          onClick={() => void cancelVisit(v, "client", "on_call")}>Client cancelled on the call — no fee</Button>
+                          onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
                       </li>
                       <li>Can’t get in? Pause the visit. Contact the client. If the client hasn’t responded within {ENTRY_WAIT} of the cleaner’s first attempt to reach them at the door, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
                       <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
@@ -2332,7 +2327,7 @@ const Owner = () => {
                 {canCancel && (
                   <fieldset className="mt-3">
                     <legend className="text-sm font-medium mb-2">Cancel this visit</legend>
-                    {v.visit_confirmed && <p className="mb-2 text-sm">If the cleaner can’t come, choose “Gatehouse needs to cancel” so the client pays nothing. If the client cancelled on the call before travel, use the free option under “Entry or arrival problem?”.</p>}
+                    {v.visit_confirmed && <p className="mb-2 text-sm">If the cleaner can’t come, choose “Gatehouse needs to cancel” so the client pays nothing.</p>}
                     <div className="flex flex-wrap gap-2">
                       <Button variant="outline" size="sm" disabled={acting !== ""}
                         onClick={() => void cancelVisit(v, "gatehouse")}>Gatehouse needs to cancel</Button>
@@ -2656,7 +2651,8 @@ const Owner = () => {
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
-                      {!scheduleLocked && <Button variant="outline" size="sm" onClick={() => { syncSchedule(v, true); setScheduleEditing(true); }}>
+                      {cleaningStarted(v) && v.report_status === "draft" && <p className="font-semibold">Cleaning in progress</p>}
+                  {!scheduleLocked && <Button variant="outline" size="sm" onClick={() => { syncSchedule(v, true); setScheduleEditing(true); }}>
                         Change
                       </Button>}
                     </div>
@@ -3172,7 +3168,7 @@ const Owner = () => {
                         <span className="text-foreground">{fmtDateTimeET(e.created_at)}</span> — {e.event === "visit_cancelled" && e.detail?.requested_by === "gatehouse"
                           ? (e.detail?.entry_unconfirmed ? "Entry not confirmed before departure. Gatehouse cancelled the visit. No fee." : "Gatehouse cancelled the visit. No fee.")
                           : e.event === "visit_cancelled" && (e.detail?.requested_by === "client" || e.actor === "client")
-                            ? (e.detail?.cancelled_on_call ? "Client cancelled on the pre-departure call. No fee." : "Client requested cancellation") : EVENT_LABELS[e.event] ?? e.event}
+                            ? "Client requested cancellation" : EVENT_LABELS[e.event] ?? e.event}
                         {typeof e.detail?.note === "string" && e.detail.note ? <> — “{e.detail.note}”</> : null}
                         {Object.keys(visibleDetail).length > 0 && (
                           <details className="ml-4">

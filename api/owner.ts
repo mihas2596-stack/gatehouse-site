@@ -12,6 +12,7 @@ import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_repo
 import { dbConfigured, dbConfig, dbSelectStrict, storageSignDownload } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { isAllowedOrigin } from "./_origin.js";
+import { freeCancellation } from "../src/config/cancellation.js";
 import { cancellationForVisit } from "./visit.js";
 import { paymentBasis } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
@@ -312,7 +313,7 @@ export default async function handler(req: Req, res: Res) {
       const events = journalEvents.slice(0, 100);
       const { feeCents } = cancellationForVisit(activeVisitConfirmation(journalEvents), {
         status: visit["status"], visit_date: visit["visit_date"], window: visit["window"],
-      }, Date.now());
+      }, Date.now(), freeCancellation(visit["checklist"], journalEvents, visitId));
       // O5: opened binds to the row's current issuance, not to history.
       const openedAt = openedAtForIssuance(journalEvents, visit["cleaner_link_issuance"]);
       // O3: current failure only (a later success or a paid row clears it).

@@ -68,7 +68,6 @@ type VisitData = {
   cancel_fee?: string;
   cancelled_scope?: string;
   cancelled_by_gatehouse?: boolean;
-  cancelled_on_call?: boolean;
   access_notes?: string;
   entry?: { available: boolean; method: string | null; note: string; has_secret: boolean; expires_at: string | null } | null;
   entry_available?: boolean;
@@ -83,6 +82,7 @@ type VisitData = {
   card_confirmed?: boolean;
   report_preparing?: boolean;
   schedule_locked?: boolean;
+  cleaning_started?: boolean;
   scope_review_needed?: boolean;
   confirm_by?: string;
   error?: string;
@@ -921,6 +921,12 @@ const Visit = () => {
         setReviewedCancelFee(null);
         return true;
       }
+      if (j.error === "cleaning_started") {
+        await load();
+        setReviewedCancelFee(null);
+        setError("Cleaning has started. No changes were made. Contact Gatehouse for help.");
+        return false;
+      }
       if (j.error === "report_locked") {
         await load();
         setError("The cleaner already submitted the report. No changes were made.");
@@ -1137,7 +1143,7 @@ const Visit = () => {
               <RefreshCw className="w-4 h-4 mr-1" /> Refresh
             </Button>
             <h1 className="min-h-11 font-heading text-3xl md:text-4xl font-bold mb-3 text-left">
-              {data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
+              {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
             </h1>
             {data.state === "confirmed" && (
               <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
@@ -1158,7 +1164,7 @@ const Visit = () => {
                   </div>
                 )}
                 {bookingDetails}
-                {!isPreview && !data.report_preparing && isCleaningDay && (
+                {!isPreview && !data.cleaning_started && !data.report_preparing && isCleaningDay && (
                   <details className="mt-2 border-t border-border">
                     <summary className="cursor-pointer py-3 font-semibold">Cleaner hasn’t arrived?</summary>
                     <p>If the arrival window has passed, call us before cancelling. We’ll check with your cleaner. If they can’t come, we’ll offer a new date or cancel at no charge.</p>
@@ -1211,7 +1217,7 @@ const Visit = () => {
                 >
                   {entryEditorOpen ? "Hide entry settings" : entryReady ? "Edit entry instructions" : "Add entry instructions"}
                 </Button>
-                {!data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
+                {!data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
                 <div id="visit-entry-editor" hidden={!entryEditorOpen} className="mt-4">
                 <h3 className="font-semibold mb-3">How would you like to arrange entry?</h3>
                 {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
@@ -1357,7 +1363,6 @@ const Visit = () => {
                   ? "This visit is cancelled. Your request to stop repeat visits is recorded. Gatehouse will confirm changes to any other separately confirmed visits."
                   : data.cancelled_by_gatehouse
                     ? "Gatehouse cancelled this visit. You owe nothing for it."
-                    : data.cancelled_on_call ? "Your visit was cancelled on the call before your cleaner left. You owe nothing for it."
                     : "This visit is cancelled. Any other confirmed visits are unchanged."}{" "}
                 {data.has_card && "Your saved card stays on file for future bookings. Email us any time to have it removed."}
               </p>
@@ -1539,7 +1544,7 @@ const Visit = () => {
                 ) : (
                   <div>
                     {reviewedCancelFee > 0 && data.state === "confirmed" && !data.report_preparing && (
-                      <p className="mb-3">Cleaner can’t come? <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a> so we can reschedule or cancel at no charge. If you already cancelled on the cleaner’s call before they left, don’t cancel again here. Gatehouse will confirm your free cancellation.</p>
+                      <p className="mb-3">Cleaner can’t come? <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a> so we can reschedule or cancel at no charge.</p>
                     )}
                     <div className="space-y-2 mb-3 text-sm">
                       <label className="flex gap-2 items-start">
