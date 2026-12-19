@@ -764,7 +764,7 @@ const Cleaner = () => {
           </a>
         </div>
       )}
-      {!locked && inside && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />
+      {!locked && inside && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
       <div className="rounded-xl border border-border bg-card p-4">
         <p className="font-heading text-lg font-bold mb-2">Getting in</p>
         {(() => {
