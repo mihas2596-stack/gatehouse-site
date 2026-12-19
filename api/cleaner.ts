@@ -1,3 +1,4 @@
+import { readPriority } from "./_visit_priority.js";
 import { sendReportEmail } from "./_report_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
@@ -1484,6 +1485,13 @@ export default async function handler(req: Req, res: Res) {
       const missing = missingRooms(checklist, photos, visit.no_photo_zones);
       if (missing.length > 0) {
         return json(400, { ok: false, error: "rooms_incomplete", missing });
+      }
+      // Read the original preference from the stored scope. Neither autosaves
+      // nor a posted checklist can change it or self-certify the final review.
+      const priority = readPriority(scope.visit_priority);
+      if (priority && !scope.priority_reviewed) {
+        if (body["reviewed_priority"] !== priority) return json(409, { ok: false, error: "priority_review_required" });
+        checklist.priority_reviewed = true;
       }
       const requested = visit.lockup_on && visit.lockup_on === gateDate ? gateDate : null;
       if ((body["locked_on"] ?? null) !== requested) {

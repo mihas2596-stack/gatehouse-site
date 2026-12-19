@@ -1,3 +1,4 @@
+import { priorityNames, priorityRoom, type VisitPriority } from "../../api/_visit_priority";
 import { RoomResultCard } from "./RoomResultCard";
 import { roomResults, type ChecklistRoom } from "../../api/_room_report";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -76,6 +77,7 @@ export type ReportPhotoItem = {
 };
 
 export type ReportChecklistData = {
+  visit_priority?: VisitPriority;
   rooms: ChecklistRoom[];
   problem_note?: string;
 };
@@ -267,7 +269,9 @@ export function ReportContent({
     if (!grouped.has(key)) grouped.set(key, []);
     grouped.get(key)!.push(p);
   }
+  const priority = checklist?.visit_priority;
   const rooms = [...grouped.entries()];
+  if (priority) rooms.sort(([a], [b]) => Number(priorityRoom(priority, b)) - Number(priorityRoom(priority, a)));
   const hasPhotos = rooms.some(([, items]) => items.length > 0);
   const shown = new Set(rooms.filter(([, items]) => items.length).map(([r]) => r.toLowerCase()));
   const excluded = (excludedRooms ?? [])
@@ -304,6 +308,12 @@ export function ReportContent({
           <p className="text-sm text-muted-foreground">
             You asked us not to photograph: {excluded.join(", ")}. No photos were taken in these rooms.
           </p>
+        </div>
+      )}
+      {priority && (
+        <div className="mb-3 rounded-xl bg-sage/20 px-4 py-3 text-sage-foreground">
+          <p className="font-semibold">Your priority: {priorityNames[priority]}</p>
+          <p className="mt-1 text-sm">Your cleaner reviewed this area. See the room results below for any missed work.</p>
         </div>
       )}
       {results.size > 0 && <h3 className="mb-3 font-semibold">Room results</h3>}

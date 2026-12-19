@@ -1,3 +1,4 @@
+import { priorityNames, readPriority, visitPriorities, type VisitPriority } from "../../api/_visit_priority";
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
 import { requestJson } from "@/lib/requestJson";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
@@ -13,6 +14,7 @@ import { Home, Search, Package } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import {
   calcPrice,
+  kitchenAlternative,
   globalTestCutActive,
   priceBreakdown,
   scaleTestPrice,
@@ -52,6 +54,7 @@ const PHOTO_CONSENT_SUB = `${PHOTO_RETENTION_SUMMARY} ${PHOTO_PUBLICATION_PERMIS
 const PHOTO_CONSENT_TEXT = `${PHOTO_CONSENT_MAIN} ${PHOTO_CONSENT_SUB}`;
 
 type QuoteDraft = {
+  visitPriority?: VisitPriority;
   savedAt: number;
   zip: string;
   bedrooms: number;
@@ -180,6 +183,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     const d = new Date(`${iso}T12:00:00`);
     return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   };
+  const [visitPriority, setVisitPriority] = useState(() => readPriority(draft.visitPriority));
   const [insideOven, setInsideOven] = useState(draft.addons?.insideOven ?? false);
   const [insideFridge, setInsideFridge] = useState(draft.addons?.insideFridge ?? false);
   const [insideCabinets, setInsideCabinets] = useState(draft.addons?.insideCabinets ?? false);
@@ -273,6 +277,19 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const isLargeHome = tier === null;
   const canProceed = zipInArea;
   const showPrice = zipInArea && tier !== null;
+  const alternative = showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
+  const pricePanel = useRef<HTMLDivElement>(null);
+  const switchPackage = () => {
+    if (!alternative) return;
+    // A prior recurring selection must not become active when leaving Deep.
+    setFrequency("onetime");
+    setRemovedExtras(null);
+    setInsideOven(alternative.extras.insideOven);
+    setInsideFridge(alternative.extras.insideFridge);
+    setInsideCabinets(alternative.extras.insideCabinets);
+    setService(alternative.service);
+    requestAnimationFrame(() => pricePanel.current?.focus({ preventScroll: true }));
+  };
 
   // ---- Booking request form ----
   const { toast } = useToast();
@@ -328,7 +345,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     if (!draftKey) return;
     const current: QuoteDraft = {
       savedAt: Date.now(),
-      zip, bedrooms, fullBaths, halfBaths, frequency, service, addons,
+      zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority,
       step,
       contact: {
         name: booking.name, email: booking.email, phone: booking.phone,
@@ -338,7 +355,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     try {
       sessionStorage.setItem(draftKey, JSON.stringify(current));
     } catch { /* A browser that blocks storage can still request a visit. */ }
-  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, step, booking]);
+  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority, step, booking]);
   // Extras start collapsed so the price form stays short; the summary
   // line always shows what is selected, even while collapsed.
   const [extrasOpen, setExtrasOpen] = useState(false);
@@ -599,6 +616,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         // price is never trusted for the signed booking token.
         frequency: isRecurring ? "every2weeks" : "onetime",
         service_key: service,
+        ...(!isLargeHome && visitPriority ? { visit_priority: visitPriority } : {}),
         addons: { insideOven, insideFridge, insideCabinets, interiorWindows, pets },
         recurring: isRecurring && breakdown ? String(breakdown.recurring_total) : "",
         test_token: testMode ? testToken : undefined,
@@ -973,7 +991,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             </div>
 
             {/* Result */}
-            {!zipOutOfArea && <div className="mt-1 rounded-xl bg-background p-3 text-center sm:p-5" role="region" aria-label="Your price" aria-live="polite">
+            {!zipOutOfArea && <div ref={pricePanel} tabIndex={-1} className="mt-1 rounded-xl bg-background p-3 text-center sm:p-5" role="region" aria-label="Your price" aria-live="polite">
               <div className={zipInArea ? "grid items-center gap-2 sm:grid-cols-2 sm:gap-x-6 sm:text-left" : ""}>
                 <div>
                   <div className={showPrice && !isRecurring ? "max-sm:grid max-sm:grid-cols-2 max-sm:items-center" : ""}>
@@ -1027,6 +1045,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   )}
 
                   {showPrice && capNote}
+              {alternative && (
+                <div className="mt-3 rounded-xl bg-sage/20 px-3 pt-3 text-left text-sage-foreground">
+                  <p className="font-semibold">You could save {fmt$(alternative.saving)}</p>
+                  <p className="mt-1 text-sm">
+                    {alternative.service === "deep" ? "Deep cleaning" : "Standard with all three extras"} costs {fmt$(alternative.price)} for this visit, including the inside of the oven, fridge and cabinets.
+                  </p>
+                  <button type="button" onClick={switchPackage} className="min-h-11 text-left font-semibold underline underline-offset-4">
+                    {alternative.service === "deep" ? "Switch to Deep Clean" : "Switch to Standard + extras"}
+                  </button>
+                </div>
+              )}
 
                 </div>
                 {zipInArea && <div>
@@ -1166,6 +1195,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                   </details>
                 </div>
+                {!isLargeHome && (
+                  <div className="min-w-0 sm:col-span-2">
+                    <label htmlFor="b-priority" className="mb-1.5 block text-base font-medium">What matters most to you? (optional)</label>
+                    <select id="b-priority" value={visitPriority ?? ""} onChange={e => setVisitPriority(readPriority(e.target.value))}
+                      aria-describedby="priority-hint" className="w-full min-h-12 rounded-lg border border-input bg-background px-3 py-2 text-base focus-visible:ring-2 focus-visible:ring-ring">
+                      <option value="">No special preference</option>
+                      {visitPriorities.map(key => <option key={key} value={key}>{priorityNames[key]}</option>)}
+                    </select>
+                    <p id="priority-hint" className="mt-1.5 text-sm text-muted-foreground">Your cleaner will double-check this area for this visit. Same checklist, same price.</p>
+                  </div>
+                )}
                 <p className="text-sm text-muted-foreground sm:col-span-2">Add entry, parking and pet details on your private visit page after confirmation.</p>
               </div>
               <h2 className="mt-4 border-t border-border pt-3 font-heading text-xl font-bold mb-2">Your private photo report</h2>
@@ -1237,6 +1277,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   <div className="min-w-0">
                     <p className="text-base font-semibold">{serviceAndFrequency}</p>
                     <p className="text-base leading-snug">{homeSummary} · ZIP {zip}</p>
+                    {!isLargeHome && visitPriority && <p className="mt-1">Your priority: <strong>{priorityNames[visitPriority]}</strong></p>}
                     {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-base leading-snug">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
                     <p className="mt-1 text-base leading-snug">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="min-h-11 text-left underline" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
                   </div>

@@ -1,3 +1,4 @@
+import type { VisitPriority } from "./_visit_priority.js";
 import { photoBlocked } from "./_photo_policy.js";
 
 export const roomResults = { complete: "Complete", partial: "Partially complete", skipped: "Skipped" } as const;
@@ -12,6 +13,8 @@ export type ChecklistRoom = {
 };
 export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_skipped"; note: string; decision?: string };
 export type Checklist = {
+  visit_priority?: VisitPriority;
+  priority_reviewed?: boolean;
   rooms: ChecklistRoom[];
   problem_note?: string;
   free_cancellation?: boolean; // Set by the server only on new requests.

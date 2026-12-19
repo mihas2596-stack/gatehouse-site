@@ -1,3 +1,4 @@
+import { priorityNames } from "../../api/_visit_priority";
 import { ENTRY_CALL_LEAD, ENTRY_WAIT } from "@/config/entry";
 import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
@@ -2033,6 +2034,7 @@ const Owner = () => {
                   </div>
                 </div>
                 <p className="mt-1">{v.service ?? "Cleaning"} · <strong>{money(v.amount_cents)}</strong></p>
+                {v.checklist?.visit_priority && <p className="mt-1 font-semibold text-sage-foreground">Client priority: {priorityNames[v.checklist.visit_priority]}{v.checklist.priority_reviewed && " · Reviewed by cleaner"}</p>}
                 <dl className="my-3 space-y-3">
                   <div className="rounded-lg bg-muted px-3 py-2">
                     <dt className="flex items-center gap-2 text-sm font-medium"><MapPin size={16} aria-hidden="true" />Service address</dt>

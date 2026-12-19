@@ -1,3 +1,4 @@
+import { priorityNames, readPriority, type VisitPriority } from "../../api/_visit_priority";
 import { CLEANER_CALL, CLEANER_NO_ENTRY, CLEANER_WAIT } from "@/config/entry";
 import { SMS_CLEANER, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { resolveLinkToken } from "@/lib/tokenStrip";
@@ -127,6 +128,10 @@ const Cleaner = () => {
   // MB-05/MB-32: a submit that hits 409 checklist_stale sets this —
   // the stale banner (with its Reload button) then shows by the
   // submit error too, not only by the autosave status line.
+  const [reviewedPriority, setReviewedPriority] = useState<VisitPriority>();
+  const priority = readPriority(checklist.visit_priority);
+  const checkPriority = priority && !checklist.priority_reviewed ? priority : undefined;
+  const needsPriorityReview = !!checkPriority && reviewedPriority !== checkPriority;
   const [lockedOn, setLockedOn] = useState<string | null>(null);
   const [submitStale, setSubmitStale] = useState(false);
   // MB-30: the photo waiting for the owner-style in-page delete
@@ -211,6 +216,7 @@ const Cleaner = () => {
       // an edit must not replace the cleaner's newer local checklist.
       if (!staleRef.current && !saver.isDirty() && saver.revision() === startedAtRevision && revisionBeforeLoad === revisionRef.current) {
         setLockedOn(null);
+        setReviewedPriority(undefined);
         revisionRef.current = j.checklist_revision ?? null;
         setChecklist(j.checklist ?? { rooms: [] });
       }
@@ -251,7 +257,10 @@ const Cleaner = () => {
 
   const saveChecklist = useCallback(
     (next: Checklist, room?: string) => {
-      if (room) unsavedRooms.current.add(room);
+      if (room) {
+        unsavedRooms.current.add(room);
+        setReviewedPriority(undefined);
+      }
       setChecklist(next);
       saver.schedule(next);
     },
@@ -448,6 +457,7 @@ const Cleaner = () => {
       return;
     }
     if (sending.current) return;
+    if (needsPriorityReview) return;
     if (allRoomsSkipped(checklist.rooms)) {
       setSubmitError("No rooms were cleaned. Call Gatehouse. Do not send a completion report.");
       return;
@@ -484,6 +494,7 @@ const Cleaner = () => {
       const r = await post({
         action: "submit",
         ...(lockedOn ? { locked_on: lockedOn } : {}),
+        ...(checkPriority ? { reviewed_priority: reviewedPriority } : {}),
         checklist,
         // MB-05: echo the loaded revision, like every save.
         ...(revisionRef.current ? { checklist_revision: revisionRef.current } : {}),
@@ -492,6 +503,12 @@ const Cleaner = () => {
         setData((d) => d ? { ...d, editable: false, report_status: r.published ? "sent" : "submitted",
           report_bounced: Boolean(r.published && (!r.email_sent || r.delivery_unconfirmed)), report_held: r.held === true } : d);
         await load();
+        return;
+      }
+      if (r.error === "priority_review_required") {
+        setReviewedPriority(undefined);
+        setSubmitStale(true);
+        setSubmitError("Reload the visit and check the client’s priority before sending.");
         return;
       }
       if (r.error === "lockup_changed") {
@@ -865,6 +882,11 @@ const Cleaner = () => {
             </>
           )}
           {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with the client before you go."}</p>}
+          {checkPriority && !locked && (
+            <p className="rounded-lg bg-sage/20 px-3 py-2 text-sage-foreground">
+              <strong>Client priority: {priorityNames[checkPriority]}.</strong> Double-check this area before you leave. Follow the full checklist and photo restrictions.
+            </p>
+          )}
           {inside && v.entry?.note && <p className="break-words"><strong>Entry note:</strong> {v.entry.note}</p>}
           {v.client_notes && (
             <p className="text-base"><span className="font-semibold">Customer notes:</span> {v.client_notes}</p>
@@ -1122,6 +1144,14 @@ const Cleaner = () => {
             )}
             <div className="mt-4 rounded-xl border bg-card p-4" role="status">
               <h2 className="font-heading text-xl font-bold">3. Finish your job</h2>
+              {checkPriority && !noWork && (
+                <label className="my-3 flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border p-3 font-semibold">
+                  <input type="checkbox" className="h-6 w-6 shrink-0"
+                    disabled={busy || isFutureVisit || !allRoomsReady || waitingForOwner}
+                    checked={!needsPriorityReview} onChange={e => setReviewedPriority(e.target.checked ? checkPriority : undefined)} />
+                  I reviewed the client’s priority ({priorityNames[checkPriority]}) and noted any missed work.
+                </label>
+              )}
               {v.lockup_on ? (
                 <div className="my-3 space-y-2">
                   <p>Take your supplies outside, lock up as agreed and check the door. If you can’t lock up, contact the client and Gatehouse right away.</p>
@@ -1137,11 +1167,11 @@ const Cleaner = () => {
               {noWork && <p role="alert">No rooms were cleaned. Don’t send a completion report. <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse</a> to arrange the next step.</p>}
                 {!noWork && waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>{scopeReview ? "Gatehouse will review the unfinished work before the client gets this report." : "Ready to send. The client will get a private report link by email."}</p>}
+              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>{scopeReview ? "Gatehouse will review the unfinished work before the client gets this report." : "Ready to send. The client will get a private report link by email."}</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || needsLockup || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
                 ? "Sending report…"
                 : isFutureVisit
@@ -1159,6 +1189,7 @@ const Cleaner = () => {
                           ? "Finish & send report"
                           : !allRoomsReady
                             ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
+                            : needsPriorityReview ? "Check the client’s priority"
                             : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">

@@ -5,6 +5,7 @@ import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
 import { ArrowDownRight, Check } from "lucide-react";
 import ReportShowcase, { bedroomPreview } from "@/components/ReportShowcase";
+import AskNick from "@/components/AskNick";
 import ownerPortrait from "@/assets/nik-founder.jpeg";
 import heroImage from "@/assets/hero-real-bedroom.webp";
 
@@ -96,9 +97,12 @@ const Index = () => {
           <p className="mx-auto mt-3 max-w-md text-balance text-lg leading-relaxed text-foreground md:mx-0 md:mt-5">
             One-time, recurring, and deep cleaning. Review your private photo report room by room.
           </p>
-          <Button asChild variant="hero" size="lg" className="mt-4 min-h-12 w-full rounded-full px-8 sm:w-auto md:mt-6">
-            <Link to="/quote" data-main-cta>See My Price</Link>
-          </Button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 md:mt-6 md:justify-start">
+            <Button asChild variant="hero" size="lg" className="min-h-12 flex-1 rounded-full px-3 sm:flex-none sm:px-8">
+              <Link to="/quote" data-main-cta>See My Price</Link>
+            </Button>
+            <AskNick />
+          </div>
           <p className="mt-2 text-sm text-muted-foreground">No email or card needed to see your price.</p>
         </div>
         <figure id="work-photo" className="mx-auto w-full max-w-lg scroll-mt-24 rounded-2xl bg-card shadow-warm ring-1 ring-border/70 md:max-w-none">

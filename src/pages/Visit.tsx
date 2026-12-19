@@ -1,3 +1,4 @@
+import { priorityNames, type VisitPriority } from "../../api/_visit_priority";
 import { photoBlocked, unrecognizedZone, zoneParts } from "@/lib/photoPolicy";
 import { SameCleanerRequest } from "@/components/SameCleanerRequest";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
@@ -59,6 +60,7 @@ type VisitData = {
   // The rooms this visit covers — the same list the cleaner checklist
   // and the owner report show (from the stored work scope).
   rooms?: string[];
+  visit_priority?: VisitPriority;
   alt_dates?: string[];
   proposed_date?: string;
   proposed_pending?: boolean;
@@ -1019,6 +1021,7 @@ const Visit = () => {
   // and the owner report show. A visit booked before the work scope
   // was stored has none, so the row is omitted.
   if (data?.rooms?.length) rows.push(["Rooms we'll clean", data.rooms.join(", ")]);
+  if (data?.visit_priority) rows.push(["Your priority", priorityNames[data.visit_priority]]);
   // The confirmed schedule is prominent above preparation, with no
   // duplicate date/window in the lower service and payment details.
   if (data?.state !== "confirmed") {
