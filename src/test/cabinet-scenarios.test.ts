@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { publishedPhotos } from "@/config/workPhotos";
 import bookingAction from "../../api/booking-action";
 import ownerHandler from "../../api/owner";
 import cleanerHandler from "../../api/cleaner";
@@ -1394,6 +1395,27 @@ describe("mobile visit through the real handlers", () => {
       expect(new URL(page.url()).pathname).toBe("/gallery");
       expect(await page.locator('link[rel="canonical"]').getAttribute("href")).toBe("https://www.gatehousehomecleaning.com/gallery");
       expect(await page.locator('main img[src*="hero-real-bedroom"]').count()).toBe(0);
+      const gallery = page.getByRole("list", { name: "Cleaning photos" });
+      await gallery.getByRole("button").first().click();
+      const viewer = page.getByRole("dialog");
+      await viewer.getByRole("button", { name: "Before", exact: true }).click();
+      await viewer.locator("img").evaluate((img: HTMLImageElement) => img.decode());
+      expect(await viewer.locator("img").getAttribute("src")).toBe(publishedPhotos[0].before![0].src);
+      await viewer.getByRole("button", { name: "Next photo" }).click();
+      expect(await viewer.locator("img").getAttribute("src")).toBe(publishedPhotos[1].src);
+      await viewer.getByRole("button", { name: "Close", exact: true }).click();
+      await viewer.waitFor({ state: "hidden" });
+      const urls = publishedPhotos.flatMap(p => [p.src, ...(p.before ?? []).map(b => b.src)]);
+      const loaded = await page.evaluate(async paths => {
+        const checks = await Promise.all(paths.map(async path => {
+          const img = new Image();
+          img.src = path;
+          await img.decode();
+          return img.naturalWidth > 0 && img.naturalHeight > 0;
+        }));
+        return checks.filter(Boolean).length;
+      }, urls);
+      expect(loaded).toBe(urls.length);
       await page.getByRole("link", { name: "View a sample photo report" }).click();
       await page.getByText("SAMPLE — DEMO ONLY").waitFor();
       await page.getByText(/AI illustration for this demo/).waitFor();
