@@ -12,7 +12,7 @@ export default function AskNick() {
   const option = "flex min-h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 py-2 font-semibold text-primary hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
   return (
     <Dialog>
-      <DialogTrigger className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-full border border-sage-foreground/30 bg-card px-3 text-base font-semibold text-sage-foreground hover:bg-sage/20 focus-visible:ring-2 focus-visible:ring-ring sm:px-4 xl:fixed xl:bottom-6 xl:right-6 xl:z-30 xl:shadow-warm">
+      <DialogTrigger className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-full border border-sage-foreground/30 bg-card px-3 text-base font-semibold text-sage-foreground hover:bg-sage/20 focus-visible:ring-2 focus-visible:ring-ring sm:px-4">
         <MessageCircle aria-hidden="true" size={18} />Ask Nick
       </DialogTrigger>
       <DialogPortal>
@@ -27,7 +27,7 @@ export default function AskNick() {
             <a href={NICK_SMS} className="flex min-h-12 items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring">
               <MessageCircle size={18} aria-hidden="true" />Text Nick
             </a>
-            <p className="mb-1 text-center text-sm text-muted-foreground">Opens your messaging app. On a computer? Text (770) 525-8599 from your phone.</p>
+            <p className="mb-1 text-center text-sm text-muted-foreground">Opens your messaging app. You can also text (770) 525-8599 from your phone.</p>
             <a href="tel:+17705258599" className={option}><Phone size={18} aria-hidden="true" />Call Nick</a>
             <Link to="/contact" className={option}><Mail size={18} aria-hidden="true" />Send a message</Link>
             <p className="text-center text-sm text-muted-foreground">For website messages, I’ll reply by email within one business day.</p>

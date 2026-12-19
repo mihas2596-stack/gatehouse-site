@@ -7,6 +7,7 @@ import reportHandler from "../../api/report";
 import visitHandler from "../../api/visit";
 import cardStatusHandler from "../../api/card-status";
 import checkoutHandler from "../../api/create-checkout-session";
+import quoteHandler from "../../api/send-contact-email";
 import { signBooking } from "../../api/create-checkout-session";
 import { mintCleanerLinkV2 } from "../../api/_cleaner_link";
 import { hashToken } from "../../api/_db";
@@ -303,8 +304,9 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
         return res(201, access);
       }
       if (table === "gh_visits") {
-        rows.push(body);
-        return res(201, [body]);
+        const saved = { id: ROW_ID, created_at: new Date().toISOString(), ...body };
+        rows.push(saved);
+        return res(201, [saved]);
       }
       return res(201, [body]);
     }
@@ -632,6 +634,30 @@ describe("full cabinet chain", () => {
       expect(result.body.error).toBe("confirmed_window_required");
     }
     expect(rows[0].status).toBe("requested");
+  });
+
+  it("pins one valid priority alongside the server price on the original booking only", async () => {
+    const submit = (priority: string) => call(quoteHandler, {
+      method: "POST", headers: { origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": "192.0.2.191" },
+      body: {
+        source: "quote", request_id: "385a71cd-84dd-4311-91e4-ccbcba052230",
+        name: "Test Client", email: EMAIL, phone: "7705550100", address: "123 Example St", city: "Suwanee",
+        state: "GA", zip: "30024", date: nyDate(2), terms_consent: true, photo_consent: true, terms_version: "2026-12-18",
+        service: "Deep", service_key: "deep", frequency: "onetime", bedrooms: "3", bathrooms: "2", full_baths: "2", half_baths: "0",
+        price: "329", reviewed_price_cents: 32900, addons: { insideOven: true, insideFridge: true, insideCabinets: true },
+        visit_priority: priority,
+      },
+    });
+    expect((await submit("not-a-priority")).code).toBe(400);
+    expect(rows).toHaveLength(0);
+    const first = await submit("bathrooms");
+    expect({ code: first.code, error: first.body.error }).toMatchObject({ code: 200 });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ amount_cents: 32900, checklist: { free_cancellation: true, visit_priority: "bathrooms" } });
+    expect((await submit("floors")).code).toBe(200);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].checklist).toMatchObject({ visit_priority: "bathrooms" });
+    expect(piCalls).toHaveLength(0);
   });
 
   it("keeps the client priority through autosave and requires the correct review before publishing", async () => {
@@ -1351,6 +1377,48 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("opens Nick’s SMS link without sending and carries only the chosen priority through the quote", async () => {
+    const { browser, page, origin } = await mobileWorld();
+    const requests: Row[] = [];
+    try {
+      await page.route("**/api/send-contact-email", route => {
+        requests.push(route.request().postDataJSON());
+        return route.fulfill({ json: { ok: true, created: true, bt: bt(), server_first: "329" } });
+      });
+      await page.goto(origin + "/");
+      for (const width of [320, 390, 430, 820, 1440]) {
+        await page.setViewportSize({ width, height: width < 390 ? 640 : 900 });
+        await page.getByRole("button", { name: "Ask Nick", exact: true }).click();
+        const panel = page.getByRole("dialog");
+        expect(await panel.getByRole("link", { name: "Text Nick" }).getAttribute("href")).toBe("sms:+17705258599");
+        expect(await panel.getByRole("link", { name: "Send a message" }).getAttribute("href")).toBe("/contact");
+        expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await panel.waitFor({ state: "detached" });
+      }
+      expect(requests).toHaveLength(0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator(".hero-section a[data-main-cta]").click();
+      await page.locator("#q-zip").fill("30024");
+      await page.getByRole("button", { name: /Add extras/ }).click();
+      for (const extra of ["oven", "fridge", "cabinets"]) await page.locator("#q-addon-" + extra).check();
+      await page.getByRole("button", { name: "Switch to Deep Clean" }).click();
+      await page.getByRole("button", { name: "Choose a date" }).click();
+      await page.locator("#b-priority").selectOption("kitchen");
+      for (const [id, value] of Object.entries({ date: nyDate(3), name: "Casey Client", email: EMAIL, phone: "7705550100", address: "123 Example St", city: "Suwanee" })) {
+        await page.locator("#b-" + id).fill(value);
+      }
+      await page.locator("#b-photo").check();
+      await page.locator("#b-terms").check();
+      await page.getByRole("button", { name: "Send request" }).click();
+      await page.getByRole("button", { name: "Save my card with Stripe" }).waitFor();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ service_key: "deep", frequency: "onetime", reviewed_price_cents: 32900, visit_priority: "kitchen", sms_consent: false });
+      expect(piCalls).toHaveLength(0);
+      expect(resendSubjects).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("keeps a private priority first in the report and requires a cleaner review on a phone", async () => {
     const ct = confirmedWorld();
     rows[0].checklist = { ...checklist(), visit_priority: "bathrooms" };

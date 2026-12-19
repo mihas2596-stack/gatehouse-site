@@ -21,7 +21,7 @@ export const CITIES: City[] = [
     title: "House Cleaning in Sugar Hill, GA — One-Time and Every-Other-Week Visits | Gatehouse Home Cleaning",
     description: "One-time and every-other-week house cleaning in Sugar Hill, GA. See your price online, then request a date. We confirm each visit with you — single-family homes, two-story houses and townhomes.",
     sections: [
-      { heading: "Homes in Sugar Hill", text: "Sugar Hill sits at the northern edge of Gwinnett County. Most homes here are single-family houses, many with two stories, several bedrooms and bathrooms, and open living areas — so the price follows bedrooms and full bathrooms, and a larger home costs more than a smaller one. Request a date online. We’ll confirm availability by email and agree on an arrival window with you." },
+      { heading: "Homes in Sugar Hill", text: "Sugar Hill sits at the northern edge of Gwinnett County. Most homes here are single-family houses, many with two stories, several bedrooms and bathrooms, and open living areas — so the price follows bedrooms and full bathrooms, and a larger home costs more than a smaller one. Request a date online, and we’ll agree on an arrival window with you by email." },
     ],
   },
   {
@@ -30,7 +30,7 @@ export const CITIES: City[] = [
     title: "House Cleaning in Suwanee, GA — One-Time, Deep & Every-Other-Week Cleans | Gatehouse Home Cleaning",
     description: "One-time and every-other-week house cleaning in Suwanee, GA. See your price online, then request a date. Town Center neighborhoods and the streets toward Lawrenceville-Suwanee Road — we confirm each visit with you.",
     sections: [
-      { heading: "Homes in Suwanee", text: "Suwanee is a suburb built around Town Center, with neighborhoods spreading east toward Lawrenceville-Suwanee Road. Homes here mix single-family houses with townhomes, many with two or three floors, so stairs, railings and hallway floors are part of every visit. Request a date for a one-time or every-other-week visit. We’ll agree on an arrival window with you by email." },
+      { heading: "Homes in Suwanee", text: "Suwanee is a suburb built around Town Center, with neighborhoods spreading east toward Lawrenceville-Suwanee Road. Homes here mix single-family houses with townhomes, many with two or three floors, so stairs, railings and hallway floors are part of every visit. For one-time and every-other-week visits, request a date online and we’ll arrange the arrival window by email." },
     ],
   },
   {
@@ -66,7 +66,7 @@ export const CITIES: City[] = [
     title: "House Cleaning in Alpharetta, GA — One-Time and Every-Other-Week Cleans, Avalon to Windward | Gatehouse Home Cleaning",
     description: "One-time and every-other-week house cleaning in Alpharetta, GA. See your price online, then request a date. Townhomes near Avalon and family homes toward Windward — we confirm each visit with you.",
     sections: [
-      { heading: "Homes in Alpharetta", text: "Alpharetta is part of our North Atlanta service area, with a mix of new mixed-use developments near Avalon and established residential streets spreading out toward Windward. Houses here range from compact townhomes to large family homes, and both fit the same simple pricing model: bedrooms, full bathrooms, cleaning type, frequency and add-ons. Request a date online. We’ll confirm availability by email and agree on an arrival window with you." },
+      { heading: "Homes in Alpharetta", text: "Alpharetta is part of our North Atlanta service area, with a mix of new mixed-use developments near Avalon and established residential streets spreading out toward Windward. Houses here range from compact townhomes to large family homes, and both fit the same simple pricing model: bedrooms, full bathrooms, cleaning type, frequency and add-ons. Request a date online, and we’ll agree on an arrival window with you by email." },
     ],
   },
   {
