@@ -3,25 +3,20 @@ import { useState } from "react";
 import { ThumbsUp, Flag, RotateCcw, ChevronDown, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RoomResultCard } from "./RoomResultCard";
-import bedroomPhoto from "@/assets/hero-real-bedroom.webp";
+import kitchenIllustration from "@/assets/hero-kitchen.webp";
 
 type DemoState = "idle" | "approved" | "draft" | "issue";
 
 
-// Reuse only the already published bedroom photo. Its floor/baseboard
-// detail is a crop of the same image, not another room or another clean.
-// The room results and reasons are illustrative, not records of that visit.
-export const bedroomPreview = ["Surfaces dusted", "Bed neatly made"];
-
+// The sample uses only the labeled illustration. No client photos are bundled.
 const reportRooms = [
-  { name: "Bedroom", result: "complete" },
-  { name: "Kitchen", result: "partial", skip_reason: "We couldn’t reach the counter behind the microwave." },
+  { name: "Kitchen", result: "complete" },
+  { name: "Bedroom", result: "partial", skip_reason: "We couldn’t reach behind the dresser." },
   { name: "Bathroom", result: "skipped", skip_reason: "You asked us to leave this room closed." },
 ] as const;
 
 /**
- * Compact sample report: one room preview + an explicit "View sample
- * report" action. The full demo opens on demand — it is marked Sample/Demo
+ * The sample opens from the homepage. It is marked Sample/Demo
  * throughout, and its buttons are labeled demo actions that send nothing.
  */
 const ReportShowcase = ({ onClose }: { onClose?: () => void }) => {
@@ -59,10 +54,10 @@ const ReportShowcase = ({ onClose }: { onClose?: () => void }) => {
               <RoomResultCard room={reportRooms[0]}>
                 <figure className="mt-3">
                   <div className="aspect-[4/3] overflow-hidden rounded-lg">
-                    <img src={bedroomPhoto} alt="Bedroom floor and baseboard — detail from the homepage photo" loading="lazy"
-                      className="h-full w-full origin-[100%_70%] scale-[1.6] object-cover object-right" />
+                    <img src={kitchenIllustration} alt="Illustration of the kitchen sink and counter" loading="lazy"
+                      className="h-full w-full origin-[45%_70%] scale-[1.35] object-cover" />
                   </div>
-                  <figcaption className="mt-2 text-sm text-muted-foreground">Floor and baseboard detail from our homepage photo.</figcaption>
+                  <figcaption className="mt-2 text-sm text-muted-foreground">AI illustration for this demo. Your report will show photos from your visit.</figcaption>
                 </figure>
               </RoomResultCard>
               {expanded && reportRooms.slice(1).map(room => <RoomResultCard key={room.name} room={room} />)}

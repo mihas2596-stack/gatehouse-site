@@ -16,6 +16,7 @@ import Index from "./pages/Index";
 import Services from "./pages/Services";
 import About from "./pages/About";
 import Areas from "./pages/Areas";
+import Gallery from "./pages/Gallery";
 import Contact from "./pages/Contact";
 import Quote from "./pages/Quote";
 import WhatsIncluded from "./pages/WhatsIncluded";
@@ -67,7 +68,7 @@ const App = () => (
             <Route path="/about" element={<About />} />
             <Route path="/founding" element={<Navigate to="/quote" replace />} />
             <Route path="/reviews" element={<Navigate to="/about#customer-reviews" replace />} />
-            <Route path="/gallery" element={<Navigate to="/#work-photo" replace />} />
+            <Route path="/gallery" element={<Gallery />} />
             <Route path="/areas" element={<Areas />} />
             <Route path="/areas/:city" element={<CityPage />} />
             <Route path="/contact" element={<Contact />} />

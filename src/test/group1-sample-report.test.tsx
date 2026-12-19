@@ -1,22 +1,21 @@
-// The sample is illustrative. It reuses the public bedroom photo and
-// must never invent another room photo or a record of the pictured visit.
+// The demo must never use private home photos or present a mock visit as an actual clean.
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import ReportShowcase from "@/components/ReportShowcase";
-import bedroomPhoto from "@/assets/hero-real-bedroom.webp";
+import kitchenIllustration from "@/assets/hero-kitchen.webp";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("sample report copy (group 1d)", () => {
   it("says the sample is complete instead of pointing at missing photos", () => {
     render(<ReportShowcase />);
-    // Kitchen and Bathroom (the rooms without a photo) render after expanding.
+    // Bedroom and Bathroom (the rooms without a photo) render after expanding.
     fireEvent.click(screen.getByRole("button", { name: /Show all rooms/ }));
     expect(screen.getAllByRole("article")).toHaveLength(3);
-    expect(within(screen.getByRole("article", { name: "Bedroom" })).getByText("Complete")).toBeVisible();
-    const kitchen = within(screen.getByRole("article", { name: "Kitchen" }));
-    expect(kitchen.getByText("Partially complete")).toBeVisible();
-    expect(kitchen.getByText(/counter behind the microwave/)).toBeVisible();
+    expect(within(screen.getByRole("article", { name: "Kitchen" })).getByText("Complete")).toBeVisible();
+    const bedroom = within(screen.getByRole("article", { name: "Bedroom" }));
+    expect(bedroom.getByText("Partially complete")).toBeVisible();
+    expect(bedroom.getByText(/behind the dresser/)).toBeVisible();
     const bathroom = within(screen.getByRole("article", { name: "Bathroom" }));
     expect(bathroom.getByText("Skipped")).toBeVisible();
     expect(bathroom.getByText(/leave this room closed/)).toBeVisible();
@@ -25,18 +24,18 @@ describe("sample report copy (group 1d)", () => {
     expect(screen.queryByText(/hidden/i)).not.toBeInTheDocument();
   });
 
-  it("identifies the bedroom detail and separates example results from the pictured visit", () => {
+  it("labels the illustration and separates sample results from real visits", () => {
     render(<ReportShowcase />);
-    const detail = screen.getByRole("img", { name: "Bedroom floor and baseboard — detail from the homepage photo" });
-    expect(detail).toHaveAttribute("src", bedroomPhoto);
-    expect(screen.getByText("Floor and baseboard detail from our homepage photo.")).toBeVisible();
+    const detail = screen.getByRole("img", { name: "Illustration of the kitchen sink and counter" });
+    expect(detail).toHaveAttribute("src", kitchenIllustration);
+    expect(screen.getByText("AI illustration for this demo. Your report will show photos from your visit.")).toBeVisible();
     expect(screen.getByText("SAMPLE — DEMO ONLY")).toBeVisible();
-    const example = screen.getByRole("article", { name: "Bedroom" });
+    const example = screen.getByRole("article", { name: "Kitchen" });
     expect(example).toContainElement(detail);
     expect(within(example).getByText("Complete")).toBeVisible();
     expect(screen.getByText(/These are example results/)).toBeVisible();
     expect(screen.queryByText(/Example checklist|Not done/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("article", { name: "Kitchen" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "Bedroom" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Sample note|left as shown/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Show all rooms/ }));
     expect(screen.getAllByRole("img")).toHaveLength(1);

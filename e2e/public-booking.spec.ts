@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 for (const width of [320, 390, 768, 1440]) {
   test(`public routes fit a ${width}px viewport`, async ({ browser }) => {
-    for (const path of ["/", "/services", "/whats-included", "/faq", "/areas", "/quote", "/terms", "/privacy", "/thank-you", "/save-card", "/about", "/contact", "/missing-page"]) {
-      // Fresh context per route: reusing one renderer across 13 full
+    for (const path of ["/", "/services", "/whats-included", "/faq", "/areas", "/quote", "/terms", "/privacy", "/thank-you", "/save-card", "/about", "/gallery", "/contact", "/missing-page"]) {
+      // Fresh context per route: reusing one renderer across all full
       // navigations OOM-crashes Chromium in memory-constrained sandboxes.
       const context = await browser.newContext({ viewport: { width, height: 900 } });
       const page = await context.newPage();
