@@ -1502,18 +1502,36 @@ describe("mobile visit through the real handlers", () => {
 
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows free cancellation terms and switches to work in progress only after entry", async () => {
     const ct = confirmedWorld();
-    rows[0].checklist = { ...checklist(), free_cancellation: true };
-    const { browser, page, origin } = await mobileWorld();
+    rows[0].checklist = { ...checklist(), free_cancellation: true, visit_priority: "bathrooms" };
+    const { browser, context, page, origin } = await mobileWorld();
     try {
+      await context.clock.install();
+      const client = await context.newPage();
+      client.setDefaultTimeout(10000);
+      await client.goto(origin + "/visit?bt=" + bt());
+      await client.getByRole("heading", { name: "Visit confirmed" }).waitFor();
       await page.goto(origin + "/terms");
       await page.getByText(/cancel for free any time before cleaning starts/).first().waitFor();
       expect(await page.getByText(/\$25\b/).count()).toBe(0);
       await page.goto(origin + "/cleaner?ct=" + ct);
       await page.getByRole("button", { name: "Start cleaning", exact: true }).click();
       await page.getByRole("heading", { name: "2. Clean each room" }).waitFor();
+      await page.getByText(/Client priority: Bathrooms/).waitFor();
+      await context.clock.fastForward(46_000);
+      await client.getByRole("heading", { name: "Cleaning in progress" }).waitFor();
+      expect(await client.getByRole("button", { name: /Cancel/i }).count()).toBe(0);
       await page.goto(origin + "/visit?bt=" + bt());
       await page.getByRole("heading", { name: "Cleaning in progress" }).waitFor();
+      await page.getByRole("region", { name: "Confirmed visit details" }).getByText("Bathrooms", { exact: true }).waitFor();
       expect(await page.getByRole("button", { name: /Cancel/i }).count()).toBe(0);
+      await page.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner?visit=" + ROW_ID);
+      await page.locator("#block-summary").getByText("Client priority: Bathrooms", { exact: true }).waitFor();
+      const schedule = page.locator("#block-schedule");
+      if (!await schedule.isVisible()) await page.getByText("Schedule & confirmation", { exact: true }).click();
+      await schedule.getByText("Cleaning in progress", { exact: true }).waitFor();
+      expect(await schedule.getByRole("button", { name: "Change", exact: true }).count()).toBe(0);
+      expect(await page.getByText("Client asked to cancel", { exact: true }).count()).toBe(0);
       expect(piCalls).toHaveLength(0);
     } finally { await browser.close(); }
   }, 45000);
@@ -1994,6 +2012,12 @@ describe("mobile visit through the real handlers", () => {
       }
       expect(await page.locator("body").innerText()).not.toMatch(privateDetails);
       expect(visit.body.entry_choice).toBeNull();
+      // Keep a second tab on the original report through the re-clean.
+      const originalTab = await context.newPage();
+      originalTab.setDefaultTimeout(10000);
+      await originalTab.goto(origin + "/report" + client.search);
+      const originalOverview = originalTab.getByRole("group", { name: "Room overview" });
+      await originalOverview.getByRole("button", { name: "View Bathroom", exact: true }).waitFor();
       await page.getByRole("button", { name: "Report an issue", exact: true }).click();
       await page.getByLabel("Which room?").selectOption("Bathroom");
       await page.getByLabel("What isn't right?").fill("Please check the bathroom counter.");
@@ -2014,6 +2038,7 @@ describe("mobile visit through the real handlers", () => {
       await vi.waitFor(() => expect(rows[0].report_status).toBe("returned"));
       await page.goto(jobUrl);
       await page.getByText("Bathroom — " + task, { exact: true }).waitFor();
+      await page.getByRole("button", { name: "Open correction — Bathroom" }).click();
       const correction = await openRoom("Bathroom");
       await correction.getByLabel("Complete", { exact: true }).check();
       await correction.getByLabel("Gallery (after)").setInputFiles(file);
@@ -2039,6 +2064,11 @@ describe("mobile visit through the real handlers", () => {
       expect(report.body.publication_id).not.toBe(data.body.publication_id);
       expect(report.body.checklist).toMatchObject({ rooms: expect.arrayContaining([expect.objectContaining({ name: "Bathroom", result: "complete" })]) });
       expect(JSON.stringify(report.body)).not.toMatch(privateDetails);
+      // An approval for the old version must show the correction without charging.
+      await originalTab.getByRole("button", { name: /Approve & pay.*200/ }).click();
+      await originalTab.getByRole("alert").filter({ hasText: /review the latest version/i }).waitFor();
+      expect(await originalOverview.getByRole("button").allTextContents()).toEqual(["View Office"]);
+      expect(piCalls).toHaveLength(0);
       await page.goto(origin + "/report" + updated.search);
       await page.getByRole("button", { name: /Approve & pay.*200/ }).click();
       await page.getByText(/This visit is paid/).waitFor();
@@ -2050,6 +2080,7 @@ describe("mobile visit through the real handlers", () => {
     const ct = confirmedWorld();
     const { browser, context, page, origin, openRoom } = await mobileWorld();
     try {
+      await context.clock.install();
       await page.goto(origin + "/cleaner?ct=" + ct);
       const kitchen = await openRoom("Kitchen");
       await kitchen.getByLabel("Skipped", { exact: true }).check();
@@ -2079,6 +2110,9 @@ describe("mobile visit through the real handlers", () => {
         await card.getByText("Your response: " + decision, { exact: true }).waitFor();
       }
       expect(acceptedEmails.size).toBe(0);
+      await context.clock.fastForward(46_000);
+      await page.getByRole("button", { name: "View reply — Bathrooms" }).waitFor();
+      await bath.getByText("I will contact the client. You may finish.", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await bath.getByText("I will contact the client. You may finish.", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Finish & send report" }).click();

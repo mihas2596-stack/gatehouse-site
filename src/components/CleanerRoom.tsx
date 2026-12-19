@@ -7,8 +7,8 @@ import { roomNeeds, roomResults, type ChecklistRoom, type CleanerConcern, type R
 export type CleanerPhoto = { id: string; room: string; kind: string; note: string | null; created_at: string; url: string | null; thumb_url?: string | null };
 export type UploadState = { room: string; kind: "before" | "after"; label: string; status: "working" | "error"; error?: string; file?: File; uploaded?: { path: string; blob: Blob } };
 
-function ConcernForm({ room, concerns, disabled, send }: {
-  room: ChecklistRoom; concerns: CleanerConcern[]; disabled: boolean; send: (c: CleanerConcern) => Promise<boolean>;
+function ConcernForm({ room, disabled, send }: {
+  room: ChecklistRoom; disabled: boolean; send: (c: CleanerConcern) => Promise<boolean>;
 }) {
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<CleanerConcern["kind"]>("damage");
@@ -16,24 +16,23 @@ function ConcernForm({ room, concerns, disabled, send }: {
   const [id, setId] = useState("");
   const [error, setError] = useState("");
   return <div className="mt-4 border-t pt-3">
-    {concerns.map((c) => <div key={c.id} className="mb-3 rounded-lg bg-muted p-3" role="status">
-      <strong>{c.decision ? "Gatehouse response" : "Waiting for Gatehouse"}</strong><p>{c.note}</p>{c.decision && <p>{c.decision}</p>}
-    </div>)}
+
     <p className="text-sm text-muted-foreground">If you damaged an item or couldn't clean this room without the client's agreement, let Gatehouse know now.</p>
-    <Button type="button" variant="outline" className="mt-2 min-h-11" disabled={disabled} aria-expanded={open} onClick={() => {
+    <Button data-contact-owner type="button" variant="outline" className="mt-2 min-h-11" disabled={disabled} aria-expanded={open} onClick={() => {
       if (!open && !id) { const skipped = room.result === "skipped" && !room.client_requested_skip;
         setId(crypto.randomUUID()); setKind(skipped ? "room_skipped" : "damage"); setNote(skipped ? room.skip_reason ?? "" : ""); }
       setOpen(!open);
     }}>Contact Gatehouse</Button>
     {open && <div className="mt-3 space-y-2">
       <label className="block">What happened?
-        <select className="mt-1 w-full rounded-lg border p-2" disabled={disabled} value={kind} onChange={(e) => setKind(e.target.value as CleanerConcern["kind"])}>
+        <select className="mt-1 min-h-11 w-full max-w-full rounded-lg border p-2" disabled={disabled} value={kind} onChange={(e) => setKind(e.target.value as CleanerConcern["kind"])}>
           <option value="damage">I damaged an item</option><option value="room_skipped">Room skipped without client agreement</option>
         </select>
       </label>
       <label className="block">Message to Gatehouse
         <textarea className="mt-1 w-full rounded-lg border p-2" rows={2} maxLength={500} disabled={disabled} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
+      <p className="text-sm text-muted-foreground">For Gatehouse only. Use the room note for anything the client should see.</p>
       <Button type="button" disabled={disabled || !note.trim()} onClick={async () => {
         setError("");
         if (await send({ id, room: room.name, kind, note: note.trim() })) { setOpen(false); setId(""); setNote(""); }
@@ -83,11 +82,21 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
       </label>)}</div>
     </div>;
   };
-  return <details open={open} ref={roomRef} className="mt-4 scroll-mt-24 rounded-xl border border-border bg-card p-4">
+  return <details open={open} ref={roomRef} className="mt-4 min-w-0 scroll-mt-24 rounded-xl border border-border bg-card p-4">
     <summary aria-expanded={open} className="flex min-h-12 cursor-pointer flex-wrap items-center justify-between gap-2" onClick={(e) => { e.preventDefault(); setOpen(); }}>
       <span><strong className="block font-heading text-xl">{room.name}</strong><small>Room {index + 1} of {total}</small></span>
       <span className={`rounded px-2 py-1 text-sm font-semibold ${status === "Ready" ? "bg-primary/10 text-foreground" : "bg-muted"}`}>{status}</span>
     </summary>
+    {concerns.filter(c => c.room === room.name).map(c => (
+      <div key={c.id} role="status" className={c.decision
+        ? "mt-3 rounded-xl bg-sage/25 p-3 text-sage-foreground"
+        : "mt-3 rounded-xl bg-amber-50 p-3 text-amber-950"}>
+        <strong>{c.decision ? "Gatehouse response" : "Waiting for Gatehouse"}</strong>
+        {c.decision && <p className="mt-1 font-medium">{c.decision}</p>}
+        <p className="mt-2 text-sm font-semibold">Your message</p>
+        <p className="text-sm">{c.note}</p>
+      </div>
+    ))}
     <p className="mt-3 text-sm text-muted-foreground">Check your work and fix anything you missed before choosing a result.</p>
     <ul className="mt-2 list-disc space-y-1 pl-5">{room.items.map((it, i) => <li key={i}>{it.label === "Inside cabinets cleaned" ? "Clean inside cabinets and drawers" : it.label}</li>)}</ul>
     <fieldset className="my-3" disabled={busy}><legend className="font-semibold">Room result</legend>
@@ -112,7 +121,7 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
           <Button type="button" variant="outline" className="mt-1 min-h-11" disabled={busy} onClick={() => retry(id)}>Retry</Button>}
         <Button type="button" variant="ghost" className="mt-1 min-h-11" disabled={busy} onClick={() => dismiss(id)}>Dismiss</Button>
       </div>)}
-    <ConcernForm room={room} concerns={concerns.filter((c) => c.room === room.name)} disabled={busy} send={contact} />
+    <ConcernForm room={room} disabled={busy} send={contact} />
     {!need && !awaitingOwner && !hasFailedUpload && !isUploading && next &&
       <Button type="button" variant="outline" className="mt-4 w-full min-h-12" onClick={next.open}>Next room — {next.name}</Button>}
   </details>;

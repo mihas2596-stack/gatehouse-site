@@ -803,7 +803,10 @@ const Visit = () => {
 
   const [confirmingCard, setConfirmingCard] = useState(false);
   const visitRead = useRef(0);
+  const activeVisitRead = useRef<number | null>(null);
   const load = useCallback(async (refreshReport = true, background = false) => {
+    // A slow response must have a chance to finish before the next timer read.
+    if (background && activeVisitRead.current === visitRead.current) return;
     const read = ++visitRead.current;
     if (!bt) {
       setData({ ok: false, state: "invalid_link" });
@@ -815,6 +818,7 @@ const Visit = () => {
     // failure (with Retry), never an "invalid link"; a failed refetch
     // keeps the last loaded visit and only notes the refresh failure.
     // A refetch never flashes the loading screen over loaded content.
+    activeVisitRead.current = read;
     if (!dataRef.current) setLoading(true);
     try {
       const r = await readCustomerPage("visit", bt);
@@ -861,6 +865,8 @@ const Visit = () => {
       } else {
         setData({ ok: false, state: "transient_error" });
       }
+    } finally {
+      if (activeVisitRead.current === read) activeVisitRead.current = null;
     }
     setLoading(false);
   }, [bt]);
@@ -869,21 +875,23 @@ const Visit = () => {
     void load();
   }, [load]);
 
-  // Poll only while waiting for confirmation. Keep the single refresh
-  // on tab return for later states (including a published report).
+  // The date is local to the service area. Keep the open visit current through
+  // arrival and report preparation, then stop before the payment screen.
+  const serviceDay = data?.state === "confirmed" && (data.cleaning_started || data.report_preparing ||
+    data.booking?.confirmed_date === new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
   useEffect(() => {
     if (busy || confirmingCard) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") void load(true, true);
     };
-    const timer = data?.state === "awaiting_confirmation" && !data.preview
+    const timer = (data?.state === "awaiting_confirmation" || serviceDay) && !data?.preview
       ? window.setInterval(onVisible, 45_000) : undefined;
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [load, data?.state, data?.preview, busy, confirmingCard]);
+  }, [load, data?.state, data?.preview, serviceDay, busy, confirmingCard]);
 
   // V7: returns whether the write actually landed, so callers never
   // show a success note after a failed save.

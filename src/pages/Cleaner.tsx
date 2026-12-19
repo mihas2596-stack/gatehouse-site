@@ -76,6 +76,8 @@ const Cleaner = () => {
   // searchParams stays for the preview flag (?pv=1), which the strip
   // preserves in the URL.
   const [ct] = useState<string>(() => resolveLinkToken("ct", "gh_cleaner_ct", searchParams.toString()));
+  const preview = searchParams.get("pv") === "1";
+  const [emailFallback, setEmailFallback] = useState<string[]>([]);
   const [data, setData] = useState<CleanerView | null>(null);
   const [error, setError] = useState("");
   const [refreshError, setRefreshError] = useState(false);
@@ -143,6 +145,7 @@ const Cleaner = () => {
   const [smsFeedback, setSmsFeedback] = useState("");
   const post = useCallback(
     async (payload: Record<string, unknown>) => {
+      if (preview) throw new Error("Preview is read-only.");
       const r = await fetch("/api/cleaner", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -150,7 +153,7 @@ const Cleaner = () => {
       });
       return (await r.json()) as Record<string, unknown> & { ok: boolean; error?: string };
     },
-    [ct],
+    [ct, preview],
   );
   const saver = useMemo(() => createAutosaveQueue<Checklist>(
     async (next) => {
@@ -180,8 +183,11 @@ const Cleaner = () => {
   ), [post]);
   useEffect(() => { saver.activate(); return () => saver.dispose(); }, [saver]);
 
-  const load = useCallback(async () => {
+  const activeRead = useRef<number | null>(null);
+  const load = useCallback(async (automatic = false) => {
+    if (automatic && activeRead.current !== null) return;
     const id = ++loadId.current;
+    activeRead.current = id;
     const startedAtRevision = saver.revision();
     const revisionBeforeLoad = revisionRef.current;
     try {
@@ -192,6 +198,10 @@ const Cleaner = () => {
       const r = await fetch(`/api/cleaner?${qs}`);
       const j = (await r.json()) as CleanerView;
       if (id !== loadId.current) return;
+      // A timer may run just before typing or a photo operation starts.
+      // Never replace a draft or gallery with that older response.
+      if (automatic && (sending.current || saver.isDirty() || saver.revision() !== startedAtRevision ||
+        revisionBeforeLoad !== revisionRef.current)) return;
       if (!j.ok) {
         const err = j.error ?? "load_failed";
         // A refetch that fails must not wipe a loaded page: the cleaner
@@ -237,6 +247,8 @@ const Cleaner = () => {
         if (!dataLoaded.current) setError("load_failed");
         else setRefreshError(true);
       }
+    } finally {
+      if (activeRead.current === id) activeRead.current = null;
     }
   }, [ct, searchParams, saver]);
 
@@ -244,16 +256,31 @@ const Cleaner = () => {
     void load();
   }, [load]);
 
-  // An already-open cleaner page must pick up the client's entry change
-  // or the owner's date change without a manual reload — same refetch
-  // on return as the client page. No polling, one fetch on return.
+  const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const awaitingDecision = !!checklist.concerns?.some((c) => !c.decision);
+  const awaitingStart = !!checklist.free_cancellation && !checklist.started_at &&
+    (data?.report_status === "none" || data?.report_status === "draft");
+  const watchVisit = !!data && !data.cancelled && !error && !preview && (
+    data.confirmed === false || (data.editable && (awaitingDecision || (awaitingStart && data.visit.date === todayET)))
+  );
+  // Follow an open decision or today's entry instructions only while the
+  // cleaner can safely receive a new snapshot. No polling during edits.
+  const pauseWatch = busy || !!pendingDelete || verifyRemoval || submitStale ||
+    Object.values(uploads).some(upload => upload.status === "working") ||
+    saveState === "saving" || saveState === "failed" || saveState === "stale";
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === "visible") void load();
     };
+    const timer = watchVisit && !pauseWatch ? window.setInterval(() => {
+      if (document.visibilityState === "visible" && !sending.current && !saver.isDirty()) void load(true);
+    }, 45_000) : undefined;
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [load]);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, [load, watchVisit, pauseWatch, saver]);
 
   const saveChecklist = useCallback(
     (next: Checklist, room?: string) => {
@@ -300,6 +327,7 @@ const Cleaner = () => {
       }));
       return;
     }
+    ++loadId.current;
     seenFiles.current.set(signature, null);
     setUploads((u) => ({ ...u, [tempId]: { room, kind, label: file.name || "photo", status: "working", file } }));
     try {
@@ -563,7 +591,10 @@ const Cleaner = () => {
     try {
       if (!await saver.flush()) return false;
       const reply = await post({ action: "contact_gatehouse", concern_id: concern.id, kind: concern.kind, room: concern.room, note: concern.note });
-      if (reply.ok) setChecklist((current) => ({ ...current, concerns: [...(current.concerns ?? []).filter((c) => c.id !== concern.id), concern] }));
+      if (reply.ok) {
+        if (reply.owner_emailed === false) setEmailFallback((ids) => [...ids, concern.id]);
+        setChecklist((current) => ({ ...current, concerns: [...(current.concerns ?? []).filter((c) => c.id !== concern.id), concern] }));
+      }
       await load();
       return reply.ok;
     } catch { await load(); return false; }
@@ -651,8 +682,7 @@ const Cleaner = () => {
     </div>
   );
   const locked = !data.editable || data.confirmed === false;
-  const needsStart = !locked && checklist.free_cancellation && !checklist.started_at &&
-    (data.report_status === "none" || data.report_status === "draft");
+  const needsStart = !locked && awaitingStart;
   const startCleaning = async () => {
     setBusy(true);
     setStartError("");
@@ -672,12 +702,8 @@ const Cleaner = () => {
   // is the Atlanta calendar date (America/New_York), compared as
   // YYYY-MM-DD strings, mirroring the server gate in api/cleaner.ts.
   // The server enforces the same gate, so this is display, not security.
-  const isFutureVisit = (() => {
-    const d = workDate;
-    if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-    return d > today;
-  })();
+  const isFutureVisit = !!workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) && workDate > todayET;
+  const checkDate = needsStart && !isFutureVisit && v.date !== todayET;
   // Finish stays disabled until every room is ready — the cleaner sees
   // the missing list in section 3 instead of tapping Finish and getting
   // an error. submit() still checks as a backstop. MA-03: an empty
@@ -699,7 +725,7 @@ const Cleaner = () => {
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
   const noWork = allRoomsSkipped(checklist.rooms);
   const scopeReview = scopeReviewRooms(checklist.rooms).length > 0;
-  const waitingForOwner = noWork || checklist.concerns?.some((c) => !c.decision) || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
+  const waitingForOwner = noWork || awaitingDecision || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
   const failedUploadCount = Object.values(uploads).filter((u) => u.status === "error").length;
   // Cabinets audit (fix 2): once the report is submitted the
@@ -716,17 +742,30 @@ const Cleaner = () => {
   );
 
   const inside = Boolean(checklist.started_at && !data.reclean);
+  const correction = data.report_status === "returned" ? checklist.correction : null;
+  const correctionRoom = correction && roomNames.includes(correction.room) ? correction.room : null;
+  const canWork = !locked && !needsStart;
+  const messages = checklist.concerns ?? [];
+  const callForDecision = messages.some((c) => !c.decision && emailFallback.includes(c.id));
+  const followUpRooms = canWork ? checklist.rooms.filter((r) =>
+    roomAwaitingOwner(r) || messages.some((c) => c.room === r.name)) : [];
+  const needsOwnerReview = scopeReview || !!data.reclean || (data.report_status === "returned" && !!data.client_issue);
   const arrivalDetails = (
     <>
+      {!locked && !inside && <div className="rounded-xl bg-sage/25 p-3 text-left">
+        <p className="mb-2 font-semibold text-sage-foreground">{CLEANER_CALL}</p>
+        <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />
+        <p className="mt-2 text-sm">{CLEANER_NO_ENTRY}</p>
+      </div>}
       {v.address && (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-base"><span className="font-semibold">Address:</span> {v.address}</p>
-          <a className="text-base underline shrink-0" target="_blank" rel="noreferrer" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.address)}`}>
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <p className="min-w-0 text-base"><span className="font-semibold">Address:</span> {v.address}</p>
+          <a className="inline-flex min-h-11 shrink-0 items-center text-base font-medium underline underline-offset-4" target="_blank" rel="noreferrer" href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(v.address)}`}>
             Open in Maps
           </a>
         </div>
       )}
-      {!locked && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
+      {!locked && inside && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
       <div className="rounded-xl border border-border bg-card p-4">
         <p className="font-heading text-lg font-bold mb-2">Getting in</p>
         {(() => {
@@ -754,6 +793,12 @@ const Cleaner = () => {
             if (v.entry.secret_undecryptable) return <div className="text-base space-y-1">
               <p>The saved entry code couldn’t be read. Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse.</p>
             </div>;
+            if (v.entry_choice?.detail === "other" && v.entry.note?.trim()) return (
+              <div className="space-y-1">
+                <p>Confirm these entry instructions with the client before leaving.</p>
+                <p><span className="font-semibold">Note:</span> {v.entry.note}</p>
+              </div>
+            );
             return (
               <div className="text-base space-y-1">
                 <p>No entry code has been provided. Contact the client before you leave.</p>
@@ -796,56 +841,39 @@ const Cleaner = () => {
   return (
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
-      <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6">
-        <p className="text-base font-semibold tracking-wide text-primary mb-1">GATEHOUSE HOME CLEANING</p>
+      <div className="cleaner-flow mx-auto max-w-2xl px-4 pb-8 [overflow-wrap:anywhere]">
+        <p className="mb-1 text-sm font-semibold tracking-wide text-primary">GATEHOUSE HOME CLEANING</p>
+        {preview && <p role="status" className="mb-2 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Preview only. Open your assigned link to make changes.</p>}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="font-heading text-3xl font-bold mb-1">Your cleaning job</h1>
           <VisitGuide />
         </div>
-        <p className="text-lg text-foreground">
+        <p className="mt-1 font-heading text-xl font-bold text-sage-foreground">
           {`${fmtDate(workDate)}${windowLabel && !data.reclean ? ` · ${windowLabel}` : ""}`}
         </p>
         {v.service && <p className="text-muted-foreground break-words">{`${v.service}${(v.client_name ?? v.client_first_name) ? ` · for ${v.client_name ?? v.client_first_name}` : ""}`}</p>}
         {/* B: the visit has not happened yet — the report can be sent
             only after the visit. The server rejects an early submit;
             this notice explains why Finish stays disabled. */}
-        {isFutureVisit && (
+        {isFutureVisit && !locked && (
           <p className="text-base font-medium rounded-lg border border-border bg-muted p-3 mt-3" role="status">
             {`This ${data.reclean ? "re-clean" : "visit"} is on ${fmtDate(workDate)} — you can send the report after the visit.`}
           </p>
         )}
-        {import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && searchParams.get("pv") !== "1" && <details className="my-3">
-          <summary>Assignment text messages</summary>
-          <label><input type="checkbox" checked={smsChecked} onChange={e => setSmsChecked(e.target.checked)} /> {SMS_CLEANER} {SMS_DETAILS}</label>
-          <p><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms</a></p>
-          <button type="button" disabled={!smsChecked} onClick={async () => {
-            try {
-              const result = await post({ action: "sms_consent", agreed: true, version: SMS_VERSION });
-              setSmsFeedback(result.ok ? "Preference saved. If previously opted out, reply START to the sender." : "Could not save. Check your roster phone with the owner.");
-            } catch { setSmsFeedback("Could not save. Please try again."); }
-          }}>Save text preference</button>
-          <p role="status">{smsFeedback}</p>
-        </details>}
-        {lastUpdated && (
-          <p className="text-xs text-muted-foreground mt-3">
-            Updated {lastUpdated} Atlanta time.
-            {" "}
-            <button type="button" className="underline font-semibold inline-flex min-h-[44px] items-center px-1" onClick={() => void load()}>
-              Refresh
-            </button>
-          </p>
-        )}
-        {!lastUpdated && (
-          <p className="text-xs text-muted-foreground mt-3">
-            <button type="button" className="underline font-semibold inline-flex min-h-[44px] items-center px-1" onClick={() => void load()}>
-              Refresh
-            </button>
-          </p>
-        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm text-muted-foreground">
+          {lastUpdated && <span>Updated {lastUpdated} Atlanta time.</span>}
+          <button type="button" className="inline-flex min-h-[44px] items-center px-1 font-semibold underline underline-offset-4" onClick={() => void load()}>
+            Refresh
+          </button>
+        </div>
         {refreshError && <p className="mt-3 rounded-lg border border-amber-500/60 bg-amber-50 p-3 text-base" role="alert">
           We couldn't refresh all visit details. Your saved work is still here. Refresh before relying on the date or entry instructions; if it still fails, call Gatehouse.
         </p>}
-        {data.reclean && (
+        {checkDate && <p className="mt-2 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950" role="alert">
+          This visit isn’t scheduled for today. <a href="tel:+17705258599" className="underline">Call Gatehouse</a> before traveling.
+        </p>}
+        {data.reclean && data.report_status !== "submitted" && data.report_status !== "sent" && (
           <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 mt-4" role="status">
             <p className="text-base font-semibold">{`Re-clean agreed${data.reclean.date ? ` for ${fmtDate(data.reclean.date)}` : ""}${data.reclean.cleaner_name ? ` — ${data.reclean.cleaner_name}` : ""}`}</p>
             {data.reclean.note && <p className="text-base text-muted-foreground">{data.reclean.note}</p>}
@@ -860,13 +888,61 @@ const Cleaner = () => {
           </div>
         )}
 
+        {data.report_status === "returned" && (data.owner_note || data.client_issue || correction) && (
+          <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-4 mt-4">
+            <p className="text-base font-semibold mb-1">The owner sent this report back:</p>
+            {data.owner_note ? <p className="text-base">{data.owner_note}</p>
+              : correction && <p>{correction.room} — {correction.task}</p>}
+            {data.client_issue && (
+              <p className="text-base mt-2">
+                {data.client_issue.source === "client" ? "What the client flagged" : "Issue reported"}
+                {data.client_issue.room ? <> ({data.client_issue.room})</> : null}
+                : “{data.client_issue.reason}”
+              </p>
+            )}
+            {correctionRoom && canWork && (
+              <button type="button" className="mt-1 min-h-11 text-left font-semibold underline underline-offset-4" onClick={() => selectRoom(correctionRoom)}>
+                Open correction — {correctionRoom}
+              </button>
+            )}
+          </div>
+        )}
+        {data.report_status === "submitted" && (
+          <div className="rounded-xl border border-border bg-card p-4 mt-4 text-center" role="status">
+            <CheckCircle className="w-8 h-8 text-sage-foreground mx-auto mb-2" strokeWidth={1.5} />
+            {data.report_held ? (
+              <>
+                <p className="font-semibold">Report received — it&apos;s waiting for the owner to review the issue.</p>
+                <p className="text-base text-muted-foreground">The owner will review it and let you know if anything needs a second look.</p>
+              </>
+            ) : (
+              <>
+                <p className="font-semibold">Gatehouse received your report. Client email has not been confirmed.</p>
+                <p className="text-base text-muted-foreground">You&apos;re done here — thank you!</p>
+              </>
+            )}
+          </div>
+        )}
+        {data.report_status === "sent" && data.report_bounced && (
+          <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-4 mt-4 text-center" role="status">
+            <p className="font-semibold">Report saved. Client email delivery is unconfirmed.</p>
+            <p className="text-base text-muted-foreground">The owner will re-send it. You don&apos;t need to do anything.</p>
+          </div>
+        )}
+        {data.report_status === "sent" && !data.report_bounced && (
+          <div className="rounded-xl border border-border bg-card p-4 mt-4 text-center" role="status">
+            <CheckCircle className="w-8 h-8 text-sage-foreground mx-auto mb-2" strokeWidth={1.5} />
+            <p className="font-semibold">Report published — the client can open it from their link.</p>
+            <p className="text-base text-muted-foreground">You&apos;re done — thank you!</p>
+          </div>
+        )}
         {/* C: address/entry live here only while the job is in
             progress. Once the report is submitted, the job is done —
             the address and entry are no longer needed, so the block
             hides. (Gated on report_status, not `locked`: an
             unconfirmed visit still needs its address/entry.) */}
         {data.report_status !== "submitted" && data.report_status !== "sent" && (
-        <div className="rounded-xl border border-border bg-card p-5 mt-4 space-y-4">
+          <div className="mt-2 space-y-3 rounded-2xl border border-border bg-card p-3 sm:p-5">
           {inside ? (
             <details>
               <summary className="cursor-pointer py-3 font-semibold">1. Visit details &amp; client contact</summary>
@@ -875,10 +951,9 @@ const Cleaner = () => {
           ) : (
             <>
               <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
-              {!locked && <p><strong>{CLEANER_CALL}</strong> {CLEANER_NO_ENTRY}</p>}
+              {arrivalDetails}
               <p className="text-sm text-muted-foreground">Bring your supplies and check pet notes and photo restrictions.</p>
               <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
-              {arrivalDetails}
             </>
           )}
           {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with the client before you go."}</p>}
@@ -927,48 +1002,7 @@ const Cleaner = () => {
           </p>
         </details>
 
-        {data.report_status === "returned" && (data.owner_note || data.client_issue) && (
-          <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-4 mt-4">
-            <p className="text-base font-semibold mb-1">The owner sent this report back:</p>
-            {data.owner_note && <p className="text-base">{data.owner_note}</p>}
-            {data.client_issue && (
-              <p className="text-base mt-2">
-                {data.client_issue.source === "client" ? "What the client flagged" : "Issue reported"}
-                {data.client_issue.room ? <> ({data.client_issue.room})</> : null}
-                : “{data.client_issue.reason}”
-              </p>
-            )}
-          </div>
-        )}
-        {data.report_status === "submitted" && (
-          <div className="rounded-xl border border-border bg-card p-4 mt-4 text-center">
-            <CheckCircle className="w-10 h-10 text-sage-foreground mx-auto mb-2" strokeWidth={1.5} />
-            {data.report_held ? (
-              <>
-                <p className="font-semibold">Report received — it&apos;s waiting for the owner to review the issue.</p>
-                <p className="text-base text-muted-foreground">The owner will review it and let you know if anything needs a second look.</p>
-              </>
-            ) : (
-              <>
-                <p className="font-semibold">Gatehouse received your report. Client email has not been confirmed.</p>
-                <p className="text-base text-muted-foreground">You&apos;re done here — thank you!</p>
-              </>
-            )}
-          </div>
-        )}
-        {data.report_status === "sent" && data.report_bounced && (
-          <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-4 mt-4 text-center">
-            <p className="font-semibold">Report saved. Client email delivery is unconfirmed.</p>
-            <p className="text-base text-muted-foreground">The owner will re-send it. You don&apos;t need to do anything.</p>
-          </div>
-        )}
-        {data.report_status === "sent" && !data.report_bounced && (
-          <div className="rounded-xl border border-border bg-card p-4 mt-4 text-center">
-            <CheckCircle className="w-10 h-10 text-sage-foreground mx-auto mb-2" strokeWidth={1.5} />
-            <p className="font-semibold">Report published — the client can open it from their link.</p>
-            <p className="text-base text-muted-foreground">You&apos;re done — thank you!</p>
-          </div>
-        )}
+
 
         {locked && (data.report_status === "submitted" || data.report_status === "sent") && checklist.rooms.length > 0 && (
           <div className="rounded-xl border border-border bg-card p-4 mt-4">
@@ -1043,7 +1077,7 @@ const Cleaner = () => {
               <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
               <ReportChecklistView checklist={checklist} />
             </details>
-            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || searchParams.get("pv") === "1"}
+            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || checkDate || preview}
               onClick={() => void startCleaning()}>{busy ? "Checking visit…" : "Start cleaning"}</Button>
             {startError && <p role="alert" className="text-destructive">{startError}</p>}
           </section>}
@@ -1081,15 +1115,53 @@ const Cleaner = () => {
             )}
           </div>
         )}
+        {followUpRooms.length > 0 && (
+          <section aria-label="Messages from Gatehouse" className="mt-3 rounded-xl border bg-card p-3">
+            <h3 className="font-semibold">Room updates</h3>
+            {callForDecision && (
+              <p role="alert" className="mt-2 rounded-lg bg-amber-50 p-3 text-amber-950">
+                Your message was saved, but the email to Gatehouse didn’t go through.{" "}
+                <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse now</a>.
+              </p>
+            )}
+            <div aria-live="polite" className="mt-1 flex flex-wrap gap-2">
+              {followUpRooms.map(room => {
+                const pending = messages.some(c => c.room === room.name && !c.decision);
+                const needsContact = skipNeedsOwner(room, messages) &&
+                  !messages.some(c => c.room === room.name && c.kind === "room_skipped");
+                return (
+                  <button key={room.name} type="button" className={pending || needsContact
+                    ? "min-h-11 rounded-lg bg-amber-50 px-3 text-left text-sm font-semibold text-amber-950 underline"
+                    : "min-h-11 rounded-lg bg-sage/30 px-3 text-left text-sm font-semibold text-sage-foreground underline"}
+                    onClick={() => {
+                      selectRoom(room.name);
+                      if (needsContact) requestAnimationFrame(() => {
+                        const button = roomRefs.current[room.name]?.querySelector<HTMLElement>("[data-contact-owner]");
+                        button?.focus({ preventScroll: true });
+                        button?.scrollIntoView?.({ block: "center" });
+                      });
+                    }}>
+                    {needsContact ? "Report skip" : pending ? "Awaiting reply" : "View reply"} — {room.name}
+                  </button>
+                );
+              })}
+            </div>
+            {awaitingDecision && !preview && <p className="mt-2 text-sm">
+              {saveState === "failed" || saveState === "stale" || submitStale || verifyRemoval
+                ? "Automatic updates are paused. Check the warning on this page or refresh for a reply."
+                : "Keep this page open for a reply. You can work on other rooms while you wait."}
+            </p>}
+          </section>
+        )}
         {!locked && !needsStart && checklist.rooms.map((room, i) => {
-          const open = openRoom === undefined ? i === 0 : openRoom === room.name;
+          const open = openRoom === undefined ? (correctionRoom ? room.name === correctionRoom : i === 0) : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
             .find((candidate) => !roomAwaitingOwner(candidate) && (unfinished.includes(candidate) || roomHasFailedUpload(candidate.name)));
           return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
             photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} roomNames={roomNames} concerns={checklist.concerns ?? []}
             pendingSave={unsavedRooms.current.has(room.name) ? saveState : undefined}
-            busy={busy || verifyRemoval} awaitingOwner={roomAwaitingOwner(room)}
+            busy={preview || busy || verifyRemoval} awaitingOwner={roomAwaitingOwner(room)}
             update={(changes) => saveChecklist({ ...checklist, rooms: checklist.rooms.map((r) => r.name === room.name ? { ...r, ...changes } : r) }, room.name)}
             upload={(kind, file) => void uploadPhoto(room.name, kind, file)} uploads={uploads} retry={retryUpload} dismiss={dismissUpload}
             remove={setPendingDelete} contact={contactOwner} next={next ? { name: next.name, open: () => selectRoom(next.name) } : undefined} />;
@@ -1106,7 +1178,7 @@ const Cleaner = () => {
                 id="problem-note"
                 className="w-full border border-border rounded-lg px-3 py-2 bg-background text-base"
                 rows={3}
-                disabled={busy}
+                disabled={busy || preview}
                 placeholder="For example, supplies to bring next time"
                 value={checklist.problem_note ?? ""}
                 onChange={(e) => saveChecklist({ ...checklist, problem_note: e.target.value })}
@@ -1147,7 +1219,7 @@ const Cleaner = () => {
               {checkPriority && !noWork && (
                 <label className="my-3 flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border p-3 font-semibold">
                   <input type="checkbox" className="h-6 w-6 shrink-0"
-                    disabled={busy || isFutureVisit || !allRoomsReady || waitingForOwner}
+                    disabled={preview || busy || isFutureVisit || !allRoomsReady || waitingForOwner}
                     checked={!needsPriorityReview} onChange={e => setReviewedPriority(e.target.checked ? checkPriority : undefined)} />
                   I reviewed the client’s priority ({priorityNames[checkPriority]}) and noted any missed work.
                 </label>
@@ -1155,8 +1227,10 @@ const Cleaner = () => {
               {v.lockup_on ? (
                 <div className="my-3 space-y-2">
                   <p>Take your supplies outside, lock up as agreed and check the door. If you can’t lock up, contact the client and Gatehouse right away.</p>
-                  <label className="flex min-h-12 items-center gap-3 rounded-xl border p-3 font-semibold">
-                    <input type="checkbox" className="h-6 w-6 shrink-0" disabled={busy || isFutureVisit || !allRoomsReady || waitingForOwner}
+                  <label className={needsLockup && allRoomsReady && !waitingForOwner
+                    ? "flex min-h-12 items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 font-semibold text-amber-950"
+                    : "flex min-h-12 items-center gap-3 rounded-xl border p-3 font-semibold"}>
+                    <input type="checkbox" className="h-6 w-6 shrink-0" disabled={preview || busy || isFutureVisit || !allRoomsReady || waitingForOwner}
                       checked={!needsLockup} onChange={e => setLockedOn(e.target.checked ? v.lockup_on ?? null : null)} />
                     I locked up and left the home.
                   </label>
@@ -1165,13 +1239,15 @@ const Cleaner = () => {
               {!checklist.rooms.length && <p>No rooms listed for this visit yet. Refresh or contact Gatehouse.</p>}
               {unfinished.map((room) => <p key={room.name}><button type="button" className="min-h-11 font-semibold underline" onClick={() => selectRoom(room.name)}>{room.name}: {roomNeeds(room, photos, v.no_photo_zones, roomNames)}</button></p>)}
               {noWork && <p role="alert">No rooms were cleaned. Don’t send a completion report. <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse</a> to arrange the next step.</p>}
-                {!noWork && waitingForOwner && <p>Report on hold. Contact Gatehouse about an unapproved skip, or refresh to see the owner's response.</p>}
+              {!noWork && waitingForOwner && <p>Report on hold. {awaitingDecision
+                ? "Wait for the owner’s response. Check Room updates above."
+                : "Open the skipped room and contact Gatehouse before finishing."}</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && <p>{scopeReview ? "Gatehouse will review the unfinished work before the client gets this report." : "Ready to send. The client will get a private report link by email."}</p>}
+              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && !preview && <p>{needsOwnerReview ? "Gatehouse will review this report before it goes to the client." : "Ready to send. The client will get a private report link by email."}</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={preview || busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
                 ? "Sending report…"
                 : isFutureVisit
@@ -1189,7 +1265,7 @@ const Cleaner = () => {
                           ? "Finish & send report"
                           : !allRoomsReady
                             ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
-                            : needsPriorityReview ? "Check the client’s priority"
+                : needsPriorityReview ? "Check the client’s priority"
                             : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">
@@ -1197,6 +1273,18 @@ const Cleaner = () => {
             </p>
           </>
         )}
+        {import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && searchParams.get("pv") !== "1" && <details className="my-3">
+          <summary>Assignment text messages</summary>
+          <label><input type="checkbox" checked={smsChecked} onChange={e => setSmsChecked(e.target.checked)} /> {SMS_CLEANER} {SMS_DETAILS}</label>
+          <p><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms</a></p>
+          <button type="button" disabled={!smsChecked} onClick={async () => {
+            try {
+              const result = await post({ action: "sms_consent", agreed: true, version: SMS_VERSION });
+              setSmsFeedback(result.ok ? "Preference saved. If previously opted out, reply START to the sender." : "Could not save. Check your roster phone with the owner.");
+            } catch { setSmsFeedback("Could not save. Please try again."); }
+          }}>Save text preference</button>
+          <p role="status">{smsFeedback}</p>
+        </details>}
         <section aria-labelledby="cleaner-pay" className="mt-6 space-y-2 border-t border-border pt-4 text-base">
           <h2 id="cleaner-pay" className="font-heading text-lg font-semibold">Your pay and return visit</h2>
           <p>Gatehouse sends your agreed pay within 1–3 business days after the completed visit, even if the client disputes the charge.</p>
