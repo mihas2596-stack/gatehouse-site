@@ -7,7 +7,7 @@
 // with 409. Queue, row, and card must agree, so these tests pin the
 // shared rule in src/lib/ownerActions.ts.
 import { describe, it, expect, vi } from "vitest";
-import { attentionItems, isPastUnfinishedVisit, nextActionFor, stripeLabel, visitBadgeLabel } from "@/lib/ownerActions";
+import { attentionItems, isPastUnfinishedVisit, nextActionFor, ownerAlert, stripeLabel, visitBadgeLabel } from "@/lib/ownerActions";
 
 const base = {
   status: "requested",
@@ -148,6 +148,32 @@ describe("visitBadgeLabel follows the report, not just the row status", () => {
   it("keeps Paid and Cancelled even with a sent report", () => {
     expect(visitBadgeLabel("paid", "sent")).toBe("Paid");
     expect(visitBadgeLabel("cancelled", "sent")).toBe("Cancelled");
+  });
+});
+
+
+describe("owner queue and visit summary prioritize the same problem", () => {
+  const confirmed = { ...base, status: "confirmed", visit_confirmed: true, cleaner_name: "Taylor", entry_agreed: true };
+  it("keeps a failed confirmation ahead of the normal wait and clears it after resend", () => {
+    const v = { ...confirmed, confirmation_email: "failed" };
+    expect(ownerAlert(v)).toMatchObject({ focus: "schedule", label: "Check confirmation email" });
+    expect(nextActionFor(v, false)).toBe("Check the customer’s email and resend the confirmation");
+    expect(nextActionFor({ ...v, confirmation_email: "sent" }, false)).toBe("Waiting for the cleaner’s report");
+    expect(ownerAlert({ ...v, status: "cancelled" })).toBeNull();
+    expect(nextActionFor({ ...v, issue_open: true }, false)).toBe("Resolve the customer issue");
+  });
+  it("directs failed payment to the customer and gives an open complaint priority", () => {
+    const v = { ...confirmed, report_status: "sent", payment_failed: true };
+    expect(ownerAlert(v)?.focus).toBe("payment");
+    expect(nextActionFor(v, true)).toBe("Ask the customer to check their card and retry from the report");
+    expect(nextActionFor({ ...v, payment_requires_action: true }, true)).toBe("Ask the customer to confirm their card");
+    expect(nextActionFor({ ...v, issue_open: true }, true)).toBe("Resolve the customer issue");
+    expect(nextActionFor({ ...v, charge_waived: true }, true)).toBe("No payment due");
+  });
+  it("waits for fresh approval after a resolved issue until the customer approves", () => {
+    const v = { ...confirmed, report_status: "sent", issue_ever: true, can_charge: false };
+    expect(nextActionFor(v, false)).toBe("Waiting for the customer to approve payment");
+    expect(nextActionFor({ ...v, status: "paid" }, false)).toBe("No action needed");
   });
 });
 

@@ -113,6 +113,7 @@ const Report = () => {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [issuePhotoWarning, setIssuePhotoWarning] = useState("");
   // S13: Approve refused with card_confirmation_required — several
   // cards on file, none confirmed for this booking. The link below
@@ -160,11 +161,12 @@ const Report = () => {
         }
       } else {
         setData(j);
+        setRefreshFailed(false);
       }
     } catch {
       const prev = dataRef.current;
       if (prev && prev.state !== "invalid_link" && prev.state !== "transient_error") {
-        setActionError("Couldn't refresh your report — showing the last loaded version. Try again in a moment.");
+        setRefreshFailed(true);
       } else {
         setData({ ok: false, state: "transient_error" });
       }
@@ -555,14 +557,15 @@ const Report = () => {
         description="See the photo report of your cleaning. Your card is charged when you approve the report, or at the next scheduled billing time after your 24-hour review window if you haven't reported an issue."
         noindex
       />
-      <div className="container max-w-2xl py-12 pb-24 md:pb-12">
+      <div className="container max-w-2xl pt-5 pb-24 md:pt-8 md:pb-12 [overflow-wrap:anywhere]">
         {/* MB-31: a small Refresh, reusing load() — the client waits on
             the report and should not have to reload the page (or leave
             the tab) to see it. */}
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
-          <div className="flex justify-end mb-2">
-            <Button variant="outline" size="sm" onClick={() => void load()}>
-              <RefreshCw className="w-4 h-4 mr-1" /> Refresh
+          <div className="mb-2 flex items-center justify-end gap-2">
+            {refreshFailed && <p className="mr-auto rounded-lg bg-amber-50 p-3 text-sm text-amber-950" role="alert">Couldn't refresh your report — showing the last loaded version. Try again in a moment.</p>}
+            <Button variant="outline" size="sm" className="min-h-11 shrink-0" onClick={() => void load()}>
+              <RefreshCw aria-hidden="true" className="w-4 h-4 mr-1" /> Refresh
             </Button>
           </div>
         )}
@@ -633,13 +636,10 @@ const Report = () => {
 
         {!loading && data?.state === "awaiting" && (
           <div>
-            <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4 text-center">Your cleaning report</h1>
-            <p className="text-lg text-foreground mb-6 text-center">
-              Here&apos;s your home after the visit — check every room.
-            </p>
+            <h1 className="mb-4 font-heading text-3xl font-bold text-sage-foreground md:text-4xl">Your cleaning report</h1>
             {summary}
             <ReviewNotice report={data}>
-              {!reportEmpty && "If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time after the deadline, not at this exact minute."}
+              {!reportEmpty && "If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time after the deadline."}
             </ReviewNotice>
             {damageNotice}
             {reportPhotos}
@@ -690,7 +690,7 @@ const Report = () => {
             {data.resolution && (
               <p className="text-base text-foreground mb-6">
                 Your earlier issue was marked resolved
-                {data.resolution.reclean_date ? <> — re-clean agreed for <strong>{data.resolution.reclean_date}</strong></> : ""}.
+                {data.resolution.reclean_date ? <> — re-clean agreed for <strong>{fmtDateUS(data.resolution.reclean_date)}</strong></> : ""}.
                 If anything is still off, email hello@gatehousehomecleaning.com.
               </p>
             )}
@@ -700,16 +700,16 @@ const Report = () => {
 
         {!loading && data?.state === "issue_open" && (
           <div>
-            <div className="text-center">
-              <AlertTriangle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
-              <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">
+            <div className="text-left">
+              <AlertTriangle className="w-7 h-7 text-sage-foreground mb-3" strokeWidth={1.5} aria-hidden="true" />
+              <h1 className="mb-4 font-heading text-3xl font-bold text-sage-foreground md:text-4xl">
                 {data.issue_decision?.decision === "payment_requested"
                   ? "An update on your cleaning"
                   : data.issue_decision?.decision === "reclean"
                     ? "We're arranging your re-clean"
                     : "We're reviewing your concern"}
               </h1>
-              <p className="text-lg text-foreground mb-6">
+              <p className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-base leading-relaxed text-amber-950" role="status">
                 {data.payment_in_flight ? (
                   <>Your issue is recorded. A payment was already in progress and may still complete. We’ll review your concern either way and reply within one business day. Refresh to check the payment result; no further automatic charge will be started.</>
                 ) : data.issue_decision?.decision === "payment_requested" ? (
@@ -720,11 +720,11 @@ const Report = () => {
                   <>Your payment is paused. We&apos;ll review what happened and reply within one business day. We aim to provide a decision within 72 hours. Nothing will be charged unless you approve the report.</>
                 )}
                 {data.issue_decision?.resolution ? (
-                  <> Our response: “{data.issue_decision.resolution}”</>
+                  <span className="mt-3 block"><strong>Our response:</strong> “{data.issue_decision.resolution}”</span>
                 ) : null}
-                {data.issue_room ? <> You flagged: <strong>{data.issue_room}</strong>.</> : null}
+                {data.issue_room ? <span className="mt-3 block">You flagged: <strong>{data.issue_room}</strong>.</span> : null}
                 {data.issue_reason && data.issue_source === "client" ? (
-                  <> You told us: “{data.issue_reason}”</>
+                  <span className="mt-1 block">You told us: “{data.issue_reason}”</span>
                 ) : null}
                 {typeof data.issue_photo_count === "number" ? (
                   <> {data.issue_photo_count === 0
@@ -736,7 +736,7 @@ const Report = () => {
               </p>
               {data.issue_decision?.decision === "reclean" && (data.reclean_date || data.resolution?.reclean_date) ? (
                 <p className="text-base text-foreground mb-6">
-                  Re-clean agreed for <strong>{data.reclean_date || data.resolution?.reclean_date}</strong>
+                  Re-clean agreed for <strong>{fmtDateUS(data.reclean_date || data.resolution?.reclean_date || "")}</strong>
                   {data.reclean_cleaner_name ? <> — {data.reclean_cleaner_name}</> : null}.
                 </p>
               ) : null}

@@ -25,6 +25,13 @@ export type AttentionVisit = {
   payment_failed?: boolean;
   payment_requires_action?: boolean;
   issue_open?: boolean;
+  issue_reason?: string | null;
+  issue_ever?: boolean;
+  charge_waived?: boolean;
+  can_charge?: boolean;
+  sms_notices?: readonly unknown[];
+  owner_notification?: string | null;
+  confirmation_email?: string | null;
   cleaner_concern_open?: boolean;
   entry_agreed?: boolean;
   visit_date?: string | null;
@@ -126,18 +133,54 @@ export const checkCleanerLink = (v: AttentionVisit): boolean => Boolean(
   v.cleaner_link_issued && v.cleaner_link_active && v.cleaner_link_reusable && !v.cleaner_link_opened_at
 );
 
+// Keep the first actionable exception the same in the queue and the visit.
+export type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
+export const ownerAlert = (v: AttentionVisit, paymentFailed = v.payment_failed): (QueueAction & { next: string }) | null => {
+  if (v.issue_open) return {
+    order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.",
+    focus: "summary", next: "Resolve the customer issue",
+  };
+  if (pendingSameCleaner(v)) return {
+    order: 5, label: "Check cleaner availability", reason: "The customer requested the same cleaner for another visit.",
+    focus: "summary", next: "Check cleaner availability and reply to the customer",
+  };
+  if (v.sms_notices?.length) return {
+    order: 2, label: "Review customer texts", reason: "A customer text needs follow-up.",
+    focus: "summary", next: "Review customer texts",
+  };
+  if (isClosedVisit(v)) return null;
+  if (v.report_bounced) return {
+    order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.",
+    focus: "report", next: "Resend the report",
+  };
+  if (v.status === "requested" && v.owner_notification === "failed") return {
+    order: 1, label: "Check request email", reason: "The owner notification could not be sent.",
+    focus: "summary", next: "Check your request notification email",
+  };
+  if (v.visit_confirmed && v.confirmation_email === "failed") return {
+    order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.",
+    focus: "schedule", next: "Check the customer’s email and resend the confirmation",
+  };
+  if (v.cleaner_concern_open) return {
+    order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.",
+    focus: "report", next: "Respond to the cleaner",
+  };
+  if (paymentFailed && !v.charge_waived) return {
+    order: 2, label: "Review payment", focus: "payment",
+    reason: v.payment_requires_action ? "The customer needs to confirm their card on the report page." : "A payment attempt failed.",
+    next: v.payment_requires_action ? "Ask the customer to confirm their card" : "Ask the customer to check their card and retry from the report",
+  };
+  return null;
+};
+
 // One action line for a list row and the detail card summary.
 // Confirmation proof is the visit_confirmed event, never the row status:
 // after a report is published the row moves to report_sent, and deriving
 // "Confirm the date" from the status would contradict the client page.
 export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string => {
-  if (isClosedVisit(v)) {
-    // An open complaint takes priority over a repeat request.
-    if (v.issue_open) return "Resolve the customer issue";
-    return pendingSameCleaner(v) ? "Check cleaner availability and reply to the customer" : "No action needed";
-  }
-  if (v.cleaner_concern_open) return "Respond to the cleaner";
-  if (v.issue_open) return "Resolve the customer issue";
+  const alert = ownerAlert(v, paymentFailed);
+  if (alert) return alert.next;
+  if (isClosedVisit(v)) return "No action needed";
   if (v.proposed_pending) return "Review the customer’s date request";
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) return "Review the past visit date";
   if (!v.visit_confirmed) {
@@ -147,11 +190,8 @@ export const nextActionFor = (v: AttentionVisit, paymentFailed: boolean): string
     return "Confirm the date";
   }
   if (v.report_status === "submitted") return "Review the report";
-  if (paymentFailed) return v.payment_requires_action ? "Ask the customer to confirm their card" : "Retry the payment";
-  if (v.issue_open) return "Resolve the customer issue";
-  // A bounced report never reached the client: "waiting for review"
-  // would be a lie — the next step is a re-send, not patience.
-  if (v.report_bounced) return "Resend the report";
+  if (v.charge_waived) return "No payment due";
+  if (v.report_status === "sent" && v.issue_ever && !v.can_charge && v.status !== "approved") return "Waiting for the customer to approve payment";
   if (needsEntry(v)) return "Arrange entry with the client";
   if (checkCleanerLink(v)) return "Send the cleaner link if you haven’t already";
   if (v.report_status === "sent") return "Waiting for the customer’s review";

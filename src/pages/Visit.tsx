@@ -8,7 +8,7 @@ import { fmtPrice } from "@/config/calculator";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
+import { AlertTriangle, CalendarDays, CheckCircle2, Clock3, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
@@ -184,7 +184,7 @@ type ReportData = {
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
 // page, anchored at #report (the report email links straight here).
-function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; refreshVersion: number; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
+function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; visitPreview: boolean; refreshVersion: number; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
   const [rep, setRep] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -219,12 +219,8 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
         setLoadFailed(false);
       })
       .catch(() => {
-        if (repRef.current) {
-          setErr("Couldn't refresh your report — showing the last loaded version. Try again in a moment.");
-        } else {
-          setRep({ ok: false, state: "not_ready" });
-          setLoadFailed(true);
-        }
+        setLoadFailed(true);
+        if (!repRef.current) setRep({ ok: false, state: "not_ready" });
       });
   }, [bt]);
 
@@ -269,7 +265,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
   };
 
   const act = async (payload: Record<string, unknown>, issuePhoto = "") => {
-    if (busy || (payload.action === "approve" && (showIssue || rep?.state === "payment_unknown"))) return;
+    if (visitPreview || rep?.preview || busy || (payload.action === "approve" && (showIssue || rep?.state === "payment_unknown"))) return;
     if (payload.action === "issue") {
       const fingerprint = JSON.stringify([payload.reason ?? "", payload.room ?? "", issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
@@ -415,7 +411,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
   // Unknown payments can only be checked, never retried from this state.
   // P0-4: preview mode is read-only — the server refuses every action
   // for preview tokens; the buttons hide here too.
-  const isPreview = rep?.preview === true;
+  const isPreview = visitPreview || rep?.preview === true;
   const canAct = !isPreview && (rep.state === "awaiting" || rep.state === "payment_issue" || rep.state === "payment_unknown");
   const approvalDateBlock = rep.approval_date_block;
   const futureApprovalDate = approvalDateBlock?.date ?? visitDate;
@@ -445,7 +441,8 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
   return (
     <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
       <h2 className="font-heading text-lg font-bold mb-2">Cleaning report</h2>
-      {isPreview && (
+      {loadFailed && <p className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950" role="alert">Couldn't refresh your report — showing the last loaded version. Try again in a moment.</p>}
+      {isPreview && !visitPreview && (
         <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4" role="status">
           <p className="font-semibold">Preview — actions are disabled</p>
           <p className="text-sm text-muted-foreground">This is how the client page looks. Nothing you do here changes the visit: Approve, Report an issue and card actions are turned off in preview.</p>
@@ -474,7 +471,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
                   : `${rep.issue_photo_count} photos are available with your message.`}
             </p>
           )}
-          <p className="text-sm mt-1">We&apos;ll confirm by email and reply within one business day.</p>
+          {!rep.issue_decision && <p className="text-sm mt-1">We&apos;ll confirm by email and reply within one business day.</p>}
           <p className="text-sm">Questions? Email <a className="underline" href="mailto:hello@gatehousehomecleaning.com">hello@gatehousehomecleaning.com</a> or call <a className="underline" href="tel:+17705258599">(770) 525-8599</a>.</p>
         </div>
       )}
@@ -520,7 +517,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
               {/* Cabinets audit (fix 1): while a dispute is open the
                   card is on file, not "to be charged" — the top block
                   already says the payment is paused. */}
-              <dt className="text-muted-foreground">{rep.state === "paid" ? "Card charged" : rep.state === "issue_open" || rep.state === "payment_unknown" ? "Card on file" : "Card we'll charge"}</dt>
+              <dt className="text-muted-foreground">{rep.state === "paid" ? "Card charged" : rep.state === "issue_open" || rep.state === "payment_unknown" || rep.charge_timer_blocked || rep.charge_timer_block_reason ? "Card on file" : "Card we'll charge"}</dt>
               <dd className="font-semibold text-right">
                 {cardLabel}
                 {cardActionable && (
@@ -607,13 +604,18 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
           <p className="mb-3">Nothing will be charged until you approve — the automatic charge stays blocked for this visit.</p>
           {isFutureVisit ? (
             <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />
-          ) : (
+          ) : isPreview ? null : (
             <>
               <p id="issue-payment-effect" className="mb-2 text-sm">Approving closes your concern and charges your saved card.</p>
               <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve", resolve_issue: true })}>
                 {busy ? "Processing payment…" : rep.issue_decision.decision === "payment_requested" && rep.amount ? `Approve & Pay ${rep.amount}` : rep.amount ? `Resolve issue & pay ${rep.amount}` : "Everything is fine now — approve"}
               </Button>
             </>
+          )}
+          {!isPreview && (
+            <Link to={`/report?bt=${encodeURIComponent(bt)}`} className="mt-2 flex min-h-11 items-center font-semibold underline underline-offset-4">
+              View report or add more details
+            </Link>
           )}
         </div>
       )}
@@ -639,7 +641,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
       )}
       {rep.state === "awaiting" && (
         <ReviewNotice report={rep}>
-          If you don’t approve or send an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
+          If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time after the deadline.
         </ReviewNotice>
       )}
       {rep.review_elapsed && !rep.issue_window_closed && !showIssue && (paid || canAct) && <p className="mb-3 text-sm">{damageHelp} Contact {support}.</p>}
@@ -695,7 +697,7 @@ function ReportSection({ bt, cleanerName, cleanerPhoto, visitDate, visitWindow, 
 
       {issuePhotoWarning && <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">{issuePhotoWarning}</p>}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
-      {!showIssue && needsCardChoice && (
+      {!isPreview && !showIssue && needsCardChoice && (
         <p className="mb-3 text-sm">
           <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
         </p>
@@ -770,6 +772,7 @@ const Visit = () => {
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
   // G6: a failed refetch must not wipe a loaded visit, and a network
   // failure must never be labeled an invalid link.
   const dataRef = useRef<VisitData | null>(null);
@@ -822,6 +825,7 @@ const Visit = () => {
         }
       } else {
         setData(j);
+        setRefreshFailed(false);
         if (refreshReport) setRefreshVersion((version) => version + 1);
         // A confirmation can arrive while the customer is typing.
         // Refresh untouched fields only. Never refill a private code.
@@ -845,7 +849,7 @@ const Visit = () => {
       const prev = dataRef.current;
       if (background && prev?.state === "awaiting_confirmation") return;
       if (prev && prev.state !== "invalid_link" && prev.state !== "transient_error") {
-        setError("Couldn't refresh your visit — showing the last loaded version. Try again in a moment.");
+        setRefreshFailed(true);
       } else {
         setData({ ok: false, state: "transient_error" });
       }
@@ -897,6 +901,7 @@ const Visit = () => {
       }
       if (r.ok && j && j.ok !== false && j.state && j.state !== "invalid_link") {
         setData(j);
+        setRefreshFailed(false);
         if (["save_entry", "delete_entry", "set_entry_choice"].includes(String(payload.action))) {
           setLockupDate(j.lockup_requested ? j.entry_date ?? null : null);
         }
@@ -990,9 +995,14 @@ const Visit = () => {
     || (!data?.entry?.method && entryChoiceSettled(data?.entry_choice?.method));
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
-  // H15: step 2 ("Cleaning") is the visit day itself — a confirmed
-  // visit whose date is today (Atlanta time) is being cleaned today.
-  // Any other confirmed visit stays on step 1.
+  // Today's date controls arrival help. Only a recorded start advances the journey.
+  const savedEntryMethod = data?.entry?.method ?? toVisitMethod(data?.entry_choice?.method);
+  const pendingChange = canReschedule && data?.proposed_pending && data.proposed_date && (
+    <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950" role="status">
+      <p className="font-semibold">Requested change: <strong>{fmtDateUS(data.proposed_date)}</strong>. We’re checking availability.</p>
+      <p className="mt-1 text-sm">{b.confirmed_date ? <>Current visit: <strong>{fmtDateUS(b.confirmed_date)}</strong>. This stays scheduled until we confirm the change.</> : "Your request stays as it is until the new date is confirmed."}</p>
+    </div>
+  );
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   // MB-29: a past date can never be confirmed (the server refuses it
   // later) — say so now instead of a generic error after the round trip.
@@ -1044,9 +1054,11 @@ const Visit = () => {
   const bookingDetails = rows.length > 0 && (
     <dl className={data?.state === "confirmed" ? "mt-3 space-y-2 border-t border-border pt-3" : "space-y-2"}>
       {rows.map(([label, value]) => (
-        <div key={label} className="flex justify-between gap-3 text-sm">
-          <dt className="max-w-[48%] text-muted-foreground">{label}</dt>
-          <dd className="text-right font-semibold">{value}</dd>
+        <div key={label} className={label === "This visit"
+          ? "flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2 text-base"
+          : "flex justify-between gap-3 text-sm"}>
+          <dt className="max-w-[48%] shrink-0 text-muted-foreground">{label}</dt>
+          <dd className={label === "This visit" ? "min-w-0 text-right text-xl font-bold text-sage-foreground" : "min-w-0 text-right font-semibold"}>{value}</dd>
         </div>
       ))}
     </dl>
@@ -1060,12 +1072,12 @@ const Visit = () => {
           <img src={data.cleaner.photo} alt="" className="absolute inset-0 w-16 h-16 rounded-full object-cover" onError={(e) => { e.currentTarget.style.display = "none"; }} />
         )}
       </span>
-      <div className="text-left">
+      <div className="min-w-0 text-left">
         <p className="text-sm uppercase tracking-wide text-muted-foreground">Your cleaner</p>
         <p className="font-heading text-xl font-bold">{data.cleaner.name}</p>
         {data.cleaner.phone && (
           <p className="text-sm">
-            <a className="underline" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
+            <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
           </p>
         )}
       </div>
@@ -1122,22 +1134,26 @@ const Visit = () => {
 
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
-            <Button variant="ghost" size="sm" className="float-right ml-2 min-h-11 px-2" onClick={() => void load()}>
-              <RefreshCw className="w-4 h-4 mr-1" /> Refresh
-            </Button>
-            <h1 className="min-h-11 font-heading text-3xl md:text-4xl font-bold mb-3 text-left">
-              {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
-            </h1>
+            <div className="mb-3 flex items-start justify-between gap-2 text-left">
+              <h1 className="min-w-0 pt-1 font-heading text-3xl font-bold text-sage-foreground md:text-4xl" aria-live="polite">
+                {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
+              </h1>
+              <Button variant="ghost" size="sm" className="min-h-11 shrink-0 px-2" onClick={() => void load()}>
+                <RefreshCw aria-hidden="true" className="mr-1 h-4 w-4" /> Refresh
+              </Button>
+            </div>
+            {refreshFailed && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Couldn't refresh your visit — showing the last loaded version. Try again in a moment.</p>}
+            {pendingChange}
             {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, <a className="underline" href="tel:+17705258599">call Gatehouse</a>.</p>}
         {data.state === "confirmed" && (
-              <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-4 mb-3 text-left">
-                <dl className="grid gap-3 sm:grid-cols-2 border-b border-border mb-3 pb-3">
+              <section aria-label="Confirmed visit details" className="mb-3 rounded-2xl border border-border bg-card p-4 text-left sm:p-5">
+                <dl className="mb-3 grid gap-3 border-b border-border pb-3 min-[430px]:grid-cols-2">
                   <div>
-                    <dt className="text-sm text-muted-foreground">Visit date (confirmed)</dt>
+                    <dt className="flex items-center gap-1.5 text-sm text-muted-foreground"><CalendarDays aria-hidden="true" size={16} className="shrink-0" />Visit date (confirmed)</dt>
                     <dd className="font-heading text-xl font-bold">{b.confirmed_date ? fmtDateUS(b.confirmed_date) : "To be confirmed"}</dd>
                   </div>
                   <div>
-                    <dt className="text-sm text-muted-foreground">Arrival window (Atlanta time)</dt>
+                    <dt className="flex items-center gap-1.5 text-sm text-muted-foreground"><Clock3 aria-hidden="true" size={16} className="shrink-0" />Arrival window (Atlanta time)</dt>
                     <dd className="font-heading text-xl font-bold">{formatArrivalWindow(b.window)}</dd>
                   </div>
                 </dl>
@@ -1148,6 +1164,11 @@ const Visit = () => {
                   </div>
                 )}
                 {bookingDetails}
+                {!cardChoiceNeeded && !data.report_preparing && !data.charge_timer_blocked && !data.charge_timer_block_reason && (
+                  <p className="mt-3 rounded-xl bg-sage/30 px-3 py-2 text-sm leading-relaxed text-sage-foreground">
+                    <strong>No payment due now.</strong> Once we send your report, you’ll have 24 hours to approve payment or report a problem before automatic payment can start.
+                  </p>
+                )}
                 {!isPreview && !data.cleaning_started && !data.report_preparing && isCleaningDay && (
                   <details className="mt-2 border-t border-border">
                     <summary className="cursor-pointer py-3 font-semibold">Cleaner hasn’t arrived?</summary>
@@ -1182,11 +1203,15 @@ const Visit = () => {
               </p>
             )}
             {!isPreview && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
-              <section className="rounded-xl border border-border bg-card p-4 mb-4 text-left" aria-labelledby="visit-entry-heading">
-                <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
+              <section className={entryReady ? "mb-4 rounded-2xl border border-border bg-card p-4 text-left" : "mb-4 rounded-2xl border border-primary/40 bg-card p-4 text-left"} aria-labelledby="visit-entry-heading">
+                <h2 id="visit-entry-heading" className="flex items-center gap-2 font-heading text-lg font-bold">
+                  {entryReady && <CheckCircle2 size={19} className="text-sage-foreground" aria-hidden="true" />}Home entry
+                </h2>
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
-                  {entryReady ? <span>Entry instructions saved.</span>
+                  {entryReady ? <><span className="font-semibold text-sage-foreground">Entry instructions saved.</span>{" "}
+                    {savedEntryMethod === "home" ? "You’ll be home to let your cleaner in."
+                      : savedEntryMethod === "someone" ? "Someone will meet your cleaner." : null}</>
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
@@ -1384,7 +1409,7 @@ const Visit = () => {
 
             {(data.state === "report_sent" || data.state === "issue_open" || data.state === "approved" || data.state === "paid" || data.state === "payment_issue" || data.state === "payment_unknown" || data.state === "waived" || data.state === "refunded") && (
               <section ref={focusReport} id="report" className="scroll-mt-28">
-                <ReportSection bt={bt} refreshVersion={refreshVersion} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
+                <ReportSection bt={bt} visitPreview={isPreview} refreshVersion={refreshVersion} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
               </section>
             )}
 
@@ -1436,12 +1461,6 @@ const Visit = () => {
                       ? "Your old date has already passed — pick any future date and we'll confirm it within one business day."
                       : "We confirm or offer the closest alternative within one business day. Your old date stays until the new one is confirmed."}
                   </p>
-                  {data.proposed_pending && data.proposed_date && (
-                    <p className="text-sm mt-3" role="status">
-                      Requested change: <strong>{fmtDateUS(data.proposed_date)}</strong>. We’re checking availability.
-                      {b.confirmed_date ? <> Current visit: <strong>{fmtDateUS(b.confirmed_date)}</strong>. This stays scheduled until we confirm the change.</> : " Your request stays as it is until the new date is confirmed."}
-                    </p>
-                  )}
                 </details>
               </section>
             )}
@@ -1572,14 +1591,11 @@ const Visit = () => {
                 <summary className="py-3 cursor-pointer font-medium">Visit progress</summary>
               <JourneySteps
                 current={
-                  // A paid visit is finished — every step is done, none is
-                  // current. (current past the last index marks all done.)
                   ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
                   : data.report_preparing ? 3
-                  : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed"].includes(data.state) ? 0
-                  : data.state === "confirmed" && isCleaningDay ? 2
-                  : ["confirmed", "date_declined"].includes(data.state) ? 1
-                  
+                  : data.cleaning_started ? 2
+                  : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed", "date_declined"].includes(data.state) ? 0
+                  : data.state === "confirmed" ? 1
                   : 4
                 }
               />
