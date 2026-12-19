@@ -1,3 +1,4 @@
+import { readPriority } from "./_visit_priority.js";
 import { freeCancellation } from "../src/config/cancellation.js";
 import { cleaningStarted, reportSubmitted } from "./_room_report.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
@@ -51,7 +52,7 @@ type BookingRow = {
   // the same room list the cleaner checklist and the owner report
   // read. The client page (/visit) shows it too.
   lockup_on?: string | null;
-  checklist?: { locked_on?: string; rooms?: Array<{ name?: string }> } | string | null;
+  checklist?: { visit_priority?: unknown; locked_on?: string; rooms?: Array<{ name?: string }> } | string | null;
   report_status?: string | null;
   issue_open?: boolean | null; issue_ever?: boolean | null;
   // Waive durability (fix round 2): the `charge_waived` column
@@ -969,6 +970,7 @@ export default async function handler(req: Req, res: Res) {
         // checklist and the owner report show, so the client sees
         // what is included instead of a bare service name.
         rooms: rowRoomNames(row),
+        visit_priority: row?.checklist && typeof row.checklist === "object" ? readPriority(row.checklist.visit_priority) : undefined,
         alt_dates: (meta["gh_alt_dates"] ?? "").split(",").filter(Boolean),
         // V2: a pending client proposal survives reloads — the old
         // agreed date stays the agreement until the owner confirms.

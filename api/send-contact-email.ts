@@ -1,3 +1,4 @@
+import { bookingPriority, visitPriorities } from "./_visit_priority.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
@@ -535,6 +536,7 @@ const ContactSchema = z.object({
   // never trusts the browser-sent price for the signed booking token.
   frequency: z.enum(["every2weeks", "onetime"]).optional(),
   service_key: z.enum(["standard", "deep", "moveinout"]).optional(),
+  visit_priority: z.enum(visitPriorities).optional(),
   cleaned_recently: z.boolean().optional(),
   addons: z.object({
     insideOven: z.boolean().optional(),
@@ -1045,7 +1047,7 @@ export default async function handler(req: Req, res: Res) {
               // stored in the row, Stripe metadata, or email.
               access_notes: null,
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
-              checklist: { rooms, free_cancellation: true, ...(receipt ? { contact_receipt: receipt } : {}) },
+              checklist: { rooms, free_cancellation: true, ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
               is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
                 process.env.QUO_SMS_MODE === "pilot" && /^(sk|rk)_test_/.test(signingSecret)),

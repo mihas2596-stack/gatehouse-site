@@ -634,6 +634,26 @@ describe("full cabinet chain", () => {
     expect(rows[0].status).toBe("requested");
   });
 
+  it("keeps the client priority through autosave and requires the correct review before publishing", async () => {
+    const ct = confirmedWorld();
+    rows[0].checklist = { ...checklist(), visit_priority: "bathrooms" };
+    const changed = { ...checklist(), visit_priority: "floors", priority_reviewed: true };
+    expect((await CL({ ct, action: "checklist", checklist: changed })).code).toBe(200);
+    expect(rows[0].checklist).toMatchObject({ visit_priority: "bathrooms" });
+    expect(rows[0].checklist).not.toHaveProperty("priority_reviewed");
+    expect((await VSGET()).body.visit_priority).toBe("bathrooms");
+    const send = { ct, action: "submit", checklist: changed };
+    expect((await CL(send)).body.error).toBe("priority_review_required");
+    expect((await CL({ ...send, reviewed_priority: "floors" })).body.error).toBe("priority_review_required");
+    expect(resendSubjects).toHaveLength(0);
+    const reviewed = { ...send, reviewed_priority: "bathrooms" };
+    expect((await CL(reviewed)).body.published).toBe(true);
+    expect((await CL(reviewed)).body.already).toBe(true);
+    expect((await RPGET()).body.checklist).toMatchObject({ visit_priority: "bathrooms" });
+    expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("requires the cleaner to lock up only for an explicit request, then includes it once", async () => {
     const ct = confirmedWorld();
     const saved = await VS({ action: "save_entry", method: "arrange", secret: "test-only-entry", lockup_on: VISIT_DATE });
@@ -1331,6 +1351,34 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("keeps a private priority first in the report and requires a cleaner review on a phone", async () => {
+    const ct = confirmedWorld();
+    rows[0].checklist = { ...checklist(), visit_priority: "bathrooms" };
+    rows[0].no_photo_zones = "Bathrooms";
+    photos = photos.filter(p => p.room === "Kitchen");
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.goto(origin + "/cleaner?ct=" + ct);
+      await page.getByText(/Client priority: Bathrooms/).waitFor();
+      const check = page.getByRole("checkbox", { name: /I reviewed the client/ });
+      await check.waitFor();
+      expect(await page.getByRole("button", { name: "Check the client’s priority" }).isDisabled()).toBe(true);
+      await check.check();
+      await page.getByRole("button", { name: "Finish & send report", exact: true }).click();
+      await check.waitFor({ state: "detached" });
+      expect(rows[0].checklist).toMatchObject({ visit_priority: "bathrooms", priority_reviewed: true });
+      for (const path of ["/report", "/visit"]) {
+        await page.goto(origin + path + "?bt=" + bt() + "#report");
+        await page.getByText("Your priority: Bathrooms", { exact: true }).first().waitFor();
+        const bathroom = page.locator('article[aria-label="Bathrooms"]');
+        await bathroom.waitFor();
+        expect(await bathroom.locator("img").count()).toBe(0);
+        expect(await page.locator('article[aria-label="Bathrooms"],article[aria-label="Kitchen"]').first().getAttribute("aria-label")).toBe("Bathrooms");
+      }
+      expect(piCalls).toHaveLength(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("shows free cancellation terms and switches to work in progress only after entry", async () => {
     const ct = confirmedWorld();
     rows[0].checklist = { ...checklist(), free_cancellation: true };

@@ -1,3 +1,4 @@
+import { readPriority } from "./_visit_priority.js";
 import { authorizeSmsVisitScope, bookingReadToken, type SmsVisitScope } from "./_booking_links.js";
 import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // /api/report — client-facing photo-report portal endpoint.
@@ -1088,7 +1089,11 @@ export default async function handler(req: Req, res: Res) {
         issue_decision: issueDecision,
         // §10/§11: the cleaner's completed checklist travels with the
         // report — the client sees what was actually done, room by room.
-        checklist: canReadReport && visibleRooms.length ? { rooms: customerRooms(visibleRooms) } : null,
+        checklist: canReadReport && visibleRooms.length ? {
+          rooms: customerRooms(visibleRooms),
+          ...(row?.checklist?.priority_reviewed && readPriority(row.checklist.visit_priority)
+            ? { visit_priority: row.checklist.visit_priority } : {}),
+        } : null,
         resolution: meta["gh_issue_resolved_at"]
           ? {
               resolved_at: meta["gh_issue_resolved_at"],

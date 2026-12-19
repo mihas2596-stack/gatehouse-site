@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Menu, Mail, Phone, X } from "lucide-react";
+import { NICK_SMS } from "./AskNick";
+import { Menu, Mail, Phone, X, MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const navLinks = [
@@ -110,6 +111,7 @@ const Header = () => {
             </span>
           </Link>
           <div className="hidden shrink-0 items-center gap-4 lg:flex">
+            {location.pathname === "/quote" && <a href={NICK_SMS} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary underline"><MessageCircle size={16} aria-hidden="true" />Text Nick</a>}
             <a
               href="tel:+17705258599"
               aria-label="Call Gatehouse Home Cleaning (770) 525-8599"
@@ -142,6 +144,7 @@ const Header = () => {
                 id="header-help-panel"
                 className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-2 shadow-lg"
               >
+                {location.pathname === "/quote" && <a href={NICK_SMS} className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-semibold text-primary underline"><MessageCircle size={16} aria-hidden="true" />Text Nick</a>}
                 <a
                   href="tel:+17705258599"
                   aria-label="Call Gatehouse Home Cleaning (770) 525-8599"

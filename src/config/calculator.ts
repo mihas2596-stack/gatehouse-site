@@ -261,3 +261,20 @@ export function priceBreakdown(opts: {
     recurring_total: scaleTestPrice(recurring_with_addons),
   };
 }
+
+// Only compare priced, single visits to a lived-in home. Both choices
+// include all three interiors and retain the customer's other extras.
+export function kitchenAlternative(input: CalcInput) {
+  const { service, addons } = input;
+  if (input.testScale || (service !== "deep" && service !== "standard") ||
+      (service === "standard" && (input.frequency !== "onetime" ||
+       !addons?.insideOven || !addons.insideFridge || !addons.insideCabinets))) return null;
+  const common = { ...input, frequency: "onetime" as const };
+  const current = calcPrice(common);
+  const next = service === "deep" ? "standard" as const : "deep" as const;
+  const extras = { ...addons, insideOven: true, insideFridge: true, insideCabinets: true };
+  const price = calcPrice({ ...common, service: next, addons: extras });
+  return current !== null && price !== null && price < current
+    ? { service: next, price, saving: current - price, extras }
+    : null;
+}
