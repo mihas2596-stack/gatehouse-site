@@ -12,8 +12,13 @@ export default function AskNick() {
   const option = "flex min-h-12 items-center justify-center gap-2 rounded-xl border border-border bg-card px-3 py-2 font-semibold text-primary hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring";
   return (
     <Dialog>
-      <DialogTrigger className="inline-flex min-h-12 shrink-0 items-center justify-center gap-1.5 rounded-full border border-sage-foreground/30 bg-card px-3 text-base font-semibold text-sage-foreground hover:bg-sage/20 focus-visible:ring-2 focus-visible:ring-ring sm:px-4">
-        <MessageCircle aria-hidden="true" size={18} />Ask Nick
+      <DialogTrigger className="mt-2 inline-flex min-h-12 max-w-full items-center justify-center gap-2 rounded-lg text-[15px] text-sage-foreground focus-visible:ring-2 focus-visible:ring-ring min-[360px]:text-base xl:mt-0 xl:shrink-0 xl:gap-1.5 xl:rounded-full xl:border xl:border-sage-foreground/30 xl:bg-card xl:px-4 xl:font-semibold xl:hover:bg-sage/20">
+        <img src={portrait} width={38} height={38} alt="" className="size-9 shrink-0 rounded-full object-cover object-top ring-1 ring-border min-[360px]:size-[38px] xl:hidden" />
+        <span className="text-left xl:hidden">
+          Questions? <span className="font-semibold text-primary underline underline-offset-4">Ask Nick, the owner</span>
+        </span>
+        <MessageCircle className="hidden xl:block" aria-hidden="true" size={18} />
+        <span className="hidden xl:inline">Ask Nick</span>
       </DialogTrigger>
       <DialogPortal>
         <DialogOverlay className="z-[150] bg-black/40" />

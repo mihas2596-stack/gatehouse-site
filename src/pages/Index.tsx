@@ -97,13 +97,13 @@ const Index = () => {
           <p className="mx-auto mt-3 max-w-md text-balance text-lg leading-relaxed text-foreground md:mx-0 md:mt-5">
             One-time, recurring, and deep cleaning. Review your private photo report room by room.
           </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 md:mt-6 md:justify-start">
-            <Button asChild variant="hero" size="lg" className="min-h-12 flex-1 rounded-full px-3 sm:flex-none sm:px-8">
+          <div className="mt-4 flex flex-col items-center md:mt-6 md:items-start xl:flex-row xl:flex-wrap xl:items-center xl:gap-x-2">
+            <Button asChild variant="hero" size="lg" className="min-h-12 w-full rounded-full px-8 md:w-auto">
               <Link to="/quote" data-main-cta>See My Price</Link>
             </Button>
+            <p className="mt-2 w-full text-sm text-muted-foreground xl:order-last">No email or card needed to see your price.</p>
             <AskNick />
           </div>
-          <p className="mt-2 text-sm text-muted-foreground">No email or card needed to see your price.</p>
         </div>
         <figure id="work-photo" className="mx-auto w-full max-w-lg scroll-mt-24 rounded-2xl bg-card shadow-warm ring-1 ring-border/70 md:max-w-none">
           <img
@@ -181,7 +181,7 @@ const Index = () => {
       </div>
     </section>
 
-    <section aria-labelledby="meet-nick" className="border-b border-border/60 bg-card">
+    <section aria-labelledby="meet-nick" className="hidden border-b border-border/60 bg-card xl:block">
       <div className="container mx-auto grid max-w-5xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 py-5 sm:gap-x-6 sm:py-6">
         <img
           src={ownerPortrait}
@@ -204,22 +204,19 @@ const Index = () => {
       </div>
     </section>
 
-    <section className="pt-6 pb-3 md:pt-8">
-      <div className="container text-center">
-        <Button asChild variant="hero" size="lg" className="w-full rounded-full px-8 sm:w-auto">
+    <section className="py-5 md:py-7 xl:pt-8 xl:pb-6">
+      <div className="container flex flex-col items-center justify-center gap-y-1 text-center md:flex-row md:gap-x-10 xl:flex-col xl:gap-y-3">
+        <Button asChild variant="hero" size="lg" className="w-full rounded-full px-8 md:w-auto">
           <Link to="/quote" data-main-cta>See My Price</Link>
         </Button>
+        <p id="areas" className="max-w-2xl scroll-mt-16 text-base text-muted-foreground xl:px-4">
+          <span className="hidden xl:inline">Serving {cities.join(", ")}.{" "}</span>
+          <Link to="/areas" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4 xl:ml-2">
+            Check our service area
+          </Link>
+        </p>
       </div>
     </section>
-
-    {/* Compact areas line — the cities stay on the homepage as one
-        quiet line under the final CTA, not a standalone section. */}
-    <p id="areas" className="scroll-mt-16 mx-auto max-w-2xl px-4 pb-6 text-center text-base text-muted-foreground">
-      Serving {cities.join(", ")}.
-      <Link to="/areas" className="ml-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">
-        Check our service area
-      </Link>
-    </p>
   </div>
   );
 };
