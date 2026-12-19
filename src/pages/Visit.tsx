@@ -194,6 +194,8 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
   // of the (false) "will appear after your cleaning" text.
   const [loadFailed, setLoadFailed] = useState(false);
   const repRef = useRef<ReportData | null>(null);
+  // A delayed refresh cannot replace a newer report or an acknowledged action.
+  const reportRead = useRef(0);
   useEffect(() => { repRef.current = rep; }, [rep]);
   // S13: Approve refused with card_confirmation_required — several
   // cards on file, none confirmed for this booking. The link below
@@ -211,14 +213,17 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
   // fetch that fails before anything loaded shows not_ready, and then
   // with a retry button.
   const reload = useCallback(() => {
+    const read = ++reportRead.current;
     return readCustomerPage("report", bt)
       .then(async (r) => {
         const j = (await r.json()) as ReportData;
+        if (read !== reportRead.current) return;
         if (!r.ok || j.ok === false) throw new Error("bad");
         setRep(j);
         setLoadFailed(false);
       })
       .catch(() => {
+        if (read !== reportRead.current) return;
         setLoadFailed(true);
         if (!repRef.current) setRep({ ok: false, state: "not_ready" });
       });
@@ -272,6 +277,7 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
         issueRequest.current = { fingerprint, id: crypto.randomUUID?.() ?? `issue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
       }
     }
+    reportRead.current++;
     setBusy(true);
     setErr("");
     setIssuePhotoWarning("");
@@ -322,7 +328,9 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
         setRep((current) => current ? { ...current, issue_window_closed: true } : current);
         setErr("Your message wasn’t sent. You can copy it below and email us.");
       } else if (j && j.state && j.state !== "invalid_link") {
+        reportRead.current++;
         setRep(j);
+        setLoadFailed(false);
         if (payload.action === "issue" && j.photo_save_failed) setIssuePhotoWarning(ISSUE_PHOTO_SAVE_FAILED);
         onChanged();
         // A sent issue clears the form (including the photo).
@@ -641,7 +649,7 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
       )}
       {rep.state === "awaiting" && (
         <ReviewNotice report={rep}>
-          If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time after the deadline.
+          If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time, not at the review deadline.
         </ReviewNotice>
       )}
       {rep.review_elapsed && !rep.issue_window_closed && !showIssue && (paid || canAct) && <p className="mb-3 text-sm">{damageHelp} Contact {support}.</p>}
@@ -995,14 +1003,25 @@ const Visit = () => {
     || (!data?.entry?.method && entryChoiceSettled(data?.entry_choice?.method));
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
-  // Today's date controls arrival help. Only a recorded start advances the journey.
   const savedEntryMethod = data?.entry?.method ?? toVisitMethod(data?.entry_choice?.method);
+  const entryNeeded = !isPreview && data?.entry_available && !entryReady && !data.cleaning_started && !data.report_preparing;
+  const paymentNote = data?.state === "confirmed" && !cardChoiceNeeded && !data.report_preparing &&
+    !data.charge_timer_blocked && !data.charge_timer_block_reason && (
+      <p className="my-3 rounded-xl bg-sage/30 px-3 py-2 text-left text-sm leading-relaxed text-sage-foreground">
+        <strong>No payment due now.</strong> Once we send your report, you’ll have 24 hours to approve payment or report a problem before automatic payment can start.
+      </p>
+    );
   const pendingChange = canReschedule && data?.proposed_pending && data.proposed_date && (
-    <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950" role="status">
-      <p className="font-semibold">Requested change: <strong>{fmtDateUS(data.proposed_date)}</strong>. We’re checking availability.</p>
-      <p className="mt-1 text-sm">{b.confirmed_date ? <>Current visit: <strong>{fmtDateUS(b.confirmed_date)}</strong>. This stays scheduled until we confirm the change.</> : "Your request stays as it is until the new date is confirmed."}</p>
-    </div>
+    <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950" role="status">
+      Requested change: <strong>{fmtDateUS(data.proposed_date)}</strong>. We’re checking availability.
+      <span className="mt-1 block text-sm">
+        {data.state === "confirmed" && b.confirmed_date
+          ? <>Current visit: <strong>{fmtDateUS(b.confirmed_date)}</strong>. This stays scheduled until we confirm the change.</>
+          : <>{b.confirmed_date && <>Previous date: <strong>{fmtDateUS(b.confirmed_date)}</strong>. </>}The new date isn’t booked yet. We’ll email you when it’s confirmed.</>}
+      </span>
+    </p>
   );
+  // Today's date controls arrival help. Only a recorded start advances the journey.
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   // MB-29: a past date can never be confirmed (the server refuses it
   // later) — say so now instead of a generic error after the round trip.
@@ -1134,20 +1153,20 @@ const Visit = () => {
 
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
-            <div className="mb-3 flex items-start justify-between gap-2 text-left">
-              <h1 className="min-w-0 pt-1 font-heading text-3xl font-bold text-sage-foreground md:text-4xl" aria-live="polite">
-                {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared" : STATE_HEADLINE[data.state] ?? "Your visit"}
-              </h1>
-              <Button variant="ghost" size="sm" className="min-h-11 shrink-0 px-2" onClick={() => void load()}>
+              <Button variant="ghost" size="sm" className="float-right ml-2 min-h-11 px-2" onClick={() => void load()}>
                 <RefreshCw aria-hidden="true" className="mr-1 h-4 w-4" /> Refresh
               </Button>
-            </div>
+              <h1 className="mb-3 min-h-11 pt-1 text-left font-heading text-3xl font-bold text-sage-foreground md:text-4xl" aria-live="polite">
+                {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared"
+                  : pendingChange && ["date_passed", "date_declined"].includes(data.state) ? "New date requested"
+                  : STATE_HEADLINE[data.state] ?? "Your visit"}
+              </h1>
             {refreshFailed && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Couldn't refresh your visit — showing the last loaded version. Try again in a moment.</p>}
             {pendingChange}
             {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, <a className="underline" href="tel:+17705258599">call Gatehouse</a>.</p>}
         {data.state === "confirmed" && (
-              <section aria-label="Confirmed visit details" className="mb-3 rounded-2xl border border-border bg-card p-4 text-left sm:p-5">
-                <dl className="mb-3 grid gap-3 border-b border-border pb-3 min-[430px]:grid-cols-2">
+              <section aria-label="Confirmed visit details" className="mb-3 rounded-2xl border border-border bg-card p-3 text-left sm:p-5">
+                <dl className="mb-3 grid gap-2 border-b border-border pb-3 min-[430px]:grid-cols-2">
                   <div>
                     <dt className="flex items-center gap-1.5 text-sm text-muted-foreground"><CalendarDays aria-hidden="true" size={16} className="shrink-0" />Visit date (confirmed)</dt>
                     <dd className="font-heading text-xl font-bold">{b.confirmed_date ? fmtDateUS(b.confirmed_date) : "To be confirmed"}</dd>
@@ -1164,11 +1183,7 @@ const Visit = () => {
                   </div>
                 )}
                 {bookingDetails}
-                {!cardChoiceNeeded && !data.report_preparing && !data.charge_timer_blocked && !data.charge_timer_block_reason && (
-                  <p className="mt-3 rounded-xl bg-sage/30 px-3 py-2 text-sm leading-relaxed text-sage-foreground">
-                    <strong>No payment due now.</strong> Once we send your report, you’ll have 24 hours to approve payment or report a problem before automatic payment can start.
-                  </p>
-                )}
+                {!entryNeeded && paymentNote}
                 {!isPreview && !data.cleaning_started && !data.report_preparing && isCleaningDay && (
                   <details className="mt-2 border-t border-border">
                     <summary className="cursor-pointer py-3 font-semibold">Cleaner hasn’t arrived?</summary>
@@ -1338,13 +1353,14 @@ const Visit = () => {
                 </details>
               </section>
             )}
+            {entryNeeded && paymentNote}
             {data.state === "card_needed" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 We have your request. Nothing is booked or charged yet — the next step is saving
                 your card ($0 today). {PENDING_VISIT_EMAIL}
               </p>
             )}
-            {!scheduleLocked && data.state === "date_passed" && (
+            {!scheduleLocked && data.state === "date_passed" && (!pendingChange || b.confirmed_date) && (
               <p className="text-lg text-foreground mb-6 text-center">
                 {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a> before choosing a new date or cancelling.</> : <>
                   The date for this visit has already passed, so nothing is booked for that day and
@@ -1359,7 +1375,7 @@ const Visit = () => {
                 request details are kept.
               </p>
             )}
-            {!scheduleLocked && data.state === "date_declined" && (
+            {!scheduleLocked && !pendingChange && data.state === "date_declined" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 The date you picked doesn&apos;t work on our side. Pick one of the alternatives, or
                 suggest your own — your request and your saved card stay exactly as they are, and
@@ -1441,7 +1457,7 @@ const Visit = () => {
                     </div>
                   </div>
                 )}
-                <details className="border-t border-border pb-1 text-left open:rounded-xl open:border open:bg-card open:px-4 open:mb-4" open={data.state === "date_passed" || data.state === "date_declined" || !!data.proposed_pending || window.location.hash === "#choose-date"}>
+                <details className="border-t border-border pb-1 text-left open:rounded-xl open:border open:bg-card open:px-4 open:mb-4" open={(!pendingChange && (data.state === "date_passed" || data.state === "date_declined")) || window.location.hash === "#choose-date"}>
                   <summary className="cursor-pointer font-semibold py-3">Need a different date?</summary>
                   <div className="flex flex-col sm:flex-row gap-3">
                     <input

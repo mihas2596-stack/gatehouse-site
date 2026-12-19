@@ -133,11 +133,14 @@ const Report = () => {
   // G6: a failed refetch must not wipe a loaded report, and a network
   // failure must never be labeled an invalid link.
   const dataRef = useRef<ReportData | null>(null);
+  // A delayed refresh cannot replace a newer report or an acknowledged action.
+  const reportRead = useRef(0);
   useEffect(() => {
     dataRef.current = data;
   }, [data]);
 
   const load = useCallback(async () => {
+    const read = ++reportRead.current;
     if (!bt) {
       setData({ ok: false, state: "invalid_link" });
       setLoading(false);
@@ -153,6 +156,7 @@ const Report = () => {
       } catch {
         throw new Error("unparsable");
       }
+      if (read !== reportRead.current) return;
       if (!r.ok || j.ok === false) {
         if (j.state === "invalid_link") {
           setData({ ok: false, state: "invalid_link" });
@@ -164,6 +168,7 @@ const Report = () => {
         setRefreshFailed(false);
       }
     } catch {
+      if (read !== reportRead.current) return;
       const prev = dataRef.current;
       if (prev && prev.state !== "invalid_link" && prev.state !== "transient_error") {
         setRefreshFailed(true);
@@ -215,13 +220,14 @@ const Report = () => {
   };
 
   const act = async (action: "approve" | "issue", { resolveIssue = false, issuePhoto = "" } = {}) => {
-    if (busy || (action === "approve" && (issueOpen || paidIssueOpen || followupOpen || data?.state === "payment_unknown"))) return;
+    if (data?.preview || busy || (action === "approve" && (issueOpen || paidIssueOpen || followupOpen || data?.state === "payment_unknown"))) return;
     if (action === "issue") {
       const fingerprint = JSON.stringify([issueText, issueRoom, issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
         issueRequest.current = { fingerprint, id: crypto.randomUUID?.() ?? `issue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
       }
     }
+    reportRead.current++;
     setBusy(true);
     setActionError("");
     setIssuePhotoWarning("");
@@ -266,7 +272,11 @@ const Report = () => {
       // the server refuses to guess. Lead to the existing confirm_card
       // flow instead of leaving a dead Approve button; no charge made.
       if (j && j.error === "card_confirmation_required") {
-        if (j.state && j.state !== "invalid_link") setData(j);
+        if (j.state && j.state !== "invalid_link") {
+          reportRead.current++;
+          setData(j);
+          setRefreshFailed(false);
+        }
         setNeedsCardChoice(true);
         setActionError("We found more than one card on file and can't tell which one is for this visit — no charge was made. Please choose which card to use for this booking.");
       // 3DS (H1): the challenge did not finish the payment — either the
@@ -274,7 +284,11 @@ const Report = () => {
       // the challenge still needs action. Say so plainly and do not
       // loop: the client tries again or emails us. No charge was made.
       } else if (j && j.error === "payment_requires_action") {
-        if (j.state && j.state !== "invalid_link") setData(j);
+        if (j.state && j.state !== "invalid_link") {
+          reportRead.current++;
+          setData(j);
+          setRefreshFailed(false);
+        }
         setActionError("Your card needs extra verification to complete this payment — please try again, or email hello@gatehousehomecleaning.com and we'll help you pay. No charge was made.");
       // Date and window errors carry no report state. Keep the loaded report.
       } else if (j?.error === "report_too_early") {
@@ -288,7 +302,9 @@ const Report = () => {
         setActionError("Your message wasn’t sent. You can copy it below and email us.");
       } else if (j && j.state && j.state !== "invalid_link") {
         if (action === "issue" && j.ok !== false && !j.error && (!j.already || j.followup_recorded || j.issue_replayed)) issueRequest.current = null;
+        reportRead.current++;
         setData(j);
+        setRefreshFailed(false);
         if (action === "issue" && j.photo_save_failed) setIssuePhotoWarning(ISSUE_PHOTO_SAVE_FAILED);
         if (j.already === true && j.followup_recorded === true) {
           // A follow-up on an already-open issue was recorded by the
@@ -639,7 +655,7 @@ const Report = () => {
             <h1 className="mb-4 font-heading text-3xl font-bold text-sage-foreground md:text-4xl">Your cleaning report</h1>
             {summary}
             <ReviewNotice report={data}>
-              {!reportEmpty && "If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time after the deadline."}
+              {!reportEmpty && "If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time after the deadline, not at this exact minute."}
             </ReviewNotice>
             {damageNotice}
             {reportPhotos}

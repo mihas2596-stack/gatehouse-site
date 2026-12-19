@@ -69,6 +69,14 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await expect(page.getByText(/Couldn't refresh your visit/)).toHaveCount(0);
     await fits(page);
 
+    visit = { ...base, booking: { ...booking, confirmed_date: "2025-01-05" }, state: "date_passed",
+      proposed_date: "2099-06-10", proposed_pending: true };
+    await refresh.click();
+    await expect(page.getByRole("heading", { name: "New date requested" })).toBeVisible();
+    await expect(page.getByText(/The new date isn’t booked yet/)).toBeVisible();
+    await expect(page.getByText(/This stays scheduled/)).toHaveCount(0);
+    await expect(page.getByText(/This visit date has passed/)).toBeVisible();
+
     visit = { ...base, state: "report_sent" };
     for (const path of ["/visit?bt=fixture-report#report", "/report?bt=fixture-report"]) {
       await page.goto(path);
@@ -103,5 +111,67 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
       await fits(page);
     }
     expect(writes).toEqual([]);
+  });
+}
+
+for (const path of ["/visit?bt=fixture-delay#report", "/report?bt=fixture-delay"]) {
+  test(`a late refresh cannot undo an acknowledged issue on ${path.split("?")[0]}`, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const origin = new URL(baseURL!).origin;
+    const booking = { confirmed_date: "2025-01-05", date: "2025-01-05", first: "$149" };
+    const report = { ok: true, booking, amount: "$149", state: "awaiting",
+      checklist: { rooms: [{ name: "Kitchen", result: "complete", items: [] }] }, photo_items: [] };
+    let posted = 0;
+    let mode = "online";
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let held = false;
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/api/report") {
+        if (route.request().method() === "POST") {
+          expect(route.request().postDataJSON().action).toBe("issue");
+          posted++;
+          return route.fulfill({ json: { ...report, state: "issue_open", charge_timer_blocked: true } });
+        }
+        if (mode === "offline") return route.fulfill({ status: 503, json: { ok: false } });
+        if (mode === "wait") {
+          held = true;
+          await hold;
+        }
+        return route.fulfill({ json: report });
+      }
+      if (route.request().method() !== "GET") return route.abort();
+      if (url.pathname === "/api/visit") return route.fulfill({ json: {
+        ok: true, booking, state: posted ? "issue_open" : "report_sent",
+      } });
+      return url.pathname.startsWith("/api/") ? route.abort() : route.continue();
+    });
+    await page.goto(path);
+    const open = page.getByRole("button", { name: "Report an issue" });
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await expect(open).toBeVisible();
+    mode = "offline";
+    await refresh.click();
+    const stale = page.getByText(/Couldn't refresh your report/);
+    await expect(stale).toBeVisible();
+    mode = "wait";
+    await refresh.click();
+    await expect.poll(() => held).toBe(true);
+    await open.click();
+    await page.getByLabel("Which room?").selectOption("Kitchen");
+    await page.getByLabel("What isn't right?").fill("Please review the counter.");
+    await page.getByRole("button", { name: /Send.*pause payment/ }).click();
+    const received = page.getByText(/Automatic payment is paused for this visit|Your payment is paused/);
+    await expect(received).toBeVisible();
+    await expect(stale).toHaveCount(0);
+    const done = page.waitForResponse(response => new URL(response.url()).pathname === "/api/report" && response.request().method() === "GET");
+    release();
+    await (await done).finished();
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await expect(received).toBeVisible();
+    await expect(open).toHaveCount(0);
+    expect(posted).toBe(1);
   });
 }
