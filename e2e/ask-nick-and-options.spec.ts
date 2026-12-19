@@ -11,7 +11,22 @@ for (const width of [320, 390, 430, 820, 1440]) {
     const fits = async () => expect(await page.evaluate(() =>
       document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await page.goto("/");
-    const ask = page.getByRole("button", { name: "Ask Nick", exact: true });
+    const compact = width < 1280;
+    const ask = page.getByRole("button", { name: compact ? "Questions? Ask Nick, the owner" : "Ask Nick", exact: true });
+    const firstQuote = page.locator(".hero-section a[data-main-cta]");
+    await expect(ask.locator("img")).toBeVisible({ visible: compact });
+    await expect(page.locator("#meet-nick")).toBeVisible({ visible: !compact });
+    await expect(page.locator("#areas").getByText(/Serving Sugar Hill/)).toBeVisible({ visible: !compact });
+    await expect(page.getByRole("link", { name: "Check our service area" })).toHaveAttribute("href", "/areas");
+    await expect(page.locator("a[data-main-cta]")).toHaveCount(2);
+    if (compact) {
+      const top = await firstQuote.boundingBox();
+      const contact = await ask.boundingBox();
+      expect(contact!.y).toBeGreaterThanOrEqual(top!.y + top!.height);
+      expect(contact!.height).toBeGreaterThanOrEqual(44);
+      if (width < 768) expect(top!.width).toBeGreaterThanOrEqual(width - 44);
+    }
+    await fits();
     await ask.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("link", { name: "Text Nick" })).toHaveAttribute("href", "sms:+17705258599");
@@ -21,7 +36,7 @@ for (const width of [320, 390, 430, 820, 1440]) {
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(ask).toBeFocused();
-    await page.locator(".hero-section a[data-main-cta]").click();
+    await firstQuote.click();
     if (width < 1024) await page.getByRole("button", { name: "Help", exact: true }).click();
     await expect(page.getByRole("link", { name: "Text Nick" })).toHaveAttribute("href", "sms:+17705258599");
     if (width < 1024) await page.keyboard.press("Escape");

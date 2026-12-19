@@ -1388,7 +1388,11 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/");
       for (const width of [320, 390, 430, 820, 1440]) {
         await page.setViewportSize({ width, height: width < 390 ? 640 : 900 });
-        await page.getByRole("button", { name: "Ask Nick", exact: true }).click();
+        const compact = width < 1280;
+        const ask = page.getByRole("button", { name: compact ? "Questions? Ask Nick, the owner" : "Ask Nick", exact: true });
+        expect(await page.locator("#meet-nick").isVisible()).toBe(!compact);
+        expect(await page.locator('#areas a[href="/areas"]').isVisible()).toBe(true);
+        await ask.click();
         const panel = page.getByRole("dialog");
         expect(await panel.getByRole("link", { name: "Text Nick" }).getAttribute("href")).toBe("sms:+17705258599");
         expect(await panel.getByRole("link", { name: "Send a message" }).getAttribute("href")).toBe("/contact");
