@@ -121,14 +121,35 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await page.getByRole("button", { name: "Hide sample report" }).click();
     await expect(sample).toBeFocused();
     await expect(sample).toHaveAttribute("aria-expanded", "false");
-    await page.getByRole("img", { name: "Nick, owner of Gatehouse Home Cleaning" }).evaluate((img: HTMLImageElement) => img.decode());
     const owner = page.locator('section[aria-labelledby="meet-nick"]');
     const payment = (await page.locator("#when-you-pay").boundingBox())!;
-    const profile = (await owner.boundingBox())!;
-    expect(profile.y).toBeGreaterThanOrEqual(payment.y + payment.height);
-    expect((await page.locator("main a[data-main-cta]").last().boundingBox())!.y).toBeGreaterThanOrEqual(profile.y + profile.height);
-    await expect(owner.getByRole("link", { name: "Email Nick" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
-    await owner.getByRole("link", { name: "About Gatehouse" }).click();
+    const lastPrice = (await page.locator("main a[data-main-cta]").last().boundingBox())!;
+    if (width < 1280) {
+      await expect(owner).toBeHidden();
+      const ask = page.getByRole("button", { name: "Questions? Ask Nick, the owner", exact: true });
+      const portrait = ask.locator("img");
+      await expect(portrait).toBeVisible();
+      await portrait.evaluate((img: HTMLImageElement) => img.decode());
+      const profile = (await ask.boundingBox())!;
+      const firstPrice = (await price.boundingBox())!;
+      expect(profile.y).toBeGreaterThanOrEqual(firstPrice.y + firstPrice.height);
+      expect(profile.y + profile.height).toBeLessThanOrEqual(payment.y);
+      expect(lastPrice.y).toBeGreaterThanOrEqual(payment.y + payment.height);
+      const areas = (await page.getByRole("link", { name: "Check our service area" }).boundingBox())!;
+      if (width < 768) expect(areas.y).toBeGreaterThanOrEqual(lastPrice.y + lastPrice.height);
+      else expect(areas.x).toBeGreaterThanOrEqual(lastPrice.x + lastPrice.width);
+      const footer = page.getByRole("contentinfo");
+      await expect(footer.locator("a[href^='mailto:']")).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+      if (width < 768) await footer.getByRole("button", { name: "Site links" }).click();
+      await footer.getByRole("link", { name: "About Gatehouse" }).click();
+    } else {
+      await page.getByRole("img", { name: "Nick, owner of Gatehouse Home Cleaning" }).evaluate((img: HTMLImageElement) => img.decode());
+      const profile = (await owner.boundingBox())!;
+      expect(profile.y).toBeGreaterThanOrEqual(payment.y + payment.height);
+      expect(lastPrice.y).toBeGreaterThanOrEqual(profile.y + profile.height);
+      await expect(owner.getByRole("link", { name: "Email Nick" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+      await owner.getByRole("link", { name: "About Gatehouse" }).click();
+    }
     await expect(page).toHaveURL(/\/about$/);
     await expect(page.getByRole("img", { name: "Nick, founder of Gatehouse Home Cleaning" })).toBeInViewport({ ratio: 0.98 });
     const directEmail = page.locator("main").getByRole("link", { name: "hello@gatehousehomecleaning.com" });

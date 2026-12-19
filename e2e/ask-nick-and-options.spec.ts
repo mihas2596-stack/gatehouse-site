@@ -27,6 +27,8 @@ for (const width of [320, 390, 430, 820, 1440]) {
       if (width < 768) expect(top!.width).toBeGreaterThanOrEqual(width - 44);
     }
     await fits();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    console.log(`Home at ${width}px: page ${await page.evaluate(() => document.documentElement.scrollHeight)}px, owner contact ${(await ask.boundingBox())!.height}px`);
     await ask.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("link", { name: "Text Nick" })).toHaveAttribute("href", "sms:+17705258599");
@@ -76,3 +78,23 @@ for (const width of [320, 390, 430, 820, 1440]) {
     expect(writes).toEqual([]);
   });
 }
+
+test("the owner and service area links stay reachable on larger tablets and at the desktop breakpoint", async ({ page }) => {
+  await page.route("**/api/**", route => route.abort());
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (const width of [768, 1024, 1180, 1279, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    const compact = width < 1280;
+    const contact = page.getByRole("button", { name: compact ? "Questions? Ask Nick, the owner" : "Ask Nick", exact: true });
+    await expect(contact).toBeVisible();
+    await expect(page.locator("#meet-nick")).toBeVisible({ visible: !compact });
+    await expect(page.locator("#areas a")).toBeVisible();
+    await expect(page.locator("#areas span")).toBeVisible({ visible: !compact });
+    await expect(page.locator("main img[alt*='Nick']:visible, .hero-section button img:visible")).toHaveCount(1);
+  }
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await page.getByRole("link", { name: "Check our service area" }).click();
+  await expect(page).toHaveURL(/\/areas$/);
+  await expect(page.locator("main")).toContainText("Sugar Hill");
+});
