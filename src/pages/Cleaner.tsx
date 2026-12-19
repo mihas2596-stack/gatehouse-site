@@ -265,7 +265,8 @@ const Cleaner = () => {
   );
   // Follow an open decision or today's entry instructions only while the
   // cleaner can safely receive a new snapshot. No polling during edits.
-  const pauseWatch = busy || !!pendingDelete || verifyRemoval || submitStale || !!Object.keys(uploads).length ||
+  const pauseWatch = busy || !!pendingDelete || verifyRemoval || submitStale ||
+    Object.values(uploads).some(upload => upload.status === "working") ||
     saveState === "saving" || saveState === "failed" || saveState === "stale";
   useEffect(() => {
     const onVisible = () => {
@@ -862,7 +863,7 @@ const Cleaner = () => {
 
         <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm text-muted-foreground">
           {lastUpdated && <span>Updated {lastUpdated} Atlanta time.</span>}
-          <button type="button" className="inline-flex min-h-11 items-center px-1 font-semibold underline underline-offset-4" onClick={() => void load()}>
+          <button type="button" className="inline-flex min-h-[44px] items-center px-1 font-semibold underline underline-offset-4" onClick={() => void load()}>
             Refresh
           </button>
         </div>
@@ -1145,7 +1146,11 @@ const Cleaner = () => {
                 );
               })}
             </div>
-            {awaitingDecision && <p className="mt-2 text-sm">Keep this page open for a reply. You can work on other rooms while you wait.</p>}
+            {awaitingDecision && !preview && <p className="mt-2 text-sm">
+              {saveState === "failed" || saveState === "stale" || submitStale || verifyRemoval
+                ? "Automatic updates are paused. Check the warning on this page or refresh for a reply."
+                : "Keep this page open for a reply. You can work on other rooms while you wait."}
+            </p>}
           </section>
         )}
         {!locked && !needsStart && checklist.rooms.map((room, i) => {

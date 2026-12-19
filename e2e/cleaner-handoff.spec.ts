@@ -84,3 +84,66 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     expect(writes).toEqual(["contact_gatehouse"]);
   });
 }
+
+test("a failed photo stays retryable without hiding the owner's reply", async ({ page, baseURL }) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const origin = new URL(baseURL!).origin;
+  const writes: string[] = [];
+  let decision = "";
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/cleaner") {
+      if (route.request().method() === "POST") {
+        writes.push(route.request().postDataJSON().action);
+        return route.fulfill({ status: 503, json: { ok: false } });
+      }
+      return route.fulfill({ json: { ...base, checklist: {
+        rooms: [{ ...rooms[0], no_photos: false }], started_at: new Date().toISOString(),
+        concerns: [{ id: "test-decision", room: "Kitchen", note: "Check cabinet.", kind: "damage", decision }],
+      } } });
+    }
+    return url.pathname.startsWith("/api/") || route.request().method() !== "GET" ? route.abort() : route.continue();
+  });
+  await page.goto("/cleaner?ct=fixture-photo");
+  await expect(page.getByRole("button", { name: "Awaiting reply — Kitchen" })).toBeVisible();
+  const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+  await page.getByLabel("Gallery (after)").setInputFiles({ name: "room.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await expect(retry).toBeEnabled();
+  decision = "Leave the cabinet closed.";
+  await page.clock.fastForward(46_000);
+  await expect(page.getByText(decision, { exact: true })).toBeVisible();
+  await expect(retry).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Review failed photos" })).toBeDisabled();
+  expect(writes).toEqual(["photo_sign"]);
+});
+
+test("a slow service-day refresh completes before the next background request", async ({ page, baseURL }) => {
+  await page.clock.install();
+  const origin = new URL(baseURL!).origin;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin || route.request().method() !== "GET") return route.abort();
+    if (url.pathname === "/api/visit") {
+      const started = ++reads > 1;
+      if (started) await gate;
+      return route.fulfill({ json: { ok: true, state: "confirmed", booking: { confirmed_date: today, window: "morning" },
+        cleaning_started: started, schedule_locked: started } });
+    }
+    return url.pathname.startsWith("/api/") ? route.abort() : route.continue();
+  });
+  await page.goto("/visit?bt=fixture-slow");
+  await expect(page.getByRole("heading", { name: "Visit confirmed" })).toBeVisible();
+  const initial = reads;
+  await page.clock.fastForward(46_000);
+  await expect.poll(() => reads).toBe(initial + 1);
+  await page.clock.fastForward(46_000);
+  release();
+  await expect(page.getByRole("heading", { name: "Cleaning in progress" })).toBeVisible();
+  expect(reads).toBe(initial + 1);
+});

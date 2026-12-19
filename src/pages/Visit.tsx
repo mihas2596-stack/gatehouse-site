@@ -803,7 +803,10 @@ const Visit = () => {
 
   const [confirmingCard, setConfirmingCard] = useState(false);
   const visitRead = useRef(0);
+  const activeVisitRead = useRef<number | null>(null);
   const load = useCallback(async (refreshReport = true, background = false) => {
+    // A slow response must have a chance to finish before the next timer read.
+    if (background && activeVisitRead.current === visitRead.current) return;
     const read = ++visitRead.current;
     if (!bt) {
       setData({ ok: false, state: "invalid_link" });
@@ -815,6 +818,7 @@ const Visit = () => {
     // failure (with Retry), never an "invalid link"; a failed refetch
     // keeps the last loaded visit and only notes the refresh failure.
     // A refetch never flashes the loading screen over loaded content.
+    activeVisitRead.current = read;
     if (!dataRef.current) setLoading(true);
     try {
       const r = await readCustomerPage("visit", bt);
@@ -861,6 +865,8 @@ const Visit = () => {
       } else {
         setData({ ok: false, state: "transient_error" });
       }
+    } finally {
+      if (activeVisitRead.current === read) activeVisitRead.current = null;
     }
     setLoading(false);
   }, [bt]);
