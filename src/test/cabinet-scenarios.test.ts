@@ -1863,6 +1863,7 @@ describe("mobile visit through the real handlers", () => {
       const warning = queue.getByRole("button", { name: "Check confirmation email: Casey Client" });
       await warning.click();
       await page.getByText("Visit confirmed. Confirmation email failed.", { exact: true }).waitFor();
+      await page.locator("#block-summary").getByText("Next: Check the customer’s email and resend the confirmation", { exact: true }).waitFor();
       expect(resendSubjects).toHaveLength(0);
       await page.getByRole("button", { name: "Resend confirmation email" }).click();
       await page.getByText("Confirmation email sent.", { exact: true }).waitFor();
@@ -1978,8 +1979,12 @@ describe("mobile visit through the real handlers", () => {
       await bathroomResult.getByText("The shower was out of service.", { exact: true }).waitFor();
       await bathroomResult.getByRole("button", { name: /Enlarge photo: Bathroom/ }).first().waitFor();
       await page.getByRole("article", { name: "Office", exact: true }).getByText("Skipped", { exact: true }).waitFor();
+      const overview = page.getByRole("group", { name: "Room overview" });
+      await overview.getByRole("button", { name: "View Bathroom", exact: true }).click();
+      expect(await bathroomResult.evaluate(el => el.parentElement === document.activeElement)).toBe(true);
       await page.goto(origin + "/report" + client.search);
       await page.getByRole("button", { name: /Approve & pay.*200/ }).waitFor();
+      await overview.getByRole("button", { name: "View Office", exact: true }).waitFor();
       const data = await RPGET();
       expect((data.body.photo_items as Row[]).map((p) => p.room).sort()).toEqual(["Bathroom", "Kitchen"]);
       const privateDetails = /8426|Private supplies note|cleaner_pay|11743|117\.43|pay and return visit|original checklist.*in writing/i;

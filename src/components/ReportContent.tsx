@@ -38,7 +38,7 @@ export function ReviewNotice({ report, children }: {
   report: { report_window_ends?: string | null; deadline?: string | null; review_elapsed?: boolean; charge_timer_blocked?: boolean; charge_timer_block_reason?: string | null };
   children?: ReactNode;
 }) {
-  const blocked = report.charge_timer_blocked || report.charge_timer_block_reason === "issue_ever";
+  const blocked = Boolean(report.charge_timer_blocked || report.charge_timer_block_reason);
   const end = report.report_window_ends ?? (!blocked ? report.deadline : null);
   const date = !report.review_elapsed && end ? fmtDeadline(end) : "";
   const automatic = !blocked && !report.review_elapsed && report.deadline && children;
@@ -254,6 +254,7 @@ export function ReportContent({
   photosExpired?: boolean;
   renderPhoto: (p: ReportPhotoItem, i: number, ctx: ReportPhotoNavContext) => ReactNode;
 }) {
+  const roomTargets = useRef(new Map<string, HTMLDivElement>());
   // Use the same room order for the cards and the zoom viewer. Keep rooms
   // without photos, photos without a matching checklist row and older reports.
   const results = new Map<string, ChecklistRoom>();
@@ -283,6 +284,7 @@ export function ReportContent({
     room,
     items: [...items].sort((a, b) => (a.kind === "before" ? 0 : 1) - (b.kind === "before" ? 0 : 1)),
   }));
+  const needsReview = sortedRooms.filter(({ room }) => results.has(room) && results.get(room)?.result !== "complete");
   const flat: Array<{ p: ReportPhotoItem; room: string; alt: string }> = [];
   for (const { room, items } of sortedRooms) {
     for (const p of items) {
@@ -316,7 +318,33 @@ export function ReportContent({
           <p className="mt-1 text-sm">Your cleaner reviewed this area. See the room results below for any missed work.</p>
         </div>
       )}
-      {results.size > 0 && <h3 className="mb-3 font-semibold">Room results</h3>}
+      {results.size > 0 && (
+        <div className="mb-4 text-left">
+          <h3 className="mb-2 font-semibold">Room results</h3>
+          <div role="group" aria-label="Room overview" className={needsReview.length
+            ? "rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950"
+            : "rounded-xl bg-sage/30 px-3 py-2 text-sage-foreground"}>
+            <p className="font-semibold">{results.size - needsReview.length} of {results.size} {results.size === 1 ? "room" : "rooms"} marked complete</p>
+            {needsReview.length > 0 && (
+              <>
+                <p className="mt-1 text-sm">Review the rooms that weren’t marked complete.</p>
+                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                  {needsReview.map(({ room }) => (
+                    <button key={room} type="button" className="min-h-11 max-w-full text-left font-medium underline underline-offset-4 [overflow-wrap:anywhere]"
+                      onClick={() => {
+                        const target = roomTargets.current.get(room);
+                        target?.focus({ preventScroll: true });
+                        target?.scrollIntoView({ block: "start" });
+                      }}>
+                      View {room}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {sortedRooms.map(({ room, items }) => {
         const result = results.get(room);
         const photos = items.length > 0 && (
@@ -339,7 +367,10 @@ export function ReportContent({
           </div>
         );
         return (
-          <div key={room} className="mb-4">
+          <div key={room} ref={el => {
+            if (el) roomTargets.current.set(room, el);
+            else roomTargets.current.delete(room);
+          }} tabIndex={-1} className="mb-4 scroll-mt-28 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
             {result ? (
               <RoomResultCard room={result}>
                 {photos}

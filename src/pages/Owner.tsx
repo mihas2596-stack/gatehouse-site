@@ -29,6 +29,8 @@ import {
   pendingSameCleaner,
   checkCleanerLink,
   nextActionFor,
+  ownerAlert,
+  type QueueAction,
   isClosedVisit,
   isPastUnfinishedVisit,
   reportLabel,
@@ -120,18 +122,9 @@ type Visit = {
   issue_photo_count?: number;
 };
 
-type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
 const topQueueAction = (v: Visit): QueueAction | null => {
-  if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
-  if (pendingSameCleaner(v)) return { order: 5, label: "Check cleaner availability", reason: "The customer requested the same cleaner for another visit.", focus: "summary" };
-  if (v.sms_notices?.length) return { order: 2, label: "Review customer texts", reason: "A customer text needs follow-up.", focus: "summary" };
-  if (isClosedVisit(v)) return null;
-  if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
-  if (v.status === "requested" && v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
-  if (v.visit_confirmed && !["cancelled", "paid", "refunded"].includes(v.status) && v.confirmation_email === "failed") return { order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.", focus: "schedule" };
-  if (["cancelled", "paid", "refunded"].includes(v.status)) return null;
-  if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
-  if (v.payment_failed) return { order: 2, label: "Review payment", reason: v.payment_requires_action ? "The customer needs to confirm their card on the report page." : "A payment attempt failed.", focus: "payment" };
+  const alert = ownerAlert(v);
+  if (alert || isClosedVisit(v)) return alert;
   if (v.proposed_pending && !reportSubmitted(v)) return { order: 2, label: "Review date request", reason: v.visit_confirmed ? "The customer asked to change the date. The current date is still confirmed." : "The customer proposed a date. Review it before confirming.", focus: "schedule" };
   if (isPastUnfinishedVisit(v) && ["none", "draft", "returned", ""].includes(v.report_status || "")) return { order: 3, label: "Review visit date", reason: "The visit date has passed.", focus: "schedule" };
   if (!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) return { order: 3, label: "Review visit record", reason: "This report has no recorded visit confirmation.", focus: "schedule" };
@@ -1898,11 +1891,12 @@ const Owner = () => {
             };
           })();
           const scopeReview = !v.visit_confirmed && !v.issue_open && events.some((event) => event.event === "scope_review");
-          const nextAction = scopeReview
+          const alert = ownerAlert(v);
+          const nextAction = alert?.next ?? (scopeReview
             ? "Review the requested scope before confirming"
             : !v.card_confirmed && cardMethod !== "saved" && v.status === "requested" && v.amount_cents
               ? "Waiting for the customer to save their card"
-              : nextActionFor(v, paymentFailed);
+              : nextActionFor(v, paymentFailed));
           const assigned = Boolean(v.cleaner_name);
           const isTerminal = isClosedVisit(v);
           const phone = v.cleaner_profile?.phone ?? null;
@@ -1950,7 +1944,7 @@ const Owner = () => {
           // fire days before a future visit date. The server is the
           // single source of truth — no client-side fallback, so a
           // missing value shows nothing rather than a wrong date.
-          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal
+          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal && !paymentFailed
             ? (v.auto_charge_deadline ?? null)
             : null;
           // Cancel gating — mirrors the server owner_cancel rule
@@ -2051,8 +2045,8 @@ const Owner = () => {
                   <p>Cleaner confirmed they locked up and left on {fmtDateET(v.checklist.locked_on)}.</p>}
                 {noStripeCustomer && <p className="text-destructive font-semibold">No Stripe customer</p>}
                 {!noStripeCustomer && cardMethod === "none" && v.card_confirmed && <p role="status">No saved card on file.</p>}
-                {(!routineVisit || v.visit_confirmed || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (
-                  <p className="text-sm font-medium mt-1">Next: {nextAction}</p>
+                {(alert || !routineVisit || v.visit_confirmed || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (
+                  <p className={alert ? "mt-2 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950" : "text-sm font-medium mt-1"}>Next: {nextAction}</p>
                 )}
                 {v.same_cleaner_requested_at && <div className="my-3 rounded-lg border border-border p-3">
                   <p className="text-sm font-semibold">Same-cleaner request</p>
@@ -2753,6 +2747,7 @@ const Owner = () => {
                         </label>
                         {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="col-span-2 text-sm text-destructive">Choose an end time after the start time.</p>}
                       </fieldset>
+                      <p className="col-span-full text-sm font-medium text-sage-foreground">Check that the cleaner and customer agreed to this date and arrival window. Confirming sends the customer an email.</p>
                       {!assigned ? (
                         <Button variant="hero" className="col-span-full min-h-12" disabled={scheduleRead !== "ready" || acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
@@ -2782,7 +2777,6 @@ const Owner = () => {
                         </Button>
                       )}
                     </div>
-                    <p className="text-sm text-muted-foreground mt-2">Confirm once the cleaner agrees. Check the arrival window with the client first. This emails the client.</p>
                     <details className="mt-3">
                       <summary className="text-sm underline text-muted-foreground cursor-pointer">More scheduling options</summary>
                       <div className="flex flex-wrap gap-2 mt-2">
@@ -3071,7 +3065,7 @@ const Owner = () => {
 
               {/* E. Payment — manual Charge lives in More; server rules unchanged */}
               <section id="block-payment" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
-                <h3 className="font-semibold mb-3">Payment</h3>
+                <h3 className="font-semibold mb-3">Customer payment</h3>
                 <p className="text-sm">
                   {money(v.amount_cents)}
                   {v.status === "refunded"
@@ -3086,6 +3080,9 @@ const Owner = () => {
                         ? ` · ${stripeLabel(stripeState)}`
                         : " · Not paid yet"}
                 </p>
+                {v.cleaner_name && !noWork && v.status !== "cancelled" && v.report_status === "sent" && (
+                  <p className="mt-2 text-sm text-muted-foreground">Cleaner pay is separate. Pay for completed work within 1–3 business days of the visit, even during a dispute.</p>
+                )}
                 {/* C9: the saved card, from the status action — shown
                     only when both brand and last4 are known; otherwise
                     the line above (state / no-customer) stands alone. */}
@@ -3103,10 +3100,10 @@ const Owner = () => {
                       : "The review window has ended. Automatic charging can run at the next scheduled billing time."}
                   </p>
                 )}
-                {!isTerminal && !v.charge_waived && v.issue_ever && (
+                {!isTerminal && !v.charge_waived && (v.issue_ever || v.issue_open) && (
                   <p className="text-sm mt-1">Automatic charging is blocked for this visit. Payment requires the customer’s approval after the issue is resolved.</p>
                 )}
-                {paymentFailed && (
+                {paymentFailed && !v.issue_open && !v.charge_waived && !isTerminal && (
                   <p className="text-sm text-destructive mt-1">
                     {v.payment_requires_action
                       ? "The bank needs the customer to confirm their card. Ask them to open their report and approve payment; you cannot complete this for them."
@@ -3166,11 +3163,13 @@ const Owner = () => {
                     >
                       Charge {money(v.amount_cents)}
                     </Button>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      {v.can_charge === false
-                        ? "No payment basis yet — the client must approve the report, or 24 hours must pass with no open issue. The server enforces this."
-                        : "Works only after the client approved (or the agreed automatic rule fired). If the card needs extra verification, only the client can finish it on their report page."}
-                    </p>
+                    {!isTerminal && !v.charge_waived && !v.issue_open && !v.issue_ever && !paymentFailed && (
+                      <p className="text-sm text-muted-foreground mt-1">
+                        {v.can_charge === true
+                          ? "Charging will attempt to collect the displayed amount now."
+                          : "Charging is unavailable. Check the report and payment status above."}
+                      </p>
+                    )}
                   </div>
                 </details>
               </section>
