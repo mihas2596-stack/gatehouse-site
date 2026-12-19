@@ -3,11 +3,11 @@ import { Helmet } from "react-helmet-async";
 import { Link } from "react-router-dom";
 import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
-import { ArrowDownRight, Check } from "lucide-react";
-import ReportShowcase, { bedroomPreview } from "@/components/ReportShowcase";
+import { ArrowDownRight, Images } from "lucide-react";
+import ReportShowcase from "@/components/ReportShowcase";
 import AskNick from "@/components/AskNick";
 import ownerPortrait from "@/assets/nik-founder.jpeg";
-import heroImage from "@/assets/hero-real-bedroom.webp";
+import heroImage from "@/assets/hero-kitchen.webp";
 
 import { CITIES } from "@/config/cities";
 
@@ -106,30 +106,27 @@ const Index = () => {
           </div>
         </div>
         <figure id="work-photo" className="mx-auto w-full max-w-lg scroll-mt-24 rounded-2xl bg-card shadow-warm ring-1 ring-border/70 md:max-w-none">
-          <img
-            src={heroImage}
-            alt="Freshly cleaned bedroom — real photo from a Gatehouse clean"
-            loading="eager"
-            className="aspect-[16/9] w-full rounded-t-2xl object-cover object-[center_35%] md:aspect-[5/4] lg:aspect-[16/10]"
-          />
-          <figcaption className="px-4 pt-1 pb-4 md:px-5 md:pt-2 lg:px-6 lg:pb-5">
-            <div className="flex flex-wrap items-center justify-between gap-x-2">
-              <span className="font-heading text-[1.25rem] font-bold text-sage-foreground lg:text-2xl">Bedroom</span>
-              <a ref={sampleLinkRef} href="#sample-report" aria-label="See a sample photo report" aria-expanded={sampleOpen} aria-controls="home-sample-report"
-                onClick={() => setSampleOpen(true)}
-                className="inline-flex min-h-11 items-center gap-1 rounded text-sm font-semibold text-primary underline underline-offset-4 focus-visible:outline-offset-4 lg:text-base">
-                Sample photo report
-                <ArrowDownRight className="h-4 w-4" aria-hidden="true" />
-              </a>
-            </div>
-            <ul aria-label="Example of completed tasks" className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-foreground lg:gap-x-6 lg:text-base">
-              {bedroomPreview.map(label => (
-                <li key={label} className="flex items-center gap-1.5">
-                  <Check aria-hidden="true" className="h-4 w-4 shrink-0 text-sage-foreground" strokeWidth={2.5} />
-                  {label}
-                </li>
-              ))}
-            </ul>
+          <div className="relative">
+            <img
+              src={heroImage}
+              alt="Illustration of a sunlit kitchen with a clean quartz island and brass faucet"
+              width={1440} height={960}
+              loading="eager"
+              className="aspect-[16/9] h-auto w-full rounded-t-2xl object-cover object-center md:aspect-[5/4] lg:aspect-[16/10]"
+            />
+            <span className="absolute bottom-3 left-3 rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-sage-foreground">AI illustration</span>
+          </div>
+          <figcaption className="flex flex-wrap items-center justify-between gap-x-2 px-3 py-1.5 min-[370px]:px-4 md:px-5 lg:px-6">
+            <Link to="/gallery" className="inline-flex min-h-11 items-center gap-1.5 rounded text-sm font-semibold text-sage-foreground underline underline-offset-4 lg:text-base">
+              <Images className="hidden size-[18px] min-[360px]:block" aria-hidden="true" />
+              Our Work
+            </Link>
+            <a ref={sampleLinkRef} href="#sample-report" aria-label="See a sample photo report" aria-expanded={sampleOpen} aria-controls="home-sample-report"
+              onClick={() => setSampleOpen(true)}
+              className="inline-flex min-h-11 items-center gap-1 rounded text-sm font-semibold text-primary underline underline-offset-4 focus-visible:outline-offset-4 lg:text-base">
+              Sample photo report
+              <ArrowDownRight className="h-4 w-4" aria-hidden="true" />
+            </a>
           </figcaption>
         </figure>
       </div>

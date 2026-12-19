@@ -101,7 +101,10 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     const preview = page.locator("#work-photo");
     const sample = preview.getByRole("link", { name: "See a sample photo report" });
     await expect(page.getByRole("heading", { level: 1 })).toContainText("before you pay.");
-    await expect(preview.getByRole("listitem")).toHaveText(["Surfaces dusted", "Bed neatly made"]);
+    await expect(preview.getByText("AI illustration", { exact: true })).toBeVisible();
+    await expect(preview.getByRole("img", { name: /Illustration of a sunlit kitchen/ })).toBeVisible();
+    await expect(preview.getByRole("link", { name: "Our Work" })).toHaveAttribute("href", "/gallery");
+    await expect(preview.getByRole("listitem")).toHaveCount(0);
     await expect(sample).toHaveAttribute("aria-expanded", "false");
     await expect(sample).toHaveText(/Sample photo report/);
     await preview.locator("img").evaluate((img: HTMLImageElement) => img.decode());

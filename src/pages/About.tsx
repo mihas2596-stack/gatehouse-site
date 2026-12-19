@@ -58,9 +58,9 @@ const About = () => {
             <h2 className="font-heading text-2xl font-bold">After your visit</h2>
             <p className="mt-3 leading-relaxed">You’ll get a private photo report and a checklist for each room. We never publish your report photos without your separate written permission.</p>
             <h3 className="mt-5 font-heading text-xl font-bold">Customer reviews and photos</h3>
-            <p className="mt-2 leading-relaxed">We haven’t published any customer reviews here yet. You can see a bedroom we cleaned and try a sample report.</p>
+            <p className="mt-2 leading-relaxed">We haven’t published any customer reviews here yet. Explore our room-by-room checks or try a sample report.</p>
             <div className="mt-1 flex flex-wrap gap-x-5">
-              <Link to="/#work-photo" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">See the bedroom photo</Link>
+              <Link to="/gallery" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">See our work</Link>
               <Link to="/#sample-report" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">View a sample photo report</Link>
             </div>
           </div>

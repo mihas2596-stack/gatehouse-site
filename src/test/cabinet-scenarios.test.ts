@@ -1377,6 +1377,33 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("loads the illustrated hero and the public gallery directly and from home", async () => {
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.goto(origin + "/");
+      const hero = page.locator("#work-photo");
+      await hero.getByText("AI illustration", { exact: true }).waitFor();
+      await hero.locator("img").evaluate((img: HTMLImageElement) => img.decode());
+      expect(await hero.locator("img").getAttribute("src")).toContain("hero-kitchen");
+      await hero.getByRole("link", { name: "Our Work" }).click();
+      await page.getByRole("heading", { level: 1, name: "Our Work" }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/gallery");
+      const response = await page.reload();
+      expect(response?.status()).toBe(200);
+      await page.getByRole("heading", { level: 1, name: "Our Work" }).waitFor();
+      expect(new URL(page.url()).pathname).toBe("/gallery");
+      expect(await page.locator('link[rel="canonical"]').getAttribute("href")).toBe("https://www.gatehousehomecleaning.com/gallery");
+      expect(await page.locator('main img[src*="hero-real-bedroom"]').count()).toBe(0);
+      await page.getByRole("link", { name: "View a sample photo report" }).click();
+      await page.getByText("SAMPLE — DEMO ONLY").waitFor();
+      await page.getByText(/AI illustration for this demo/).waitFor();
+      await page.getByRole("button", { name: "Hide sample report" }).click();
+      await hero.getByRole("link", { name: "See a sample photo report" }).waitFor();
+    } finally {
+      await browser.close();
+    }
+  }, 40000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("opens Nick’s SMS link without sending and carries only the chosen priority through the quote", async () => {
     const { browser, page, origin } = await mobileWorld();
     const requests: Row[] = [];

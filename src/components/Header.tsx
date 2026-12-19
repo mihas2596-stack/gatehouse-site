@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { NICK_SMS } from "./AskNick";
+import { isMarketingRoute } from "./MobileStickyCTA";
 import { Menu, Mail, Phone, X, MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -8,6 +9,7 @@ const navLinks = [
   { label: "Home", to: "/" },
   { label: "Services", to: "/services" },
   { label: "What's Included", to: "/whats-included" },
+  { label: "Our Work", to: "/gallery" },
   { label: "FAQ", to: "/faq" },
   { label: "About Us", to: "/about" },
   { label: "Areas", to: "/areas" },
@@ -171,11 +173,7 @@ const Header = () => {
   // Marketing pages get an ordinary, non-sticky header: the content starts
   // at the top and the header scrolls away. Funnel and account pages keep
   // the fixed header (their .page-shell top padding compensates for it).
-  const marketingPage =
-    location.pathname === "/" ||
-    ["/services", "/whats-included", "/faq", "/areas", "/about", "/contact"].some(
-      (p) => location.pathname === p || location.pathname.startsWith(p + "/"),
-    );
+  const marketingPage = isMarketingRoute(location.pathname);
 
   return (
     <header
@@ -210,12 +208,12 @@ const Header = () => {
         </Link>
 
         <nav aria-label="Main navigation" className="hidden nav:flex items-center gap-1 xl:gap-1">
-          {navLinks.filter((link) => ["/services", "/whats-included", "/areas", "/faq"].includes(link.to)).map((link) => (
+          {navLinks.filter((link) => ["/services", "/whats-included", "/areas", "/gallery", "/faq"].includes(link.to)).map((link) => (
             <Link
               key={link.to}
               to={link.to}
               aria-current={location.pathname === link.to ? "page" : undefined}
-              className={`px-3 py-1.5 rounded-lg text-[15px] font-semibold whitespace-nowrap transition-colors ${
+              className={`px-2 xl:px-3 py-1.5 rounded-lg text-[15px] font-semibold whitespace-nowrap transition-colors ${
                 location.pathname === link.to
                   ? "text-primary bg-peach/40"
                   : "text-foreground hover:text-primary hover:bg-peach/20"
