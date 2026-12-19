@@ -869,21 +869,23 @@ const Visit = () => {
     void load();
   }, [load]);
 
-  // Poll only while waiting for confirmation. Keep the single refresh
-  // on tab return for later states (including a published report).
+  // The date is local to the service area. Keep the open visit current through
+  // arrival and report preparation, then stop before the payment screen.
+  const serviceDay = data?.state === "confirmed" && (data.cleaning_started || data.report_preparing ||
+    data.booking?.confirmed_date === new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
   useEffect(() => {
     if (busy || confirmingCard) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") void load(true, true);
     };
-    const timer = data?.state === "awaiting_confirmation" && !data.preview
+    const timer = (data?.state === "awaiting_confirmation" || serviceDay) && !data?.preview
       ? window.setInterval(onVisible, 45_000) : undefined;
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [load, data?.state, data?.preview, busy, confirmingCard]);
+  }, [load, data?.state, data?.preview, serviceDay, busy, confirmingCard]);
 
   // V7: returns whether the write actually landed, so callers never
   // show a success note after a failed save.
