@@ -14,7 +14,7 @@ test("room photos fit small screens and the viewer restores focus", async ({ pag
     await expect(viewer).toBeVisible();
     const compare = viewer.getByRole("button", { name: "Before", exact: true });
     await compare.click();
-    await expect(viewer.locator("img")).toHaveAttribute("src", publishedPhotos[0].before!.src);
+    await expect(viewer.locator("img")).toHaveAttribute("src", publishedPhotos[0].before![0].src);
     await viewer.locator("img").evaluate((img: HTMLImageElement) => img.decode());
     await expect(viewer.getByRole("button", { name: "Next photo" })).toBeInViewport();
     expect(await viewer.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
@@ -28,6 +28,13 @@ test("room photos fit small screens and the viewer restores focus", async ({ pag
     await page.getByRole("button", { name: /Show all .* results/ }).click();
     await expect(grid.getByRole("img")).toHaveCount(publishedPhotos.length);
     await expect(grid.getByRole("button").nth(6)).toBeFocused();
+    const extra = publishedPhotos.findIndex(p => p.before?.length === 2);
+    await grid.getByRole("button").nth(extra).click();
+    await viewer.getByRole("button", { name: "Before 2" }).click();
+    await expect(viewer.locator("img")).toHaveAttribute("src", publishedPhotos[extra].before![1].src);
+    expect(await viewer.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await viewer.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(viewer).toBeHidden();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
   }
 });

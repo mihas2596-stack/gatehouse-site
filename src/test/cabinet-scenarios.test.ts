@@ -1400,12 +1400,12 @@ describe("mobile visit through the real handlers", () => {
       const viewer = page.getByRole("dialog");
       await viewer.getByRole("button", { name: "Before", exact: true }).click();
       await viewer.locator("img").evaluate((img: HTMLImageElement) => img.decode());
-      expect(await viewer.locator("img").getAttribute("src")).toBe(publishedPhotos[0].before!.src);
+      expect(await viewer.locator("img").getAttribute("src")).toBe(publishedPhotos[0].before![0].src);
       await viewer.getByRole("button", { name: "Next photo" }).click();
       expect(await viewer.locator("img").getAttribute("src")).toBe(publishedPhotos[1].src);
       await viewer.getByRole("button", { name: "Close", exact: true }).click();
       await viewer.waitFor({ state: "hidden" });
-      const urls = publishedPhotos.flatMap(p => p.before ? [p.src, p.before.src] : [p.src]);
+      const urls = publishedPhotos.flatMap(p => [p.src, ...(p.before ?? []).map(b => b.src)]);
       const loaded = await page.evaluate(async paths => {
         const checks = await Promise.all(paths.map(async path => {
           const img = new Image();

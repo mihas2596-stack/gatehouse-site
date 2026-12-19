@@ -8,9 +8,10 @@ import { publishedPhotos, type WorkPhoto } from "@/config/workPhotos";
 
 const initialCount = 6;
 
-function Photo({ src, alt, full = false }: { src: string; alt: string; full?: boolean }) {
+function Photo({ src, alt, full = false, wide = false }: { src: string; alt: string; full?: boolean; wide?: boolean }) {
   const [failed, setFailed] = useState(false);
-  const frame = full ? "h-[min(70dvh,calc(94dvh-9rem))] w-full" : "aspect-[4/5] w-full";
+  const frame = full ? "h-[min(70dvh,calc(94dvh-9rem))] w-full"
+    : wide ? "aspect-[4/3] w-full md:aspect-[5/3]" : "aspect-[4/5] w-full";
   if (failed) {
     return <span role="status" className={frame + " grid place-items-center bg-muted p-3 text-center"}>Photo unavailable</span>;
   }
@@ -25,17 +26,22 @@ export function WorkPhotos({ photos }: { photos: readonly WorkPhoto[] }) {
   const [room, setRoom] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [index, setIndex] = useState<number | null>(null);
-  const [before, setBefore] = useState(false);
+  const [comparison, setComparison] = useState<number | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const firstExtra = useRef<HTMLButtonElement>(null);
   if (!photos.length) return null;
   const rooms = Array.from(new Set(photos.flatMap(photo => photo.room ? [photo.room] : [])));
   const results = room ? photos.filter(photo => photo.room === room) : photos;
-  const count = results.reduce((total, photo) => total + (photo.before ? 2 : 1), 0);
+  const count = results.reduce((total, photo) => total + 1 + (photo.before?.length ?? 0), 0);
   const active = index === null ? null : results[index];
-  const current = before && active?.before ? active.before : active;
+  const current = comparison === null ? active : active?.before?.[comparison];
+  const stages: { label: string; value: number | null }[] = active?.before?.map((_, i, list) => ({
+    label: list.length > 1 ? "Before " + (i + 1) : "Before",
+    value: i,
+  })) ?? [];
+  stages.push({ label: "After", value: null });
   const step = (delta: number) => {
-    setBefore(false);
+    setComparison(null);
     setIndex(i => i === null ? null : (i + delta + results.length) % results.length);
   };
   return (
@@ -54,11 +60,11 @@ export function WorkPhotos({ photos }: { photos: readonly WorkPhoto[] }) {
           <span aria-live="polite" className="text-sm text-muted-foreground">{count} {count === 1 ? "photo" : "photos"}</span>
         </div>
       )}
-      <ul aria-label="Cleaning photos" className="grid grid-cols-2 gap-x-3 gap-y-5 md:grid-cols-3 md:gap-6">
+      <ul aria-label="Cleaning photos" className="grid grid-cols-2 gap-x-3 gap-y-5 md:grid-cols-4 md:gap-5 lg:gap-6">
         {results.slice(0, expanded ? results.length : initialCount).map((photo, i) => (
-          <li key={photo.src} className="min-w-0">
+          <li key={photo.src} className={photo.wide ? "col-span-2 min-w-0" : "min-w-0"}>
             <button type="button" ref={i === initialCount ? firstExtra : undefined} aria-haspopup="dialog"
-              onClick={e => { trigger.current = e.currentTarget; setBefore(false); setIndex(i); }}
+              onClick={e => { trigger.current = e.currentTarget; setComparison(null); setIndex(i); }}
               className="group block w-full rounded-2xl text-left">
               <span className="relative block overflow-hidden rounded-2xl bg-muted">
                 <Photo {...photo} />
@@ -96,16 +102,16 @@ export function WorkPhotos({ photos }: { photos: readonly WorkPhoto[] }) {
               <span className="text-sm tabular-nums text-muted-foreground">{index + 1} of {results.length}</span>
             </div>
             <Photo key={current.src} {...current} full />
-            <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center justify-between gap-0 min-[360px]:gap-1">
               <button type="button" aria-label="Previous photo" className="grid size-11 shrink-0 place-items-center rounded-full hover:bg-muted" onClick={() => step(-1)} disabled={results.length < 2}>
                 <ChevronLeft aria-hidden="true" />
               </button>
               {active.before ? (
-                <div role="group" aria-label="Compare photos" className="flex rounded-full bg-muted p-1">
-                  {["Before", "After"].map(label => (
-                    <button key={label} type="button" aria-pressed={before === (label === "Before")}
-                      className="min-h-11 rounded-full px-3 text-sm font-semibold text-sage-foreground aria-pressed:bg-sage-foreground aria-pressed:text-white sm:px-6 sm:text-base"
-                      onClick={() => setBefore(label === "Before")}>{label}</button>
+                <div role="group" aria-label="Compare photos" className="flex rounded-full bg-muted p-0.5 min-[360px]:p-1">
+                  {stages.map(({ label, value }) => (
+                    <button key={label} type="button" aria-pressed={comparison === value}
+                      className="min-h-11 min-w-11 whitespace-nowrap rounded-full px-0.5 text-sm font-semibold text-sage-foreground aria-pressed:bg-sage-foreground aria-pressed:text-white min-[360px]:px-2 sm:px-5 sm:text-base"
+                      onClick={() => setComparison(value)}>{label}</button>
                   ))}
                 </div>
               ) : <span className="text-sm font-semibold text-sage-foreground">After cleaning</span>}

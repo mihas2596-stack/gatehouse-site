@@ -30,7 +30,7 @@ it("shows results first, then compares the same area and resets when moving", ()
   const modal = screen.getByRole("dialog");
   expect(modal.querySelector("img")).toHaveAttribute("src", publishedPhotos[0].src);
   fireEvent.click(screen.getByRole("button", { name: "Before" }));
-  expect(modal.querySelector("img")).toHaveAttribute("src", publishedPhotos[0].before!.src);
+  expect(modal.querySelector("img")).toHaveAttribute("src", publishedPhotos[0].before![0].src);
   fireEvent.keyDown(modal, { key: "ArrowRight" });
   expect(modal.querySelector("img")).toHaveAttribute("src", publishedPhotos[1].src);
   fireEvent.click(screen.getByRole("button", { name: "Previous photo" }));
@@ -40,7 +40,9 @@ it("shows results first, then compares the same area and resets when moving", ()
 });
 
 it("only lists the approved set of unique local images, with room filters", () => {
-  const files = publishedPhotos.flatMap(p => p.before ? [p.src, p.before.src] : [p.src]);
+  const files = publishedPhotos.flatMap(p => [p.src, ...(p.before ?? []).map(b => b.src)]);
+  expect(files).toHaveLength(46);
+  expect(publishedPhotos).toHaveLength(25);
   expect(new Set(files).size).toEqual(files.length);
   for (const file of files) expect(file).toMatch(/^\/work\/room-\d+\.webp$/);
   render(<WorkPhotos photos={publishedPhotos} />);
@@ -59,4 +61,17 @@ it("keeps the other images available if a file fails to load", () => {
   fireEvent.error(screen.getAllByRole("img")[0]);
   expect(screen.getByText("Photo unavailable")).toBeVisible();
   expect(screen.getAllByRole("img")).toHaveLength(5);
+});
+
+it("allows both original angles of the closet and a return to the result", () => {
+  const photo = publishedPhotos.find(p => p.before?.length === 2)!;
+  render(<WorkPhotos photos={[photo]} />);
+  fireEvent.click(screen.getByRole("button"));
+  const modal = screen.getByRole("dialog");
+  for (const n of [1, 2]) {
+    fireEvent.click(screen.getByRole("button", { name: "Before " + n }));
+    expect(modal.querySelector("img")).toHaveAttribute("src", photo.before![n - 1].src);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "After" }));
+  expect(modal.querySelector("img")).toHaveAttribute("src", photo.src);
 });
