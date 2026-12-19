@@ -100,7 +100,8 @@ test("a failed photo stays retryable without hiding the owner's reply", async ({
         return route.fulfill({ status: 503, json: { ok: false } });
       }
       return route.fulfill({ json: { ...base, checklist: {
-        rooms: [{ ...rooms[0], no_photos: false }], started_at: new Date().toISOString(),
+        // The exclusion must match a listed room; unknown zones deliberately block every photo.
+        rooms: [{ ...rooms[0], no_photos: false }, rooms[1]], started_at: new Date().toISOString(),
         concerns: [{ id: "test-decision", room: "Kitchen", note: "Check cabinet.", kind: "damage", decision }],
       } } });
     }
@@ -108,6 +109,8 @@ test("a failed photo stays retryable without hiding the owner's reply", async ({
   });
   await page.goto("/cleaner?ct=fixture-photo");
   await expect(page.getByRole("button", { name: "Awaiting reply — Kitchen" })).toBeVisible();
+  await expect(page.locator("details.scroll-mt-24").filter({ hasText: "Office" }).locator('input[type="file"]')).toHaveCount(0);
+  await expect(page.getByLabel("Gallery (after)")).toHaveCount(1);
   const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
   await page.getByLabel("Gallery (after)").setInputFiles({ name: "room.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
   const retry = page.getByRole("button", { name: "Retry", exact: true });
