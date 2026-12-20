@@ -1378,6 +1378,25 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("checks an overdue arrival and clears the warning after a real start", async () => {
+    const ct = confirmedWorld();
+    Object.assign(rows[0], { entry_method: "home", window: "morning", checklist: { ...checklist(), free_cancellation: true } });
+    const { browser, context, page, origin } = await mobileWorld();
+    try {
+      await context.clock.install({ time: new Date(VISIT_DATE + "T18:00:00Z") });
+      await page.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner");
+      await page.getByRole("button", { name: "Check arrival: Casey Client" }).click();
+      await page.getByText("Next: Contact the cleaner to confirm arrival", { exact: true }).waitFor();
+      expect((await CL({ ct, action: "start_cleaning" })).body.ok).toBe(true);
+      await context.clock.fastForward(46_000);
+      await page.getByText("Next: Waiting for the cleaner’s report", { exact: true }).waitFor();
+      expect(await page.getByText("Next: Contact the cleaner to confirm arrival", { exact: true }).count()).toBe(0);
+      expect(piCalls).toHaveLength(0);
+      expect(acceptedEmails.size).toBe(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("loads the illustrated hero and the public gallery directly and from home", async () => {
     const { browser, page, origin } = await mobileWorld();
     try {
@@ -1463,8 +1482,21 @@ describe("mobile visit through the real handlers", () => {
       }
       await page.locator("#b-photo").check();
       await page.locator("#b-terms").check();
+      // Isolated browser: prove a throwing tag cannot strand a saved request.
+      await page.evaluate(() => {
+        Object.assign(window, {
+          Termly: { getConsentState: () => ({ analytics: true }) },
+          dataLayer: { push(event: { event: string }) {
+            if (event.event === "gh_lead_submit") {
+              document.body.dataset.leadTagAttempt = "yes";
+              throw new Error("Fixture tag failure");
+            }
+          } },
+        });
+      });
       await page.getByRole("button", { name: "Send request" }).click();
       await page.getByRole("button", { name: "Save my card with Stripe" }).waitFor();
+      expect(await page.locator("body").getAttribute("data-lead-tag-attempt")).toBe("yes");
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ service_key: "deep", frequency: "onetime", reviewed_price_cents: 32900, visit_priority: "kitchen", sms_consent: false });
       expect(piCalls).toHaveLength(0);

@@ -2209,6 +2209,8 @@ const Owner = () => {
                     <p className="font-semibold">{notice.kind === "help" ? "Customer requested text support" : "Check customer text delivery"}</p>
                     <p className="mt-1 text-sm">{notice.kind === "help" ? "Open the customer’s conversation in Quo and follow up by email if needed."
                       : notice.code === "provider_opt_out" ? "The customer opted out of texts. Use email for any follow-up."
+                      : notice.state === "pending" ? "This text is delayed and may still go out. Check Quo before following up by email."
+                      : notice.state === "expired" ? "The sending window closed. Check the visit email and follow up by email if needed."
                       : notice.state === "unknown" ? "Quo may have received this text. Check the conversation before contacting the customer again."
                       : "This text did not go through. Check the visit email and follow up by email if needed."}</p>
                     {notice.code === "http_402" && <p className="mt-1 text-sm">Check the workspace’s messaging balance in Quo.</p>}

@@ -1,3 +1,6 @@
+import { atlantaArrivalMs, todayInNewYork } from "../../api/_visit_date";
+import { parseArrivalWindow } from "./arrivalWindow";
+
 // Owner task rules — the single source of truth for "what's next".
 // The Needs-attention queue, the list rows, and the detail card all
 // derive from these functions, so a visit can never show "No action
@@ -35,6 +38,8 @@ export type AttentionVisit = {
   cleaner_concern_open?: boolean;
   entry_agreed?: boolean;
   visit_date?: string | null;
+  window?: string | null;
+  checklist?: { free_cancellation?: boolean; started_at?: string } | null;
   report_bounced?: boolean;
   proposed_pending?: boolean;
 };
@@ -48,7 +53,7 @@ export const pendingSameCleaner = (v: AttentionVisit): boolean =>
   Boolean(v.same_cleaner_requested_at && !v.same_cleaner_reviewed_at);
 
 const needsEntry = (v: AttentionVisit): boolean => {
-  if (!v.visit_confirmed || isClosedVisit(v) || v.entry_agreed || !v.visit_date) return false;
+  if (!v.visit_confirmed || isClosedVisit(v) || v.entry_agreed || v.checklist?.started_at || !v.visit_date) return false;
   if (v.report_status === "submitted" || v.report_status === "sent") return false;
   const days = (Date.parse(`${v.visit_date}T12:00:00Z`) - Date.now()) / (24 * 3600 * 1000);
   return days >= -1 && days <= 2;
@@ -133,12 +138,33 @@ export const checkCleanerLink = (v: AttentionVisit): boolean => Boolean(
   v.cleaner_link_issued && v.cleaner_link_active && v.cleaner_link_reusable && !v.cleaner_link_opened_at
 );
 
+// A missing check-in is a reason to ask, not evidence of a no-show.
+// Older visits have no Start button. A draft there already indicates activity.
+export function needsArrivalCheck(v: AttentionVisit, now = Date.now()): boolean {
+  if (!v.visit_confirmed || v.status !== "confirmed" || !v.cleaner_name || !v.visit_date ||
+      !v.window || v.checklist?.started_at || !["", "none", "draft"].includes(v.report_status || "")) return false;
+  if (!v.checklist?.free_cancellation && v.report_status === "draft") return false;
+  const date = v.visit_date.slice(0, 10);
+  if (date !== todayInNewYork(now)) return false;
+  const range = parseArrivalWindow(v.window);
+  if (!range) return false;
+  const [hour, minute] = range.end.split(":").map(Number);
+  return now >= atlantaArrivalMs(date, hour * 60 + minute);
+}
+
 // Keep the first actionable exception the same in the queue and the visit.
 export type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
 export const ownerAlert = (v: AttentionVisit, paymentFailed = v.payment_failed): (QueueAction & { next: string }) | null => {
   if (v.issue_open) return {
     order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.",
     focus: "summary", next: "Resolve the customer issue",
+  };
+  if (!v.cleaner_concern_open && needsArrivalCheck(v)) return {
+    order: 1, label: "Check arrival", focus: "summary",
+    reason: v.checklist?.free_cancellation
+      ? "The arrival window has ended. The cleaner hasn’t marked the visit as started."
+      : "The arrival window has ended. This older visit has no start check-in.",
+    next: "Contact the cleaner to confirm arrival",
   };
   if (pendingSameCleaner(v)) return {
     order: 5, label: "Check cleaner availability", reason: "The customer requested the same cleaner for another visit.",
@@ -211,6 +237,7 @@ export const attentionItems = (v: AttentionVisit): AttentionItem[] => {
   const items: AttentionItem[] = [];
   if (v.cleaner_concern_open) items.push({ label: "Open the cleaner’s concern", focus: "report" });
   if (v.issue_open) items.push({ label: "Open to resolve the issue", focus: "report" });
+  if (needsArrivalCheck(v)) items.push({ label: "Check arrival", focus: "summary" });
   if (v.proposed_pending) items.push({ label: "Open the customer’s date request", focus: "schedule" });
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) {
     items.push({ label: "Open to review the past visit date", focus: "schedule" });
