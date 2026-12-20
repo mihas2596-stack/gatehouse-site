@@ -1300,10 +1300,16 @@ async function sendConfirmationEmail(args: {
 
 // Drop the previous link in the assignment write itself. A failed or
 // delayed replacement link must not leave the previous cleaner signed in.
-const clearPriorLink = {
-  cleaner_token_hash: null, cleaner_token_expires: null,
-  cleaner_link_version: null, cleaner_link_issuance: null,
-};
+function clearPriorLink(row: BookingRow) {
+  // The hash authenticates both link formats. Older installations do
+  // not have the optional V2 columns, so only clear populated metadata.
+  const hasV2 = ("cleaner_link_issuance" in row && row.cleaner_link_issuance) ||
+    ("cleaner_link_version" in row && row.cleaner_link_version);
+  return {
+    cleaner_token_hash: null, cleaner_token_expires: null,
+    ...(hasV2 ? { cleaner_link_version: null, cleaner_link_issuance: null } : {}),
+  };
+}
 
 // Recheck the full date at the point of assignment. The owner may have
 // loaded only the first page of visits. No entry or customer data needed.
@@ -2580,7 +2586,7 @@ export default async function handler(req: Req, res: Res) {
       // untouched: a repair keeps a submitted report in review.
       const saved = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
         cleaner_id: cleanerId,
-        ...(changed || firstAssignment ? clearPriorLink : {}),
+        ...(changed || firstAssignment ? clearPriorLink(row) : {}),
         cleaner_name: name.slice(0, 80),
         cleaner_profile: { phone: roster.phone, photo: roster.photo_url },
         status: "confirmed",
@@ -4177,7 +4183,7 @@ export default async function handler(req: Req, res: Res) {
         const nameSaved = await dbUpdate("gh_visits", `id=eq.${row.id}`, {
           cleaner_name: name.slice(0, 80),
           ...(rosterId ? { cleaner_id: rosterId } : {}),
-          ...(changed || firstAssignment ? clearPriorLink : {}),
+          ...(changed || firstAssignment ? clearPriorLink(row) : {}),
         });
         if (!nameSaved) {
           logErr("set_cleaner", "visit row update failed");
