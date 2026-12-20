@@ -500,6 +500,26 @@ describe("cleaner replies across cabinets", () => {
     expect(acceptedEmails.size).toBe(0);
   });
 
+  it.each(["set_cleaner", "assign_confirm"])("revokes the previous link in the %s assignment even when both link writes fail", async (action) => {
+    const ct = prepare();
+    Object.assign(rows[0], { cleaner_id: "previous", cleaner_name: "Previous cleaner", job_response: { answer: "declined" } });
+    let failedWrites = 0;
+    vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetchMock>) => {
+      const init = args[1];
+      if (init?.method === "PATCH" && typeof init.body === "string" && JSON.parse(init.body).cleaner_token_hash) {
+        failedWrites++;
+        return res(503, { message: "simulated link write failure" });
+      }
+      return fetchMock(...args);
+    }));
+    const reply = await BA({ action, booking_id: BID, confirmed_date: VISIT_DATE, confirmed_window: "midday", cleaner_id: CLEANER_ID });
+    expect(failedWrites).toBeGreaterThanOrEqual(2);
+    expect(rows[0]).toMatchObject({ cleaner_id: CLEANER_ID, cleaner_token_hash: null, cleaner_link_issuance: null });
+    expect((await readAsCleaner(ct)).body.ok).not.toBe(true);
+    expect(reply.body.url).toBeFalsy();
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("checks other visits on the server before confirming an overlapping assignment", async () => {
     prepare();
     rows[0].status = "requested";
@@ -1436,6 +1456,22 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("routes a declined job to owner review without changing the visit", async () => {
+    confirmedWorld();
+    Object.assign(rows[0], { updated_at: new Date().toISOString(), entry_method: "home", job_response: { answer: "declined" } });
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner");
+      await page.getByRole("button", { name: "Find a replacement: Casey Client" }).click();
+      await page.getByText("Check with a replacement", { exact: true }).waitFor();
+      expect(await page.getByRole("button", { name: "Review assignment for Ana Torres" }).count()).toBe(0);
+      expect(rows[0]).toMatchObject({ status: "confirmed", cleaner_id: CLEANER_ID });
+      expect(piCalls).toHaveLength(0);
+      expect(acceptedEmails.size).toBe(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("checks an overdue arrival and clears the warning after a real start", async () => {
     const ct = confirmedWorld();
     Object.assign(rows[0], { entry_method: "home", window: "morning", checklist: { ...checklist(), free_cancellation: true } });
