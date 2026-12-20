@@ -1,6 +1,7 @@
 import { priorityNames, type VisitPriority } from "../../api/_visit_priority";
 import { photoBlocked, unrecognizedZone, zoneParts } from "@/lib/photoPolicy";
 import { SameCleanerRequest } from "@/components/SameCleanerRequest";
+import { PaidVisitActions } from "@/components/PaidVisitActions";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { trackFunnel } from "@/lib/measurement";
 import { formatArrivalWindow } from "@/lib/utils";
@@ -121,7 +122,9 @@ const STATE_HEADLINE: Record<string, string> = {
 
 type ReportPhoto = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
 type ReportData = {
-  booking?: { frequency?: string | null };
+  is_test?: boolean;
+  paid?: boolean;
+  booking?: { service?: string; frequency?: string | null };
   ok: boolean;
   state: string;
   // P0-4: a preview token (minted by the owner's preview link) is
@@ -748,6 +751,7 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
           />
         </div>
       )}
+      {!isPreview && !showIssue && <PaidVisitActions report={rep} />}
       {/* C: the "Prefer the standalone page?" line is gone — the report
           already lives on this page; the standalone /report link is one
           tap away in the header-free cabinet, not a footer line. */}

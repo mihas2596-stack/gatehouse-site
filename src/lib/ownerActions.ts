@@ -13,7 +13,16 @@ import { parseArrivalWindow } from "./arrivalWindow";
 
 export type FocusBlock = "summary" | "cleaner" | "schedule" | "report" | "payment";
 
+export type CleanerDispatch = {
+  version: string;
+  answer: "accepted" | "declined" | null;
+  access: "confirmed" | "unreachable" | "cancel_requested" | null;
+  late: boolean;
+  today: boolean;
+};
+
 export type AttentionVisit = {
+  dispatch?: CleanerDispatch | null;
   status: string;
   same_cleaner_requested_at?: string | null;
   same_cleaner_reviewed_at?: string | null;
@@ -53,7 +62,7 @@ export const pendingSameCleaner = (v: AttentionVisit): boolean =>
   Boolean(v.same_cleaner_requested_at && !v.same_cleaner_reviewed_at);
 
 const needsEntry = (v: AttentionVisit): boolean => {
-  if (!v.visit_confirmed || isClosedVisit(v) || v.entry_agreed || v.checklist?.started_at || !v.visit_date) return false;
+  if (!v.visit_confirmed || isClosedVisit(v) || v.entry_agreed || v.dispatch?.access === "confirmed" || v.checklist?.started_at || !v.visit_date) return false;
   if (v.report_status === "submitted" || v.report_status === "sent") return false;
   const days = (Date.parse(`${v.visit_date}T12:00:00Z`) - Date.now()) / (24 * 3600 * 1000);
   return days >= -1 && days <= 2;
@@ -154,11 +163,62 @@ export function needsArrivalCheck(v: AttentionVisit, now = Date.now()): boolean 
 
 // Keep the first actionable exception the same in the queue and the visit.
 export type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
+export function activeDispatch(v: AttentionVisit) {
+  if (!v.dispatch || isClosedVisit(v) || v.checklist?.started_at || !["", "none", "draft"].includes(v.report_status ?? "")) return null;
+  return v.dispatch;
+}
+
+function dispatchAlert(v: AttentionVisit): (QueueAction & { next: string }) | null {
+  const d = activeDispatch(v);
+  if (!d) return null;
+  if (d.access === "cancel_requested") return {
+    order: 1, label: "Review cancellation", focus: "summary",
+    reason: "The cleaner reported a cancellation request. The visit is still scheduled.",
+    next: "Verify the cancellation with the client. Tell the cleaner to stay home.",
+  };
+  if (d.answer === "declined") return {
+    order: 1, label: "Find a replacement", focus: "cleaner",
+    reason: "The cleaner declined. No replacement has been assigned.",
+    next: "Check with another cleaner before changing the assignment.",
+  };
+  if (d.access === "unreachable") return {
+    order: 1, label: "Check entry", focus: "summary",
+    reason: "The cleaner couldn’t reach the client to confirm entry.",
+    next: "Contact the client. The cleaner should stay home until entry is confirmed.",
+  };
+  if (d.late) return {
+    order: 1, label: "Check arrival time", focus: "summary",
+    reason: "The cleaner is running late. The arrival window hasn’t changed.",
+    next: "Ask the cleaner for an arrival time and update the client.",
+  };
+  return null;
+}
+
+// Arrival windows are only a partial view of availability. Never infer
+// that a cleaner is free from a paged list or an unrecognized window.
+type Scheduled = Pick<AttentionVisit, "visit_date" | "window" | "status" | "visit_confirmed" | "dispatch"> & {
+  id: string; cleaner_id?: string | null; is_test?: boolean;
+};
+export function cleanerOverlap(visits: readonly Scheduled[], current: Scheduled, cleanerId: string,
+  date = current.visit_date, window = current.window): boolean {
+  const range = parseArrivalWindow(window);
+  if (!cleanerId || !date || !range) return false;
+  return visits.some(other => {
+    if (other.id === current.id || other.cleaner_id !== cleanerId || Boolean(other.is_test) !== Boolean(current.is_test)
+      || other.visit_date !== date || isClosedVisit(other) || other.dispatch?.answer === "declined"
+      || !(other.visit_confirmed || other.status === "confirmed" || other.dispatch?.answer === "accepted")) return false;
+    const booked = parseArrivalWindow(other.window);
+    return !!booked && booked.start < range.end && range.start < booked.end;
+  });
+}
+
 export const ownerAlert = (v: AttentionVisit, paymentFailed = v.payment_failed): (QueueAction & { next: string }) | null => {
   if (v.issue_open) return {
     order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.",
     focus: "summary", next: "Resolve the customer issue",
   };
+  const dispatch = dispatchAlert(v);
+  if (dispatch) return dispatch;
   if (!v.cleaner_concern_open && needsArrivalCheck(v)) return {
     order: 1, label: "Check arrival", focus: "summary",
     reason: v.checklist?.free_cancellation
@@ -237,7 +297,9 @@ export const attentionItems = (v: AttentionVisit): AttentionItem[] => {
   const items: AttentionItem[] = [];
   if (v.cleaner_concern_open) items.push({ label: "Open the cleaner’s concern", focus: "report" });
   if (v.issue_open) items.push({ label: "Open to resolve the issue", focus: "report" });
-  if (needsArrivalCheck(v)) items.push({ label: "Check arrival", focus: "summary" });
+  const dispatch = dispatchAlert(v);
+  if (dispatch) items.push({ label: dispatch.label, focus: dispatch.focus });
+  else if (needsArrivalCheck(v)) items.push({ label: "Check arrival", focus: "summary" });
   if (v.proposed_pending) items.push({ label: "Open the customer’s date request", focus: "schedule" });
   if (isPastUnfinishedVisit(v) && (!v.report_status || ["none", "draft", "returned"].includes(v.report_status))) {
     items.push({ label: "Open to review the past visit date", focus: "schedule" });

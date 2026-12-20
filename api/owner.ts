@@ -1,3 +1,4 @@
+import { jobDispatch } from "./_job_response.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // Owner view API — read-only lists over the visit database.
@@ -107,7 +108,7 @@ function annotateVisit(
   // details live only in gh_visit_access (the detail view's `entry`
   // object), and the old column must not keep travelling in
   // list/detail payloads as a second, unencrypted channel.
-  const { cleaner_token_hash, cleaner_link_version, cleaner_link_issuance, access_notes: _legacyAccessNotes, ...rest } = v as Record<string, unknown> & {
+  const { cleaner_token_hash, cleaner_link_version, cleaner_link_issuance, access_notes: _legacyAccessNotes, job_response: _privateReply, ...rest } = v as Record<string, unknown> & {
     cleaner_token_hash?: unknown;
     cleaner_link_version?: unknown;
     cleaner_link_issuance?: unknown;
@@ -121,6 +122,7 @@ function annotateVisit(
   );
   return {
     ...rest,
+    dispatch: jobDispatch(v),
     ...(v.checklist ? { checklist: { ...(v.checklist as Checklist), delivery: undefined, previous_report: undefined } } : {}),
     cleaner_concern_open: (v.checklist as Checklist | null)?.concerns?.some((c) => !c.decision) ?? false,
     cleaner_link_issued: Boolean(cleaner_token_hash),

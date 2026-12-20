@@ -912,6 +912,8 @@ async function reconcileCard(
 // booking the customer is not currently bound to; before acting on such a
 // booking we hydrate the metadata from its own record.
 type BookingRow = {
+  cleaner_id?: string | null;
+  job_response?: { answer?: string | null; access?: string | null } | null;
   id: string; booking_id: string; status: string | null; updated_at?: string | null;
   amount_cents: number | null; cleaner_name: string | null;
   checklist?: Checklist | null;
@@ -1294,6 +1296,28 @@ async function sendConfirmationEmail(args: {
   } catch {
     return null;
   }
+}
+
+// Recheck the full date at the point of assignment. The owner may have
+// loaded only the first page of visits. No entry or customer data needed.
+async function assignmentProblem(row: BookingRow, cleaner: string | null | undefined, date: string, win: string) {
+  if (!cleaner || !("job_response" in row)) return null;
+  if (row.job_response?.access === "cancel_requested" ||
+      (row.cleaner_id === cleaner && row.job_response?.answer === "declined")) return "visit_state_changed";
+  const range = parseArrivalWindow(win);
+  if (!range) return null;
+  const found = await dbSelectStrict<Pick<BookingRow, "id" | "window" | "status" | "job_response" | "is_test">>(
+    "gh_visits", "cleaner_id=eq." + encodeURIComponent(cleaner) + "&visit_date=eq." + encodeURIComponent(date)
+      + "&status=in.(confirmed,scheduled,requested)&report_status=in.(none,draft)&select=id,window,status,job_response,is_test",
+  );
+  if (!found.ok) return "db_error";
+  for (const other of found.rows) {
+    if (row.id === other.id || Boolean(row.is_test) !== Boolean(other.is_test) || other.job_response?.answer === "declined" ||
+        (other.status !== "confirmed" && other.job_response?.answer !== "accepted")) continue;
+    const booked = parseArrivalWindow(other.window);
+    if (booked && booked.start < range.end && range.start < booked.end) return "schedule_conflict";
+  }
+  return null;
 }
 
 function validArrivalWindow(date: string, value: string): boolean {
@@ -2328,6 +2352,10 @@ export default async function handler(req: Req, res: Res) {
       if (!repair && !already && date < todayInNewYork(Date.now())) {
         return json(400, { ok: false, error: "confirmed_date_in_past", confirmed_date: date });
       }
+      if (row && !repair && !already) {
+        const problem = await assignmentProblem(row, row.cleaner_id, date, win);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
+      }
       // Metadata refresh (idempotent): the client page reads confirmation
       // from metadata, and the shared customer record may currently carry
       // another booking's values.
@@ -2500,6 +2528,10 @@ export default async function handler(req: Req, res: Res) {
       // the same reasons as in confirm.
       if (!repair && !already && date < todayInNewYork(Date.now())) {
         return json(400, { ok: false, error: "confirmed_date_in_past", confirmed_date: date });
+      }
+      if (!repair && !already) {
+        const problem = await assignmentProblem(row, cleanerId, date, win);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
       }
       // Metadata refresh (idempotent): the client page reads
       // confirmation from metadata, and the shared customer record may
@@ -4085,6 +4117,10 @@ export default async function handler(req: Req, res: Res) {
       const rowCleanerId = (row as unknown as { cleaner_id?: string | null } | null)?.cleaner_id ?? null;
       const changed = Boolean(prevCleaner) && (rosterId && rowCleanerId ? rowCleanerId !== rosterId : prevCleaner !== name);
       const firstAssignment = !prevCleaner;
+      if (row && rosterId && (changed || firstAssignment) && row.visit_date && row.window) {
+        const problem = await assignmentProblem(row, rosterId, row.visit_date, row.window);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
+      }
       // N09: revoke BEFORE any cleaner change lands (profile, name,
       // link). A failed revoke aborts the whole assignment, so a
       // failed A→B change can never leave A's secret re-exposable.

@@ -1,3 +1,4 @@
+import { jobDispatch, dispatchChoices, dispatchWindow } from "./_job_response.js";
 import { readPriority } from "./_visit_priority.js";
 import { sendReportEmail } from "./_report_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -503,7 +504,9 @@ async function view(visit: VisitRow, restricted = false) {
   const confirmation = await visitConfirmed(visit.id);
   if (confirmation === null) return { ok: false, error: "db_unavailable" };
   const confirmed = confirmation === true;
-  if (restricted) {
+  const dispatch = jobDispatch(visit);
+  const held = dispatch?.answer === "declined" || dispatch?.access === "cancel_requested";
+  if (restricted || held) {
     // C12: paid/cancelled visit — summary only. No address, no entry,
     // no phone, no client notes, no photos, no checklist: a forwarded
     // link must not hand a stranger the client's home details after
@@ -512,6 +515,7 @@ async function view(visit: VisitRow, restricted = false) {
     return {
       ok: true,
       restricted: true,
+      ...(held ? { dispatch } : {}),
       confirmed,
       visit: {
         service: visit.service,
@@ -523,8 +527,8 @@ async function view(visit: VisitRow, restricted = false) {
         entry: null,
         client_notes: null,
         no_photo_zones: null,
-        client_name: visit.client_name,
-        client_first_name: firstName,
+        client_name: held ? null : visit.client_name,
+        client_first_name: held ? "" : firstName,
         client_phone: null,
       },
       checklist: { rooms: [] },
@@ -686,6 +690,7 @@ async function view(visit: VisitRow, restricted = false) {
   return {
     ok: true,
     confirmed,
+    ...(dispatch ? { dispatch } : {}),
     visit: {
       service: visit.service,
       date: visit.visit_date,
@@ -1075,6 +1080,34 @@ export default async function handler(req: Req, res: Res) {
     // through whenever its report is still in an editable state).
     if (resolved.restricted) {
       return json(409, { ok: false, error: "visit_closed" });
+    }
+
+    const dispatch = jobDispatch(visit);
+    if (action === "job_update") {
+      const choice = body["choice"];
+      if (typeof choice !== "string" || !dispatchChoices.includes(choice)) return json(400, { ok: false, error: "invalid_request" });
+      if (req.query?.["pv"] === "1" || body["pv"] === "1") return json(403, { ok: false, error: "preview_only" });
+      const range = dispatchWindow(visit.window);
+      if (!dispatch || !range || body["version"] !== dispatch.version || dispatch.answer === "declined" ||
+          dispatch.access === "cancel_requested" || (visit.visit_date ?? "") < todayInNewYork(Date.now())) {
+        return json(409, { ok: false, error: "visit_state_changed" });
+      }
+      if (choice !== "accept" && choice !== "decline") {
+        if (!dispatch.today) return json(409, { ok: false, error: "check_visit_date" });
+        const confirmed = await visitConfirmed(visit.id);
+        if (confirmed === null) return json(502, { ok: false, error: "db_unavailable" });
+        if (!confirmed || visit.status !== "confirmed") return json(409, { ok: false, error: "visit_state_changed" });
+      }
+      const result = await dbRpc<{ ok?: boolean; dispatch?: typeof dispatch; error?: string }>("gh_record_job_response", {
+        p_id: visit.id, p_link: hashToken(ct), p_version: dispatch.version, p_choice: choice,
+        p_start: range.start, p_end: range.end,
+      });
+      if (!result) return json(502, { ok: false, error: "db_unavailable" });
+      if (!result.ok || !result.dispatch) return json(409, { ok: false, error: result.error ?? "visit_state_changed" });
+      return json(200, { ok: true, dispatch: result.dispatch });
+    }
+    if (dispatch?.answer === "declined" || dispatch?.access === "cancel_requested" || dispatch?.access === "unreachable") {
+      return json(409, { ok: false, error: "visit_state_changed" });
     }
 
     if (action === "sms_consent" && body.agreed === true) {

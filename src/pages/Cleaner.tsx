@@ -21,6 +21,7 @@ import { convertToJpeg } from "@/lib/imageConvert";
 import { ReportChecklistView } from "@/components/ReportContent";
 import { createAutosaveQueue, type AutosaveState } from "@/lib/autosaveQueue";
 import ClientContact from "@/components/ClientContact";
+import CleanerDispatch, { type DispatchInfo, type JobUpdate } from "@/components/CleanerDispatch";
 import { photoBlocked } from "@/lib/photoPolicy";
 
 import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, type Checklist, type CleanerConcern } from "../../api/_room_report";
@@ -57,6 +58,7 @@ type CleanerView = {
   report_held?: boolean;
   editable: boolean;
   confirmed: boolean;
+  dispatch?: DispatchInfo | null;
   cancelled?: boolean;
   owner_note: string | null;
   // A re-clean the owner agreed (date + the decision text + the
@@ -99,6 +101,9 @@ const Cleaner = () => {
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [busy, setBusy] = useState(false);
   const [startError, setStartError] = useState("");
+  const dispatchWriting = useRef(false);
+  const [dispatchError, setDispatchError] = useState("");
+  const [dispatchPending, setDispatchPending] = useState(false);
   const sending = useRef(false);
   const [removingPhoto, setRemovingPhoto] = useState(false);
   const [verifyRemoval, setVerifyRemoval] = useState(false);
@@ -185,7 +190,7 @@ const Cleaner = () => {
 
   const activeRead = useRef<number | null>(null);
   const load = useCallback(async (automatic = false) => {
-    if (automatic && activeRead.current !== null) return;
+    if (dispatchWriting.current || (automatic && activeRead.current !== null)) return;
     const id = ++loadId.current;
     activeRead.current = id;
     const startedAtRevision = saver.revision();
@@ -681,7 +686,54 @@ const Cleaner = () => {
       </div>
     </div>
   );
-  const locked = !data.editable || data.confirmed === false;
+  const dispatch = !data.reclean && !checklist.started_at && ["none", "draft"].includes(data.report_status)
+    ? data.dispatch : null;
+  if (dispatch?.answer === "declined" || dispatch?.access === "cancel_requested") return (
+    <div className="min-h-screen bg-background page-shell">
+      <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
+      <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6">
+        <h1 className="font-heading text-3xl font-bold">{dispatch.answer === "declined" ? "Job declined" : "Cancellation requested"}</h1>
+        <p className="mt-3 text-lg">{fmtDate(workDate)}</p>
+        <p role="status" className="my-3 text-lg">
+          {dispatch.answer === "declined" ? "Gatehouse can see your decision." : "Gatehouse needs to review the client’s request."} Do not travel or start work.
+        </p>
+        <a className="inline-flex min-h-11 items-center font-semibold underline" href="tel:+17705258599">Call Gatehouse (770) 525-8599</a>
+        <button type="button" className="block min-h-11 font-semibold underline" onClick={() => void load()}>Refresh</button>
+        {refreshError && <p role="alert">Couldn’t refresh this update. Call Gatehouse for help.</p>}
+      </div>
+    </div>
+  );
+  const locked = !data.editable || data.confirmed === false || dispatch?.access === "unreachable";
+  const updateDispatch = async (choice: JobUpdate) => {
+    if (!dispatch || preview || busy || dispatchWriting.current || saver.isDirty() || sending.current || refreshError) return;
+    // A read begun before this answer must never restore the old actions.
+    ++loadId.current;
+    dispatchWriting.current = true;
+    setDispatchPending(true);
+    setBusy(true);
+    setStartError("");
+    setDispatchError("");
+    try {
+      const result = await post({ action: "job_update", choice, version: dispatch.version });
+      if (result.ok && result.dispatch) {
+        const updated = result.dispatch as DispatchInfo;
+        setData(current => current?.dispatch?.version === dispatch.version ? { ...current, dispatch: updated } : current);
+      } else {
+        setDispatchError(result.error === "schedule_conflict"
+          ? "This overlaps another job. Call Gatehouse before accepting."
+          : result.error === "visit_state_changed" || result.error === "check_visit_date"
+            ? "The visit changed. Check the current date and status before trying again."
+            : "Couldn’t save your update. Do not travel until you’ve checked with Gatehouse.");
+      }
+    } catch {
+      setDispatchError("Connection lost. Check your saved status before trying again. If unsure, call Gatehouse.");
+    } finally {
+      dispatchWriting.current = false;
+      await load();
+      setDispatchPending(false);
+      setBusy(false);
+    }
+  };
   const needsStart = !locked && awaitingStart;
   const startCleaning = async () => {
     setBusy(true);
@@ -752,7 +804,16 @@ const Cleaner = () => {
   const needsOwnerReview = scopeReview || !!data.reclean || (data.report_status === "returned" && !!data.client_issue);
   const arrivalDetails = (
     <>
-      {!locked && !inside && <div className="rounded-xl bg-sage/25 p-3 text-left">
+      {dispatch && !preview && (!v.date || v.date >= todayET) ? (
+        <CleanerDispatch
+          key={dispatch.version}
+          dispatch={dispatch} confirmed={data.confirmed}
+          phone={v.client_phone} name={v.client_name ?? v.client_first_name}
+          disabled={preview || pauseWatch || refreshError || !dispatch.version}
+          sending={dispatchPending} error={dispatchError}
+          onUpdate={choice => void updateDispatch(choice)}
+        />
+      ) : !locked && !inside && <div className="rounded-xl bg-sage/25 p-3 text-left">
         <p className="mb-2 font-semibold text-sage-foreground">{CLEANER_CALL}</p>
         <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />
         <p className="mt-2 text-sm">{CLEANER_NO_ENTRY}</p>
@@ -881,7 +942,7 @@ const Cleaner = () => {
           </div>
         )}
 
-        {data.confirmed === false && (
+        {data.confirmed === false && (!dispatch || preview) && (
           <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-4 mt-4">
             <p className="text-base font-semibold">Visit awaiting confirmation</p>
             <p className="text-base text-muted-foreground">Reply to Gatehouse’s job offer to accept or decline. Opening this link does not accept the job. Wait for confirmation before traveling. Photos and sending unlock after confirmation.</p>
@@ -953,7 +1014,7 @@ const Cleaner = () => {
               <h2 className="font-heading text-xl font-bold">1. Before you go</h2>
               {arrivalDetails}
               <p className="text-sm text-muted-foreground">Bring your supplies and check pet notes and photo restrictions.</p>
-              <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>
+              {!dispatch && <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>}
             </>
           )}
           {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with the client before you go."}</p>}
@@ -1077,7 +1138,7 @@ const Cleaner = () => {
               <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
               <ReportChecklistView checklist={checklist} />
             </details>
-            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || checkDate || preview}
+            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || checkDate || preview || (!!dispatch && refreshError)}
               onClick={() => void startCleaning()}>{busy ? "Checking visit…" : "Start cleaning"}</Button>
             {startError && <p role="alert" className="text-destructive">{startError}</p>}
           </section>}

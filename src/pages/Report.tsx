@@ -1,4 +1,5 @@
 import { SameCleanerRequest } from "@/components/SameCleanerRequest";
+import { PaidVisitActions } from "@/components/PaidVisitActions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, Camera, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
@@ -29,6 +30,8 @@ type ReportStateName =
 type PhotoItem = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
 
 type ReportData = {
+  is_test?: boolean;
+  paid?: boolean;
   ok: boolean;
   state: ReportStateName;
   // P0-4: a preview token (minted by the owner's preview link) is
@@ -1045,6 +1048,7 @@ const Report = () => {
             ) : null}
           </div>
         )}
+        {!loading && data && !isPreview && !paidIssueOpen && !issueOpen && !followupOpen && <PaidVisitActions report={data} />}
       </div>
     </div>
   );
