@@ -46,6 +46,8 @@ export { isFutureVisitDate };
 // (pinned at submission) and gh_events (per-booking journal) win for any
 // booking the customer is not currently bound to.
 type BookingRow = {
+  is_test?: boolean;
+  service?: string | null;
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; report_sent_at: string | null;
   report_status: string | null; receipt_email_id?: string | null;
@@ -939,6 +941,7 @@ export default async function handler(req: Req, res: Res) {
       }
     }
     const booking: Record<string, string> = { ...payloadBooking };
+    if (!booking.service && row?.service) booking.service = row.service;
     const firstPrice = money(meta["gh_first_price_cents"]);
     if (firstPrice) booking.first = firstPrice;
     if (meta["gh_confirmed_date"]) booking.date = meta["gh_confirmed_date"];
@@ -1003,6 +1006,7 @@ export default async function handler(req: Req, res: Res) {
         // "waived", never an Approve button.
         state: row?.charge_waived === true || everWaivedDecision(events) ? "waived" as ReportState : deriveState(meta),
         booking,
+        is_test: row?.is_test === true,
         approval_date_block: approvalDateBlock(row, events, meta),
         // The cleaner who did the visit — /visit names them, /report
         // must too, so the two pages of one report agree.

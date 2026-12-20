@@ -25,7 +25,10 @@ import { cleanerEmailDraft, cleanerJobMessage } from "@/lib/cleanerMessage";
 import ClientContact from "@/components/ClientContact";
 import { ZoomablePhoto } from "@/components/ReportContent";
 import {
+  activeDispatch,
   attentionItems,
+  cleanerOverlap,
+  type CleanerDispatch,
   pendingSameCleaner,
   checkCleanerLink,
   nextActionFor,
@@ -43,6 +46,7 @@ import {
 type CleanerProfile = { phone?: string | null; photo?: string | null };
 
 type Visit = {
+  dispatch?: CleanerDispatch | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -181,6 +185,7 @@ const humanActionError = (error: unknown, recleanBy?: unknown): string => {
   switch (code) {
     case "invalid_reclean_date": return "Choose today or a later date in Atlanta.";
     case "reclean_date_too_late": return typeof recleanBy === "string" ? `Choose a re-clean date on or before ${fmtDateET(recleanBy)}.` : "Choose a date within this visit’s re-clean window.";
+    case "schedule_conflict": return "This cleaner has an overlapping visit. Check the schedule or choose another cleaner.";
     case "confirmed_window_required": return "Choose a valid arrival start and end time for this date in Atlanta.";
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
@@ -264,7 +269,7 @@ function entryStatusText(v: Visit): string {
 // test booking, a visit that already happened (report sent), or a
 // date in the past.
 export function entryNeedsAttention(v: Visit): boolean {
-  if (v.entry_agreed || cleaningStarted(v)) return false;
+  if (v.entry_agreed || v.dispatch?.access === "confirmed" || cleaningStarted(v)) return false;
   if (!v.visit_confirmed) return false;
   if (isClosedVisit(v)) return false;
   if (v.is_test) return false;
@@ -1892,6 +1897,12 @@ const Owner = () => {
           })();
           const scopeReview = !v.visit_confirmed && !v.issue_open && events.some((event) => event.event === "scope_review");
           const alert = ownerAlert(v);
+          const dispatch = activeDispatch(v);
+          const declined = dispatch?.answer === "declined";
+          const backups = declined && rosterLoaded && !rosterFailed
+            ? roster.filter(r => r.active && r.id !== v.cleaner_id && (v.cleaner_id || r.name !== v.cleaner_name)
+              && !cleanerOverlap(visits, v, r.id)).slice(0, 3)
+            : [];
           const nextAction = alert?.next ?? (scopeReview
             ? "Review the requested scope before confirming"
             : !v.card_confirmed && cardMethod !== "saved" && v.status === "requested" && v.amount_cents
@@ -2048,6 +2059,24 @@ const Owner = () => {
                 {(alert || !routineVisit || v.visit_confirmed || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (
                   <p className={alert ? "mt-2 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950" : "text-sm font-medium mt-1"}>Next: {nextAction}</p>
                 )}
+                {dispatch && (
+                  <div className="mt-2 text-sm" role="status">
+                    <p className="font-medium">
+                      {declined ? "Cleaner declined."
+                        : dispatch.answer === "accepted" ? "Cleaner accepted."
+                        : v.cleaner_link_opened_at ? "Link opened. Check for a reply by phone or message."
+                        : "No in-app reply yet."}
+                      {dispatch.access === "confirmed" && " Entry confirmed by the cleaner."}
+                      {dispatch.access === "unreachable" && " The cleaner couldn’t reach the client."}
+                      {dispatch.access === "cancel_requested" && " Client requested cancellation. Visit still scheduled."}
+                      {dispatch.late && " Cleaner running late."}
+                    </p>
+                    {dispatch.access === "cancel_requested" && canCancel && !v.issue_open && v.cancel_fee_cents === 0 && (
+                      <Button variant="outline" className="mt-2 min-h-11" disabled={!!acting}
+                        onClick={() => void cancelVisit(v, "client")}>Review free cancellation</Button>
+                    )}
+                  </div>
+                )}
                 {v.same_cleaner_requested_at && <div className="my-3 rounded-lg border border-border p-3">
                   <p className="text-sm font-semibold">Same-cleaner request</p>
                   {pendingSameCleaner(v) ? <>
@@ -2060,7 +2089,7 @@ const Owner = () => {
                     <p className="text-sm font-semibold rounded-lg bg-amber-50 border border-amber-500/60 p-3 mt-2" role="status">Action needed before dispatch: entry is not settled. Contact the client — do not send the cleaner to an unsettled entry.</p>
                   )}
                 {v.visit_confirmed && canCancel && !v.issue_open && ["", "none", "draft"].includes(v.report_status || "") && (
-                  <details className="mt-2">
+                  <details className="mt-2" open={dispatch?.access === "unreachable" || undefined}>
                     <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
                     <ul className="list-disc space-y-2 pl-5">
                       <li>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave. If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
@@ -2452,21 +2481,47 @@ const Owner = () => {
                   </div>
                 ) : (
                 <>
+                {declined && !cleanerChanging && (
+                  <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                    <p className="font-semibold">Check with a replacement</p>
+                    {rosterFailed ? (
+                      <button className="min-h-11 underline" type="button" onClick={() => void loadRoster()}>Reload cleaners</button>
+                    ) : !rosterLoaded ? <p>Loading cleaners…</p> : backups.length ? (
+                      <>
+                        <p>Confirm availability first. Only loaded visits were checked.</p>
+                        <ul className="mt-2 divide-y divide-amber-200">
+                          {backups.map(r => (
+                            <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
+                              {r.phone && digitsOnly(r.phone)
+                                ? <a href={`tel:${digitsOnly(r.phone)}`} className="inline-flex min-h-11 min-w-0 items-center break-words underline">Call {r.name}</a>
+                                : <span className="break-words">{r.name}</span>}
+                              <Button size="sm" variant="outline" className="min-h-11" aria-label={`Review assignment for ${r.name}`}
+                                onClick={() => { setChangeCleanerId(r.id); setFormError(""); setCleanerChanging(true); }}>Review</Button>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : <p>Check the directory or arrange a new date with the client.</p>}
+                  </div>
+                )}
                 {(!assigned || cleanerEditing || cleanerChanging) ? (
                   cleanerChanging ? (
                     <div className="space-y-2">
-                      <select className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={changeCleanerId} onChange={(e) => setChangeCleanerId(e.target.value)}>
+                      <select aria-label="Replacement cleaner" className="min-h-11 w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={changeCleanerId} onChange={(e) => setChangeCleanerId(e.target.value)}>
                         <option value="">Choose a cleaner…</option>
                         {roster.filter((r) => r.active).map((r) => (
                           <option key={r.id} value={r.id}>{r.name}{r.phone ? ` · ${r.phone}` : ""}</option>
                         ))}
                       </select>
                       {!rosterLoaded && !rosterFailed && <p className="text-xs text-muted-foreground">Loading cleaners…</p>}
+                      {cleanerOverlap(visits, v, changeCleanerId) && (
+                        <p role="alert" className="text-sm font-semibold text-destructive">This cleaner has an overlapping arrival window. Check the schedule before changing cleaners.</p>
+                      )}
                       {formError && <p className="text-sm text-destructive" role="alert">{formError}</p>}
                       <div className="flex flex-wrap gap-2">
                         <Button
                           variant="hero"
-                          disabled={acting !== "" || !changeCleanerId}
+                          disabled={acting !== "" || !changeCleanerId || (declined && changeCleanerId === v.cleaner_id)}
                           onClick={() => void runAction("Change cleaner", { action: "set_cleaner", booking_id: v.booking_id, cleaner_id: changeCleanerId }, (j) => {
                             if (typeof j["url"] === "string") {
                               const seq = linkSeqRef.current + 1;
@@ -2532,6 +2587,7 @@ const Owner = () => {
 
                     {/* One status line + one hero button for every link state:
                         WhatsApp/SMS appear only when a link can be copied. */}
+                    {!declined && <>
                     {!linkIssued && <p className="text-sm text-muted-foreground mb-2">No access link yet.</p>}
                     {/* N11: an expired link after a submitted report
                         needs no action — say so instead of a bare
@@ -2628,6 +2684,7 @@ const Owner = () => {
                       </div>
                     )}
 
+                    </>}
                     {assigned && linkIssued && (
                       <details>
                         <summary className="min-h-11 py-3 text-sm font-medium cursor-pointer">Manage cleaner access</summary>
@@ -2749,6 +2806,10 @@ const Owner = () => {
                         </label>
                         {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="col-span-2 text-sm text-destructive">Choose an end time after the start time.</p>}
                       </fieldset>
+                      {cleanerOverlap(visits, v, assigned ? v.cleaner_id ?? "" : assignCleanerId, confirmDate, confirmWindow) && (
+                        <p role="alert" className="col-span-full text-sm font-semibold text-destructive">This cleaner has an overlapping arrival window. Check the schedule before confirming.</p>
+                      )}
+                      {declined && <p role="alert" className="col-span-full text-sm font-semibold text-destructive">This cleaner declined. Arrange a replacement before confirming.</p>}
                       <p className="col-span-full text-sm font-medium text-sage-foreground">Check that the cleaner and customer agreed to this date and arrival window. Confirming sends the customer an email.</p>
                       {!assigned ? (
                         <Button variant="hero" className="col-span-full min-h-12" disabled={scheduleRead !== "ready" || acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {

@@ -912,6 +912,8 @@ async function reconcileCard(
 // booking the customer is not currently bound to; before acting on such a
 // booking we hydrate the metadata from its own record.
 type BookingRow = {
+  cleaner_id?: string | null;
+  job_response?: { answer?: string | null; access?: string | null } | null;
   id: string; booking_id: string; status: string | null; updated_at?: string | null;
   amount_cents: number | null; cleaner_name: string | null;
   checklist?: Checklist | null;
@@ -1294,6 +1296,41 @@ async function sendConfirmationEmail(args: {
   } catch {
     return null;
   }
+}
+
+// Drop the previous link in the assignment write itself. A failed or
+// delayed replacement link must not leave the previous cleaner signed in.
+function clearPriorLink(row: BookingRow) {
+  // The hash authenticates both link formats. Older installations do
+  // not have the optional V2 columns, so only clear populated metadata.
+  const hasV2 = ("cleaner_link_issuance" in row && row.cleaner_link_issuance) ||
+    ("cleaner_link_version" in row && row.cleaner_link_version);
+  return {
+    cleaner_token_hash: null, cleaner_token_expires: null,
+    ...(hasV2 ? { cleaner_link_version: null, cleaner_link_issuance: null } : {}),
+  };
+}
+
+// Recheck the full date at the point of assignment. The owner may have
+// loaded only the first page of visits. No entry or customer data needed.
+async function assignmentProblem(row: BookingRow, cleaner: string | null | undefined, date: string, win: string) {
+  if (!cleaner || !("job_response" in row)) return null;
+  if (row.job_response?.access === "cancel_requested" ||
+      (row.cleaner_id === cleaner && row.job_response?.answer === "declined")) return "visit_state_changed";
+  const range = parseArrivalWindow(win);
+  if (!range) return null;
+  const found = await dbSelectStrict<Pick<BookingRow, "id" | "window" | "status" | "job_response" | "is_test">>(
+    "gh_visits", "cleaner_id=eq." + encodeURIComponent(cleaner) + "&visit_date=eq." + encodeURIComponent(date)
+      + "&status=in.(confirmed,scheduled,requested)&report_status=in.(none,draft)&select=id,window,status,job_response,is_test",
+  );
+  if (!found.ok) return "db_error";
+  for (const other of found.rows) {
+    if (row.id === other.id || Boolean(row.is_test) !== Boolean(other.is_test) || other.job_response?.answer === "declined" ||
+        (other.status !== "confirmed" && other.job_response?.answer !== "accepted")) continue;
+    const booked = parseArrivalWindow(other.window);
+    if (booked && booked.start < range.end && range.start < booked.end) return "schedule_conflict";
+  }
+  return null;
 }
 
 function validArrivalWindow(date: string, value: string): boolean {
@@ -2328,6 +2365,10 @@ export default async function handler(req: Req, res: Res) {
       if (!repair && !already && date < todayInNewYork(Date.now())) {
         return json(400, { ok: false, error: "confirmed_date_in_past", confirmed_date: date });
       }
+      if (row && !repair && !already) {
+        const problem = await assignmentProblem(row, row.cleaner_id, date, win);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
+      }
       // Metadata refresh (idempotent): the client page reads confirmation
       // from metadata, and the shared customer record may currently carry
       // another booking's values.
@@ -2501,6 +2542,10 @@ export default async function handler(req: Req, res: Res) {
       if (!repair && !already && date < todayInNewYork(Date.now())) {
         return json(400, { ok: false, error: "confirmed_date_in_past", confirmed_date: date });
       }
+      if (!repair && !already) {
+        const problem = await assignmentProblem(row, cleanerId, date, win);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
+      }
       // Metadata refresh (idempotent): the client page reads
       // confirmation from metadata, and the shared customer record may
       // currently carry another booking's values.
@@ -2541,6 +2586,7 @@ export default async function handler(req: Req, res: Res) {
       // untouched: a repair keeps a submitted report in review.
       const saved = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
         cleaner_id: cleanerId,
+        ...(changed || firstAssignment ? clearPriorLink(row) : {}),
         cleaner_name: name.slice(0, 80),
         cleaner_profile: { phone: roster.phone, photo: roster.photo_url },
         status: "confirmed",
@@ -4085,6 +4131,10 @@ export default async function handler(req: Req, res: Res) {
       const rowCleanerId = (row as unknown as { cleaner_id?: string | null } | null)?.cleaner_id ?? null;
       const changed = Boolean(prevCleaner) && (rosterId && rowCleanerId ? rowCleanerId !== rosterId : prevCleaner !== name);
       const firstAssignment = !prevCleaner;
+      if (row && rosterId && (changed || firstAssignment) && row.visit_date && row.window) {
+        const problem = await assignmentProblem(row, rosterId, row.visit_date, row.window);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
+      }
       // N09: revoke BEFORE any cleaner change lands (profile, name,
       // link). A failed revoke aborts the whole assignment, so a
       // failed A→B change can never leave A's secret re-exposable.
@@ -4133,6 +4183,7 @@ export default async function handler(req: Req, res: Res) {
         const nameSaved = await dbUpdate("gh_visits", `id=eq.${row.id}`, {
           cleaner_name: name.slice(0, 80),
           ...(rosterId ? { cleaner_id: rosterId } : {}),
+          ...(changed || firstAssignment ? clearPriorLink(row) : {}),
         });
         if (!nameSaved) {
           logErr("set_cleaner", "visit row update failed");

@@ -456,6 +456,84 @@ beforeEach(() => {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
+describe("cleaner replies across cabinets", () => {
+  const readAsCleaner = (ct: string) => call(cleanerHandler, { method: "GET", headers: {}, query: { ct } });
+  const version = "2026-12-19T12:30:00.000Z";
+  const prepare = () => {
+    const ct = confirmedWorld();
+    Object.assign(rows[0], { updated_at: version, job_response: null, address: "Test home", checklist: { free_cancellation: true } });
+    return ct;
+  };
+
+  it("keeps a declined job read-only and hides home details while the owner finds a replacement", async () => {
+    const ct = prepare();
+    expect((await readAsCleaner(ct)).body.dispatch).toMatchObject({ answer: null, version, today: true });
+    rows[0].job_response = { answer: "declined", start_min: 660, end_min: 840 };
+    expect((await readAsCleaner(ct)).body).toMatchObject({
+      dispatch: { answer: "declined" }, visit: { address: null, client_name: null, client_phone: null, entry: null }, photos: [], editable: false,
+    });
+    const owner = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH }, query: { view: "list" } });
+    const v = (owner.body.visits as Row[])[0];
+    expect(v.dispatch).toMatchObject({ answer: "declined" });
+    expect(v).not.toHaveProperty("job_response");
+    expect((await CL({ ct, action: "start_cleaning" })).code).toBe(409);
+    expect((await CL({ ct, action: "job_update", choice: "accept", version })).code).toBe(409);
+    expect(rows[0].status).toBe("confirmed");
+    expect(piCalls).toHaveLength(0);
+    expect(acceptedEmails.size).toBe(0);
+  });
+
+  it("rejects stale and premature responses and holds an unresolved call without cancelling", async () => {
+    const ct = prepare();
+    expect((await CL({ ct, action: "job_update", choice: "accept", version: "old" })).body.error).toBe("visit_state_changed");
+    expect((await CL({ ct, action: "job_update", choice: "cancel", version })).code).toBe(400);
+    rows[0].visit_date = nyDate(1);
+    expect((await CL({ ct, action: "job_update", choice: "late", version })).body.error).toBe("check_visit_date");
+    rows[0].visit_date = VISIT_DATE;
+    for (const access of ["unreachable", "cancel_requested"]) {
+      rows[0].job_response = { answer: "accepted", access };
+      expect((await CL({ ct, action: "start_cleaning" })).code).toBe(409);
+      expect((await CL({ ct, action: "submit", checklist: checklist() })).code).toBe(409);
+      expect(rows[0].status).toBe("confirmed");
+    }
+    expect(piCalls).toHaveLength(0);
+    expect(acceptedEmails.size).toBe(0);
+  });
+
+  it.each(["set_cleaner", "assign_confirm"])("revokes the previous link in the %s assignment even when both link writes fail", async (action) => {
+    const ct = prepare();
+    Object.assign(rows[0], { cleaner_id: "previous", cleaner_name: "Previous cleaner", job_response: { answer: "declined" } });
+    let failedWrites = 0;
+    vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetchMock>) => {
+      const init = args[1];
+      if (init?.method === "PATCH" && typeof init.body === "string" && JSON.parse(init.body).cleaner_token_hash) {
+        failedWrites++;
+        return res(503, { message: "simulated link write failure" });
+      }
+      return fetchMock(...args);
+    }));
+    const reply = await BA({ action, booking_id: BID, confirmed_date: VISIT_DATE, confirmed_window: "midday", cleaner_id: CLEANER_ID });
+    expect(failedWrites).toBeGreaterThanOrEqual(2);
+    expect(rows[0]).toMatchObject({ cleaner_id: CLEANER_ID, cleaner_token_hash: null, cleaner_link_issuance: null });
+    expect((await readAsCleaner(ct)).body.ok).not.toBe(true);
+    expect(reply.body.url).toBeFalsy();
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("checks other visits on the server before confirming an overlapping assignment", async () => {
+    prepare();
+    rows[0].status = "requested";
+    rows[0].cleaner_id = null;
+    rows[0].cleaner_name = null;
+    evts = [];
+    rows.push(baseRow({ id: "other-visit", booking_id: "other-booking", window: "midday", cleaner_id: CLEANER_ID, status: "confirmed", job_response: null }));
+    const reply = await BA({ action: "assign_confirm", booking_id: BID, confirmed_date: VISIT_DATE, confirmed_window: "12 PM–2 PM", cleaner_id: CLEANER_ID });
+    expect(reply.body.error).toBe("schedule_conflict");
+    expect(rows[0].status).toBe("requested");
+    expect(acceptedEmails.size).toBe(0);
+  });
+});
+
 describe("cancellation policy fixed at booking", () => {
   function freeVisit() {
     const ct = confirmedWorld();
@@ -1378,6 +1456,22 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
 });
 
 describe("mobile visit through the real handlers", () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("routes a declined job to owner review without changing the visit", async () => {
+    confirmedWorld();
+    Object.assign(rows[0], { updated_at: new Date().toISOString(), entry_method: "home", job_response: { answer: "declined" } });
+    const { browser, page, origin } = await mobileWorld();
+    try {
+      await page.addInitScript(() => sessionStorage.setItem("gh_admin_token", "adm-secret"));
+      await page.goto(origin + "/owner");
+      await page.getByRole("button", { name: "Find a replacement: Casey Client" }).click();
+      await page.getByText("Check with a replacement", { exact: true }).waitFor();
+      expect(await page.getByRole("button", { name: "Review assignment for Ana Torres" }).count()).toBe(0);
+      expect(rows[0]).toMatchObject({ status: "confirmed", cleaner_id: CLEANER_ID });
+      expect(piCalls).toHaveLength(0);
+      expect(acceptedEmails.size).toBe(0);
+    } finally { await browser.close(); }
+  }, 45000);
+
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("checks an overdue arrival and clears the warning after a real start", async () => {
     const ct = confirmedWorld();
     Object.assign(rows[0], { entry_method: "home", window: "morning", checklist: { ...checklist(), free_cancellation: true } });

@@ -1,3 +1,4 @@
+import type { RepeatVisit } from "@/lib/repeatVisit";
 import { priorityNames, readPriority, visitPriorities, type VisitPriority } from "../../api/_visit_priority";
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
 import { requestJson } from "@/lib/requestJson";
@@ -110,7 +111,7 @@ const Quote = () => {
   const draftKey = useMemo(() => {
     const params = new URLSearchParams(location.search);
     if (params.has("tp")) return null;
-    if (!params.has("service") && !params.has("frequency") && !params.has("city")) return "gh_quote_draft_v1";
+    if (!location.state?.repeatVisit && !params.has("service") && !params.has("frequency") && !params.has("city")) return "gh_quote_draft_v1";
     if (location.state?.quoteDraftKey) return location.state.quoteDraftKey as string;
     // A new click on the same ad must not overwrite an earlier history
     // entry's manual choices. The marker survives Back and page reloads.
@@ -132,10 +133,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const initialFrequency: FrequencyKey = params.get("frequency") === "every2weeks" ||
     (params.get("frequency") !== "onetime" && params.get("service")?.toLowerCase() === "recurring")
     ? "every2weeks" : "onetime";
-  const selectedService = params.has("service") || params.has("frequency") || params.has("city");
+  const repeatVisit = location.state?.repeatVisit as RepeatVisit | undefined;
+  const selectedService = !!repeatVisit || params.has("service") || params.has("frequency") || params.has("city");
   // The URL initializes a new ad visit; its own draft wins on Back/reload.
   const [draft] = useState<Partial<QuoteDraft>>(() =>
-    selectedService && !location.state?.quoteDraftKey ? {} : readQuoteDraft(draftKey)
+    selectedService && !location.state?.quoteDraftKey ? repeatVisit ?? {} : { ...repeatVisit, ...readQuoteDraft(draftKey) }
   );
   useEffect(() => {
     if (draftKey && selectedService && !location.state?.quoteDraftKey) {
@@ -789,6 +791,14 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             )}
 
             {step === 1 && (<>
+            {repeatVisit && (
+              <p className="mb-4 rounded-lg border border-border bg-sage/10 p-3 text-sm" role="status">
+                {repeatVisit.bedrooms && repeatVisit.service
+                  ? "We filled in your previous room counts and cleaning type. Check them and select any extras again."
+                  : "Check the room counts and cleaning type. Select any extras again."}
+                {" "}Enter your ZIP code to see current pricing.
+              </p>
+            )}
 
             <div className="grid grid-cols-2 items-end gap-x-3 gap-y-2 sm:grid-cols-4 sm:gap-x-4">
               <div className="min-w-0">
