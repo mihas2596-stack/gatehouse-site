@@ -1954,7 +1954,7 @@ const Owner = () => {
             </section>
           )}
           <div className="space-y-2">
-            {(showActive || !showQueue) && filteredVisits.map((v) => (
+            {(!showQueue || (showActive && !selected)) && filteredVisits.map((v) => (
               <button
                 key={v.id}
                 type="button"
