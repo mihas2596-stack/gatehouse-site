@@ -1507,6 +1507,8 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
       customerEmailSent,
       ownerEmailSent,
       ...(isQuote ? { created: createdByThisCall } : {}),
+      ...(isQuote && (testScale || cutScale || /^(sk|rk)_test_/.test(process.env["STRIPE_SECRET_KEY"] ?? ""))
+        ? { test_traffic: true } : {}),
       ...(serverFirst ? { server_first: serverFirst } : {}),
       ...(serverRecurring ? { server_recurring: serverRecurring } : {}),
       ...(needsCustomQuote ? { needs_custom_quote: true } : {}),

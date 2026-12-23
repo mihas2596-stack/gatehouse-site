@@ -20,7 +20,7 @@ import { earliestServiceDate } from "@/config/service-area";
 vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-26T00:00:00Z"));
 vi.mock("@/components/SEO", () => ({ default: () => null }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
-vi.mock("@/lib/measurement", () => ({ campaignAttribution: () => ({}), trackFunnel: () => true }));
+vi.mock("@/lib/measurement", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/measurement")>(), campaignAttribution: () => ({}), trackFunnel: () => true }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 const openQuote = () => render(<MemoryRouter><Quote /></MemoryRouter>);
@@ -117,7 +117,8 @@ describe("fix7 — UX audit fixes", () => {
 
   it("home page: How it works 02/03, city line, single CTA wording", () => {
     render(<HelmetProvider><MemoryRouter><Index /></MemoryRouter></HelmetProvider>);
-    expect(screen.getByText("We’ll email you to confirm your date, arrival window and who’s coming.")).toBeInTheDocument();
+    expect(screen.getByText(/For 6\+ bedrooms or 6\+ full baths, we’ll email you a custom quote\./)).toBeVisible();
+    expect(screen.getByText("Choose a date and save a card with Stripe. Your visit is pending until we confirm your date, arrival window and cleaner by email.")).toBeVisible();
     expect(screen.getByText(/Get a private photo report and checklist after the visit\./)).toBeInTheDocument();
     // 16.11 item 2 (owner decision): step 3 no longer carries the
     // auto-charge clause — it lives in "When you pay" below, and step 3
@@ -129,7 +130,8 @@ describe("fix7 — UX audit fixes", () => {
     const ctas = screen.getAllByRole("link", { name: "See My Price" });
     expect(ctas).toHaveLength(2);
     for (const cta of ctas) expect(cta.getAttribute("href")).toBe("/quote");
-    expect(screen.getByText("No email or card needed to see your price.")).toBeInTheDocument();
+    expect(ctas[0]).toHaveAccessibleDescription("No email or card needed to get started.");
+    expect(screen.getByText("No email or card needed to get started.")).toBeVisible();
   });
 
   it("FAQ data: no ungrounded visit-duration claim, and always-free rescheduling", () => {

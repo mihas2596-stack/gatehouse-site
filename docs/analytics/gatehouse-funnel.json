@@ -1,0 +1,83 @@
+{
+  "exportFormatVersion": 2,
+  "containerVersion": {
+    "containerVersionId": "0",
+    "container": { "usageContext": ["WEB"] },
+    "builtInVariable": [
+      { "type": "EVENT", "name": "Event" },
+      { "type": "PAGE_HOSTNAME", "name": "Page Hostname" },
+      { "type": "PAGE_PATH", "name": "Page Path" }
+    ],
+    "variable": [
+      {
+        "variableId": "701",
+        "name": "GH - form type",
+        "type": "v",
+        "parameter": [
+          { "type": "INTEGER", "key": "dataLayerVersion", "value": "1" },
+          { "type": "TEMPLATE", "key": "name", "value": "form_type" }
+        ]
+      }
+    ],
+    "trigger": [
+      {
+        "triggerId": "702",
+        "name": "GH - public funnel events",
+        "type": "CUSTOM_EVENT",
+        "customEventFilter": [
+          {
+            "type": "MATCH_REGEX",
+            "parameter": [
+              { "type": "TEMPLATE", "key": "arg0", "value": "{{_event}}" },
+              { "type": "TEMPLATE", "key": "arg1", "value": "^gh_(home_view|quote_start|price_view|quote_review|booking_start|lead_submit|card_saved|contact_submit|form_error)$" }
+            ]
+          }
+        ],
+        "filter": [
+          {
+            "type": "MATCH_REGEX",
+            "parameter": [
+              { "type": "TEMPLATE", "key": "arg0", "value": "{{Page Hostname}}" },
+              { "type": "TEMPLATE", "key": "arg1", "value": "^(www[.])?gatehousehomecleaning[.]com$" }
+            ]
+          },
+          {
+            "type": "MATCH_REGEX",
+            "parameter": [
+              { "type": "TEMPLATE", "key": "arg0", "value": "{{Page Path}}" },
+              { "type": "TEMPLATE", "key": "arg1", "value": "^/((quote|contact|thank-you)/?)?$" }
+            ]
+          }
+        ]
+      }
+    ],
+    "tag": [
+      {
+        "tagId": "703",
+        "name": "GH - GA4 public funnel",
+        "type": "gaawe",
+        "parameter": [
+          { "type": "BOOLEAN", "key": "sendEcommerceData", "value": "false" },
+          { "type": "TEMPLATE", "key": "measurementIdOverride", "value": "G-MCVGYRQZWG" },
+          { "type": "TEMPLATE", "key": "eventName", "value": "{{Event}}" },
+          {
+            "type": "LIST", "key": "eventSettingsTable",
+            "list": [
+              { "type": "MAP", "map": [
+                { "type": "TEMPLATE", "key": "parameter", "value": "form_type" },
+                { "type": "TEMPLATE", "key": "parameterValue", "value": "{{GH - form type}}" }
+              ] },
+              { "type": "MAP", "map": [
+                { "type": "TEMPLATE", "key": "parameter", "value": "page_location" },
+                { "type": "TEMPLATE", "key": "parameterValue", "value": "https://www.gatehousehomecleaning.com{{Page Path}}" }
+              ] }
+            ]
+          }
+        ],
+        "firingTriggerId": ["702"],
+        "tagFiringOption": "ONCE_PER_EVENT",
+        "consentSettings": { "consentStatus": "NOT_SET" }
+      }
+    ]
+  }
+}

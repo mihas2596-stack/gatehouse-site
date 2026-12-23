@@ -8,6 +8,7 @@ import { QUOTE_SMS, QUO_QUOTE_SMS } from "@/lib/smsDisclosure";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams, useNavigate, useLocation, Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import CardTerms from "@/components/CardTerms";
 import SEO from "@/components/SEO";
 import { PENDING_VISIT_EMAIL } from "@/lib/pending-visit";
 import { SubmittedQuote, type QuoteReceipt } from "@/components/SubmittedQuote";
@@ -332,6 +333,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   // pressed with a missing or invalid ZIP.
   const [step1ZipError, setStep1ZipError] = useState("");
   const [submitError, setSubmitError] = useState("");
+  const [showOptionalPhone, setShowOptionalPhone] = useState(false);
   const [smsConsent, setSmsConsent] = useState(false);
   // Only priced visit requests support service texts. A custom quote is email-only.
   const showSmsChoice = !offer && !isLargeHome;
@@ -352,6 +354,37 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const savedDetails = SERVICE_ZIPS.has(draft.zip ?? "") && (draft.step === 2 || draft.step === 3);
   const step: 1 | 2 = offer ? 2 : zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
   const quoteUrl = location.pathname + location.search + location.hash;
+
+  const publicQuote = !offer && !testToken && !testMode;
+  const priceAmount = useRef<HTMLDivElement>(null);
+  const priceSeen = useRef(false);
+  const formStarted = useRef(false);
+  // A computed price below the fold isn’t a viewed price. Re-evaluate the
+  // visible amount on consent, without replaying actions made before it.
+  useEffect(() => {
+    const amount = priceAmount.current;
+    if (!amount || !publicQuote || step !== 1 || !showPrice || priceSeen.current) return;
+    let visible = false;
+    const report = () => {
+      if (visible && !document.hidden && !priceSeen.current) {
+        priceSeen.current = trackFunnel("gh_price_view", { form_type: "quote" });
+      }
+    };
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting && entry.intersectionRatio >= 0.5;
+      report();
+    }, { threshold: 0.5 });
+    observer.observe(amount);
+    document.addEventListener("gh-consent", report);
+    document.addEventListener("visibilitychange", report);
+    return () => {
+      visible = false;
+      observer.disconnect();
+      document.removeEventListener("gh-consent", report);
+      document.removeEventListener("visibilitychange", report);
+    };
+  }, [publicQuote, step, showPrice]);
 
   const backToPrice = () => {
     if (location.state?.fromPrice && window.history.state?.idx > 0) navigate(-1);
@@ -496,7 +529,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     const priceState = { ...location.state, quoteStep: 1 };
     navigate(quoteUrl, { replace: true, state: priceState });
     navigate(quoteUrl, { state: { ...priceState, quoteStep: 2, fromPrice: true } });
-    trackFunnel("gh_quote_review", { form_type: "quote" });
+    if (publicQuote) trackFunnel("gh_quote_review", { form_type: isLargeHome ? "custom_quote" : "quote" });
   };
   const priceSummaryText = isLargeHome
     ? "Custom quote — we confirm your price with you before confirming your visit, and before anything is charged"
@@ -550,7 +583,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     const errs = validateBooking();
     setBookingErrors(errs);
     if (Object.keys(errs).length) {
-      if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "validation" });
+      if (publicQuote) trackFunnel("gh_form_error", { form_type: isLargeHome ? "custom_quote" : "quote", error_stage: "validation" });
       // A stale submit error from an earlier attempt must not linger
       // next to the inline error shown for this attempt.
       setSubmitError(Object.values(errs)[0]);
@@ -664,7 +697,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         test_token: testMode ? testToken : undefined,
         test_price_window: globalCut,
         source: "quote",
-        attribution: offer ? undefined : campaignAttribution(),
+        attribution: publicQuote ? campaignAttribution() : undefined,
         terms_consent: booking.termsConsent,
         terms_version: RECLEAN_TERMS_VERSION,
         photo_consent: booking.photoConsent,
@@ -672,7 +705,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         sms_version: showSmsChoice ? smsDisclosure.version : undefined,
       };
       setSubmitError("");
-      const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
+      const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; test_traffic?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -687,6 +720,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
             else other.push(v);
           }
           if (card?.active && Object.keys(fieldErrs).some(field => field !== "photoConsent" && field !== "termsConsent")) editDetails();
+          if (publicQuote) trackFunnel("gh_form_error", { form_type: isLargeHome ? "custom_quote" : "quote", error_stage: "validation" });
           setBookingErrors((p) => ({ ...p, ...fieldErrs }));
           setSubmitError([...Object.values(fieldErrs), ...other].join(" ") || "Please review your details and try again.");
           const first = Object.keys(fieldErrs)[0] as keyof typeof refs | undefined;
@@ -705,8 +739,8 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         } catch { /* Storage may be disabled. */ }
       }
       requestRef.current = null;
-      if (!offer && data.created === true && !data.duplicate) {
-        trackFunnel("gh_lead_submit", { form_type: "quote", service_type: service, frequency: isRecurring ? "every2weeks" : "onetime" }, payload.request_id);
+      if (publicQuote && data.created === true && !data.duplicate && !data.test_traffic) {
+        trackFunnel("gh_lead_submit", { form_type: data.needs_custom_quote || isLargeHome ? "custom_quote" : "quote", service_type: service, frequency: isRecurring ? "every2weeks" : "onetime" }, payload.request_id);
       }
       // Recap shown on /thank-you: price, date, arrival window, current
       // status and response time. Never a "confirmed" promise — the date is
@@ -737,6 +771,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
             : "";
       const submission: QuoteReceipt["submission"] = {
         submitted: true,
+        ...(!publicQuote || data.test_traffic ? { excludeMeasurement: true } : {}),
         kind: data.duplicate ? "duplicate" : data.needs_custom_quote ? "custom" : "booking",
         customerEmailSent: data.customerEmailSent,
         bt: data.duplicate || data.needs_custom_quote ? undefined : data.bt,
@@ -775,7 +810,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       navigate("/thank-you", { state: { ...submission, justSubmitted: true, ...(card?.active && offer?.promo_amount_cents ? { autostartCard: true } : {}) } });
     } catch (err) {
       console.error("Quote booking error");
-      if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
+      if (publicQuote) trackFunnel("gh_form_error", { form_type: isLargeHome ? "custom_quote" : "quote", error_stage: "delivery" });
       setSubmitError("We couldn’t confirm whether your request was received. Try again with the same details — this won’t create a second request. For help, email hello@gatehousehomecleaning.com.");
     } finally {
       submitLock.current = false;
@@ -831,7 +866,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
             {step === 1 ? "See your cleaning price" : "Your visit"}
           </h1>
           <p className="mt-1 text-base text-muted-foreground">
-            {step === 1 ? "No email or card needed to see your price." : "Request a date. We’ll confirm availability by email and agree on an arrival window with you."}
+            {step === 1 ? "No email or card needed to get started." : isLargeHome ? "Request a custom quote by email. No card needed." : "Request a date. Your visit is pending until we confirm availability by email."}
           </p>
           </>}
         </div>
@@ -862,6 +897,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code<span className="sr-only"> (service area check)</span></label>
                 <input
                   id="q-zip"
+                  autoComplete="postal-code"
                   type="text"
                   inputMode="numeric"
                   maxLength={5}
@@ -1061,7 +1097,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
             {!zipOutOfArea && <div ref={pricePanel} tabIndex={-1} className="mt-1 rounded-xl bg-background p-3 text-center sm:p-5" role="region" aria-label="Your price" aria-live="polite">
               <div className={zipInArea ? "grid items-center gap-2 sm:grid-cols-2 sm:gap-x-6 sm:text-left" : ""}>
                 <div>
-                  <div className={showPrice && !isRecurring ? "max-sm:grid max-sm:grid-cols-2 max-sm:items-center" : ""}>
+                  <div ref={priceAmount} className={showPrice && !isRecurring ? "max-sm:grid max-sm:grid-cols-2 max-sm:items-center" : ""}>
                     {!zipInArea ? (
                       <p className="text-base text-foreground">Enter your ZIP code to see your price.</p>
                     ) : tier === null ? (
@@ -1138,7 +1174,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   <p className="mt-2 text-center text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
                 </div>}
               </div>
-              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">Your price is locked in when you send your request.</p>}
+              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">Your price is locked in when you send your request. Next, enter your address and phone number, then save a card for $0.</p>}
             </div>}
             {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
             {includedAddons.length > 0 && (
@@ -1150,6 +1186,11 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
              {/* BOOKING REQUEST STEP */}
              <form
               id="booking-request"
+              onChangeCapture={e => {
+                if (publicQuote && !formStarted.current && (e.target as HTMLInputElement).name !== "website") {
+                  formStarted.current = trackFunnel("gh_booking_start", { form_type: isLargeHome ? "custom_quote" : "quote" });
+                }
+              }}
               onSubmit={handleBookingSubmit}
               noValidate
               className="scroll-mt-24"
@@ -1159,7 +1200,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
               <div className="min-w-0">
               {!card?.active && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-3">
                 <div className="text-sm text-muted-foreground sm:col-start-2 sm:row-start-1 sm:self-center">
-                  {!isLargeHome && <p className="font-medium text-foreground">Next, save or choose a card with Stripe. <strong className="text-sage-foreground">$0 charged today</strong></p>}
+                  {!isLargeHome && <p className="font-medium text-foreground">After your request, save or choose a card. <strong className="text-sage-foreground">$0 charged today</strong></p>}
                   <p className="mt-1">* Required</p>
                 </div>
                 <div className="min-w-0 sm:col-start-1 sm:row-start-1">
@@ -1205,6 +1246,11 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   {bookingErrors.email && <p id="b-email-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.email}</p>}
                 </div>
                 {!offer && <div>
+                  {isLargeHome && !booking.phone && !bookingErrors.phone && !showOptionalPhone ?
+                    <button type="button" className="min-h-11 text-sm font-medium text-primary underline"
+                      onClick={() => { setShowOptionalPhone(true); requestAnimationFrame(() => refs.phone.current?.focus()); }}>
+                      Add a phone number (optional)
+                    </button> : <>
                   <label htmlFor="b-phone" className="block text-sm font-medium mb-1.5">{isLargeHome ? "Phone (optional)" : "Phone *"}</label>
                   <input
                     id="b-phone" name="phone" type="tel" ref={refs.phone} required={!isLargeHome} autoComplete="tel"
@@ -1217,12 +1263,13 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
                   <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Your cleaner will call to confirm access. Texts are optional."}</p>
+                  </>}
                 </div>}
                 <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
                 <div className="sm:col-span-2">
                   <label htmlFor="b-address" className="block text-sm font-medium mb-1.5">Street address *</label>
                   <input
-                    id="b-address" name="address" type="text" ref={refs.address} required autoComplete="street-address" maxLength={200}
+                    id="b-address" name="address" type="text" ref={refs.address} required autoComplete="address-line1" maxLength={200}
                     value={booking.address} onChange={handleBookingChange} onBlur={handleBookingBlur}
                     aria-invalid={!!bookingErrors.address} aria-describedby={bookingErrors.address ? "b-address-error" : undefined}
                     placeholder="Street and number"
@@ -1265,13 +1312,13 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 </div>
                 {!isLargeHome && (
                   <div className="min-w-0 sm:col-span-2">
-                    <label htmlFor="b-priority" className="mb-1.5 block text-base font-medium">What matters most to you? (optional)</label>
+                    <label htmlFor="b-priority" className="mb-1.5 block text-base font-medium">Where should we double-check? (optional)</label>
                     <select id="b-priority" value={visitPriority ?? ""} onChange={e => setVisitPriority(readPriority(e.target.value))}
                       aria-describedby="priority-hint" className="w-full min-h-12 rounded-lg border border-input bg-background px-3 py-2 text-base focus-visible:ring-2 focus-visible:ring-ring">
                       <option value="">No special preference</option>
                       {visitPriorities.map(key => <option key={key} value={key}>{priorityNames[key]}</option>)}
                     </select>
-                    <p id="priority-hint" className="mt-1.5 text-sm text-muted-foreground">Your cleaner will double-check this area for this visit. Same checklist, same price.</p>
+                    <p id="priority-hint" className="mt-1.5 text-sm text-muted-foreground">Same checklist, same price.</p>
                   </div>
                 )}
                 <p className="text-sm text-muted-foreground sm:col-span-2">Add entry, parking and pet details on your private visit page after confirmation.</p>
@@ -1294,7 +1341,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
               <details className="mt-1"><summary className="min-h-11 cursor-pointer py-2 text-base font-semibold text-primary underline underline-offset-4">Photo privacy &amp; rooms to skip</summary><p className="mt-2 text-base leading-relaxed">{PHOTO_CONSENT_SUB}</p></details>
               {bookingErrors.photoConsent && <p id="b-photo-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.photoConsent}</p>}
               <div hidden aria-hidden="true"><label htmlFor="b-website">Leave this empty</label><input id="b-website" name="website" tabIndex={-1} autoComplete="off" value={booking.website} onChange={handleBookingChange} /></div>
-              {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : (
+              {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : !card?.active && (
                 <div className="mt-2 border-t border-border pt-3 text-base leading-snug">
                   <h2 className="mb-2 font-heading text-xl font-bold">When you pay</h2>
                   <p>After we send your photo report, you have 24 hours to approve your report or report an issue. If you do neither, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
@@ -1360,7 +1407,8 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 </div>
               </aside>
               <div className="min-w-0 lg:col-start-1 lg:row-start-2">
-                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
+                {card?.active && <CardTerms />}
+                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : card?.active ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting
                     ? "Sending..."
                     : !canProceed
@@ -1368,7 +1416,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                       : collectDetails ? "Continue to card" : card?.active ? "Send request & save card"
                       : isLargeHome ? "Request my custom quote" : "Send request"}
                 </Button>
-                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">{collectDetails ? "Nothing is sent yet. Review your final price first." : card?.active ? "Your request will be sent to Gatehouse. Save or choose a card securely. $0 charged today." : <>Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</>}</p>}
+                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">{collectDetails ? "Nothing is sent yet. Review your final price first." : card?.active ? "You’ll continue to Stripe or choose a card on file." : <>Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</>}</p>}
                 <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </div>
               </div>

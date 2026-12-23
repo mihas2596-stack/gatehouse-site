@@ -9,6 +9,7 @@ import { loadBookingFrequency } from "./_booking_frequency.js";
 import { priceWithFrequency } from "../src/lib/bookingFrequency.js";
 import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustomerByRowId, type StripeCustomerLite } from "./_stripe_customer.js";
 import { isVisitDateDeclined } from "./_visit_date.js";
+import { measureVerifiedCard } from "./_card_measurement.js";
 
 // Booking-scoped truth. The Stripe customer is shared by every booking of
 // one email, so its metadata can describe a DIFFERENT booking than the one
@@ -984,6 +985,10 @@ export default async function handler(req: Req, res: Res) {
             visitId: row?.id ?? null, amountCents: row?.amount_cents ?? null,
           }),
         ]);
+        if (row?.booking_id === bookingId && row.is_test === false && !tokenPayload?.preview &&
+            s["livemode"] === true && s["id"] === sessionId && sessionId.startsWith("cs_live_")) {
+          await measureVerifiedCard(req.headers["x-gh-measurement"], bookingId);
+        }
       }
     } catch (error) {
       logErr("card_confirmation", error);

@@ -6,11 +6,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
 import { CheckCircle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import CardTerms from "@/components/CardTerms";
 import ChooseNewVisitDate from "@/components/ChooseNewVisitDate";
 import SEO from "@/components/SEO";
 import { formatDateLong } from "@/lib/utils";
 import { resolveLinkToken } from "@/lib/tokenStrip";
-import { trackFunnel } from "@/lib/measurement";
+import { prepareCardMeasurement, trackFunnel } from "@/lib/measurement";
 
 type Plan = {
   service?: string;
@@ -24,6 +25,7 @@ type SubmissionState = {
   // Set only on the immediate navigation from an accepted request, not
   // on its saved receipt. A history reload must re-check current status.
   justSubmitted?: boolean;
+  excludeMeasurement?: boolean;
   autostartCard?: boolean;
   kind?: "booking" | "contact" | "duplicate" | "custom";
   customerEmailSent?: boolean;
@@ -53,6 +55,7 @@ type CardStatusBooking = {
   confirmed_window?: string;
   confirm_by?: string;
   visit_state?: string;
+  auto_charge_blocked?: string;
   cards?: SavedCardOption[];
 };
 
@@ -199,7 +202,7 @@ const ThankYou = () => {
         // P1-1: the same gh_card_saved event SaveCard fires on an
         // explicit confirm — once per booking (the bt token is hashed
         // inside trackFunnel, never stored or sent).
-        trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
+        if (!submission.excludeMeasurement) trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
       } else if (res.status === 409 && data.error === "visit_cancelled") {
         setCard({ kind: "cancelled" });
       } else if (data.error === "card_unavailable") {
@@ -226,12 +229,14 @@ const ThankYou = () => {
     setStarting(true);
     setStartError(false);
     try {
+      const handoff = submission.excludeMeasurement ? undefined : prepareCardMeasurement(bt);
       const { response: res, data } = await requestJson<{ ok?: boolean; url?: string; error?: string }>("/api/create-checkout-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ bt, ...(setupAttempt ? { request_id: setupAttempt } : {}) }),
       });
       if (res.ok && data.ok && typeof data.url === "string") {
+        handoff?.(data.url);
         window.location.href = data.url;
         return;
       }
@@ -247,7 +252,7 @@ const ThankYou = () => {
     } finally {
       setupInFlight.current = false;
     }
-  }, [bt, starting, card.kind, setupAttempt]);
+  }, [bt, starting, card.kind, setupAttempt, submission.excludeMeasurement]);
 
   // Only continue the explicit "Send request & save card" action from a
   // verified promo quote. Never redirect on Back/reload or choose a saved card.
@@ -324,16 +329,18 @@ const ThankYou = () => {
   const confirmedDate = visitConfirmed ? summaryBooking.confirmed_date ?? "" : "";
   const confirmedWindow = visitConfirmed ? summaryBooking.confirmed_window ?? "" : "";
 
+  const blocked = summaryBooking?.auto_charge_blocked === "1";
+  const cardTerms = <CardTerms confirmed={visitConfirmed} blocked={blocked} />;
+  const choosingCard = card.kind === "needed" || card.kind === "failed" || card.kind === "choice";
+
   const summaryCard = (
-    <div className="mb-8 rounded-xl border border-border bg-card p-6 text-left">
+    <div className="mb-4 rounded-xl border border-border bg-card p-4 text-left sm:p-5">
       {submission.serverPriceChanged && (
         <p role="status" className="mb-4 rounded-lg bg-peach/50 p-4 text-base leading-relaxed">
-          <strong>Updated price:</strong> the total shown when you booked was recalculated on our
-          server from your home details — the amounts below are the verified ones, and the same
-          amounts will be charged after your cleaning. Nothing is charged today.
+          <strong>Updated price:</strong> We recalculated your quote using your home details. Review the new total below before continuing.
         </p>
       )}
-      <dl className="space-y-3 text-base">
+      <dl className="space-y-2 text-base">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4">
           <dt className="font-semibold">Service</dt>
           <dd>
@@ -386,10 +393,12 @@ const ThankYou = () => {
         ) : null}
         {!visitConfirmed && recap.window && <div><dt className="font-semibold">Requested arrival window</dt><dd className="mt-1">{recap.window}</dd></div>}
         {recap.entry && <div><dt className="font-semibold">Home access</dt><dd className="mt-1">{recap.entry}</dd></div>}
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 border-t border-border pt-3">
-          <dt className="font-semibold">Due today</dt>
-          <dd><strong>$0</strong></dd>
-        </div>
+        {!choosingCard && (
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 border-t border-border pt-3">
+            <dt className="font-semibold">Due today</dt>
+            <dd><strong>$0</strong></dd>
+          </div>
+        )}
       </dl>
     </div>
   );
@@ -531,7 +540,9 @@ const ThankYou = () => {
           <h2 className="font-heading text-xl font-bold">What happens next</h2>
           <p className="mt-2 text-lg">{card.kind === "confirmed" ? "Your cleaner arrives during the confirmed window. After cleaning, we email your photo report." : "We check availability. You can follow the status on Your visit."}</p>
         </div>
-        <p className="mb-6 text-base leading-relaxed">Nothing is charged today. After the clean, approve your photo report to pay — if you haven&rsquo;t approved or reported an issue, we&rsquo;ll charge your card at the next scheduled billing time after your 24-hour review window.</p>
+        {blocked ? cardTerms : (
+          <p className="mb-6 text-base leading-relaxed">Nothing is charged today. After the clean, approve your photo report to pay. Report an issue within 24 hours after we send your report to stop automatic payment. If you do neither, we’ll charge your card at the next scheduled billing time after those 24 hours.</p>
+        )}
       </>,
     );
   }
@@ -548,17 +559,16 @@ const ThankYou = () => {
     return shell(
       <>
         <div className="text-center">
-          <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
           <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">Use your card on file?</h1>
           {visitConfirmed && requestStatusLine}
           {emailNotice}
         </div>
         {summaryCard}
-        <p className="mb-6 text-base leading-relaxed">
+        <p className="mb-4 text-base">
           {cardIdentified ? (
-            <>We found a card on file for your email — <strong>{brand} ending in ••••{last4}</strong>. A card saved earlier is never used for a new booking without your say-so. Choose it for this booking, or add a different card. Nothing is charged today either way.</>
+            <>Use <strong>{brand} ending in ••••{last4}</strong> for this visit or add a different card.</>
           ) : cardOptions.length > 0 ? (
-            <>We found several cards on file for your email. Choose one for this booking — a card saved earlier is never used for a new booking without your say-so. Nothing is charged today either way.</>
+            <>Choose a saved card for this visit or add a different card.</>
           ) : (
             <>We couldn&rsquo;t identify a saved card for this visit. Add a card to continue.</>
           )}
@@ -594,8 +604,9 @@ const ThankYou = () => {
             Something went wrong opening the secure card page. Your request is saved — please try again.
           </p>
         )}
+        {cardTerms}
         {canChooseCard && (
-          <Button variant="hero" size="xl" className="w-full mb-3" onClick={confirmCard} disabled={confirming || !bt || (!cardIdentified && !selectedCard)}>
+          <Button variant="hero" size="xl" className="w-full mb-3" aria-describedby="card-terms-text" onClick={confirmCard} disabled={confirming || !bt || (!cardIdentified && !selectedCard)}>
             {confirming ? (
               <>
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
@@ -608,7 +619,7 @@ const ThankYou = () => {
             )}
           </Button>
         )}
-        <Button variant="outline" size="xl" className="w-full" onClick={startCard} disabled={starting || !bt}>
+        <Button variant="outline" size="xl" className="w-full" aria-describedby="card-terms-text" onClick={startCard} disabled={starting || !bt}>
           {starting ? (
             <>
               <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
@@ -628,26 +639,20 @@ const ThankYou = () => {
   return shell(
     <>
       <div className="text-center">
-        <CheckCircle className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
         <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">
           {failed ? "Your card wasn't saved" : visitConfirmed ? "Your visit is confirmed" : "Request received"}
         </h1>
-        {(!failed || visitConfirmed) && requestStatusLine}
-        {!failed && <p className="mb-5 font-semibold">Save your card with Stripe to continue.</p>}
+        {visitConfirmed && requestStatusLine}
+        {!failed && <p className="mb-4 font-semibold">Save your card with Stripe to continue.</p>}
         {emailNotice}
       </div>
 
       {summaryCard}
 
-      {failed ? (
-        <p className="mb-8 text-base leading-relaxed">
-          {visitConfirmed ? "Nothing was charged. Your confirmed date is unchanged." : "Nothing was charged, and your visit isn't confirmed. Your request is still saved."}{" "}
-          Save your card through Stripe to continue. Gatehouse never sees your full card number.
-        </p>
-      ) : (
-        <p className="mb-8 text-base leading-relaxed">
-          Approve your photo report to pay, or send an issue to pause payment. If you take no action within 24 hours
-          after we send your report, we’ll charge your card at the next scheduled billing time.
+      {failed && (
+        <p role="status" className="mb-4 text-base">
+          {visitConfirmed ? "Your confirmed date is unchanged." : "Your request is saved, but your visit isn't confirmed."}{" "}
+          Try saving your card again on Stripe.
         </p>
       )}
 
@@ -657,7 +662,8 @@ const ThankYou = () => {
           again, or open Your visit from your email.
         </p>
       )}
-      <Button variant="hero" size="xl" className="w-full" onClick={startCard} disabled={starting || !bt}>
+      {cardTerms}
+      <Button variant="hero" size="xl" className="w-full" aria-describedby="card-terms-text" onClick={startCard} disabled={starting || !bt}>
         {starting ? (
           <>
             <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
