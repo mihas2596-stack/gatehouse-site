@@ -13,6 +13,11 @@ export type ChecklistRoom = {
 };
 export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_skipped"; note: string; decision?: string };
 export type Checklist = {
+  partner_done?: string;
+  partner_note?: string;
+  team_revisions?: { lead?: string; partner?: string };
+  email_only?: boolean;
+  email_access?: string;
   visit_priority?: VisitPriority;
   priority_reviewed?: boolean;
   rooms: ChecklistRoom[];

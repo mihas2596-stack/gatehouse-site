@@ -1,3 +1,4 @@
+import { emailAccessStamp } from "./_invitation.js";
 import { readPriority } from "./_visit_priority.js";
 import { freeCancellation } from "../src/config/cancellation.js";
 import { cleaningStarted, reportSubmitted } from "./_room_report.js";
@@ -63,21 +64,25 @@ type BookingRow = {
   entry_method?: string | null; entry_detail?: string | null; entry_notes?: string | null;
   cleaner_id?: string | null;
   cleaner_profile?: unknown;
+  job_response?: { answer?: string; access?: string } | null;
   stripe_customer_id?: string | null;
 };
+
+// Both JSONB and older serialized values occur on stored visits. Never
+// return the raw profile or checklist to the customer.
+function storedObject(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return {}; }
+  }
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
 
 /** Room names from the visit's stored work scope — the same list the
  * cleaner checklist and the owner report show. A visit booked before
  * the checklist was stored has none, so the client page hides the
  * section instead of showing an empty list. */
 export function rowRoomNames(row: BookingRow | null): string[] {
-  const raw = row?.checklist;
-  let parsed: unknown = raw;
-  if (typeof raw === "string") {
-    try { parsed = JSON.parse(raw); } catch { return []; }
-  }
-  if (!parsed || typeof parsed !== "object") return [];
-  const rooms = (parsed as { rooms?: unknown }).rooms;
+  const rooms = storedObject(row?.checklist).rooms;
   if (!Array.isArray(rooms)) return [];
   return rooms
     .map((r) => (r && typeof r === "object" ? (r as { name?: unknown }).name : null))
@@ -89,41 +94,13 @@ export function rowRoomNames(row: BookingRow | null): string[] {
  * bookings. Only the assigned cleaner's work contact is ever shown to
  * the client — never any other contact data. */
 export function rowCleanerPhone(row: BookingRow | null): string {
-  const raw = row?.cleaner_profile;
-  if (raw && typeof raw === "object") {
-    const phone = (raw as Record<string, unknown>)["phone"];
-    return typeof phone === "string" ? phone : "";
-  }
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const phone = (parsed as Record<string, unknown>)["phone"];
-        return typeof phone === "string" ? phone : "";
-      }
-    } catch { /* fall through */ }
-  }
-  return "";
+  const phone = storedObject(row?.cleaner_profile).phone;
+  return typeof phone === "string" ? phone : "";
 }
 
-/** Cleaner photo from the per-visit profile (v2): the row is the truth,
- * because shared Stripe metadata is overwritten by other bookings. */
 function rowCleanerPhoto(row: BookingRow | null): string {
-  const raw = row?.cleaner_profile;
-  if (raw && typeof raw === "object") {
-    const photo = (raw as Record<string, unknown>)["photo"];
-    return typeof photo === "string" ? photo : "";
-  }
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const photo = (parsed as Record<string, unknown>)["photo"];
-        return typeof photo === "string" ? photo : "";
-      }
-    } catch { /* fall through */ }
-  }
-  return "";
+  const photo = storedObject(row?.cleaner_profile).photo;
+  return typeof photo === "string" ? photo : "";
 }
 type BookingEvent = { visit_id?: string | null; event: string; detail: Record<string, unknown> | null; created_at: string };
 // H7: strict journal loader — a failed read is a 502, never an
@@ -936,6 +913,21 @@ export default async function handler(req: Req, res: Res) {
     if (entryAvailable && row) {
       entryView = clientEntryView(await loadAccess(row.id), true);
     }
+    const checklist = storedObject(row?.checklist);
+    const emailOnly = checklist.email_only === true;
+    const profile = storedObject(row?.cleaner_profile);
+    const partner = storedObject(profile.partner);
+    const partnerId = typeof partner.id === "string" ? partner.id : "";
+    const team = partnerId && typeof profile.lead_name === "string" && profile.lead_name.trim() &&
+      typeof partner.name === "string" && partner.name.trim()
+      ? { lead_name: profile.lead_name, name: profile.lead_name + " & " + partner.name } : null;
+    const emailConfirmed = emailOnly && entryAvailable && !reclean.scheduled && row?.status === "confirmed" &&
+      row.report_status === "none" && !!row.cleaner_id && row.visit_date === todayInNewYork(Date.now()) &&
+      row.job_response?.answer !== "declined" && row.job_response?.access !== "cancel_requested" &&
+      checklist.email_access === emailAccessStamp({
+        visit_date: row.visit_date, window: row.window, cleaner_id: row.cleaner_id,
+        cleaner_profile: partnerId ? { partner: { id: partnerId } } : null,
+      });
     const frequency = await loadBookingFrequency(payload.bid, { events, payload });
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
@@ -963,8 +955,10 @@ export default async function handler(req: Req, res: Res) {
           first: money(Number.isFinite(firstCents) ? firstCents : null) ?? payload.first ?? "",
           recurring: money(Number.isFinite(recCents) ? recCents : null),
         },
+        ...(emailOnly ? { email_only: true, email_access_confirmed: emailConfirmed } : {}),
         cleaner: meta["gh_cleaner_name"]
-          ? { name: meta["gh_cleaner_name"], photo: rowCleanerPhoto(row) || meta["gh_cleaner_photo"] || "", phone: rowCleanerPhone(row) }
+          ? { name: meta["gh_cleaner_name"], ...team, photo: rowCleanerPhoto(row) || meta["gh_cleaner_photo"] || "",
+              phone: emailOnly ? "" : rowCleanerPhone(row) }
           : null,
         // The rooms this visit covers — the same list the cleaner
         // checklist and the owner report show, so the client sees

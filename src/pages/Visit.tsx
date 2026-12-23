@@ -19,7 +19,7 @@ import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
 import { fmtDateUS } from "@/lib/formatDate";
 import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
-import { CLIENT_CALL, CLIENT_WAIT, ENTRY_REMINDER, toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
+import { CLIENT_CALL, CLIENT_WAIT, ENTRY_REMINDER, ENTRY_WAIT, toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
 
 type VisitStateName =
   | "invalid_link"
@@ -57,7 +57,9 @@ type VisitData = {
     first?: string;
     recurring?: string | null;
   };
-  cleaner?: { name: string; photo: string; phone?: string } | null;
+  cleaner?: { name: string; photo: string; phone?: string; lead_name?: string } | null;
+  email_only?: boolean;
+  email_access_confirmed?: boolean;
   // The rooms this visit covers — the same list the cleaner checklist
   // and the owner report show (from the stored work scope).
   rooms?: string[];
@@ -187,7 +189,7 @@ type ReportData = {
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
 // page, anchored at #report (the report email links straight here).
-function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; visitPreview: boolean; refreshVersion: number; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
+function ReportSection({ bt, visitPreview, emailOnly, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; visitPreview: boolean; emailOnly?: boolean; refreshVersion: number; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
   const [rep, setRep] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -483,7 +485,7 @@ function ReportSection({ bt, visitPreview, cleanerName, cleanerPhoto, visitDate,
             </p>
           )}
           {!rep.issue_decision && <p className="text-sm mt-1">We&apos;ll confirm by email and reply within one business day.</p>}
-          <p className="text-sm">Questions? Email <a className="underline" href="mailto:hello@gatehousehomecleaning.com">hello@gatehousehomecleaning.com</a> or call <a className="underline" href="tel:+17705258599">(770) 525-8599</a>.</p>
+          <p className="text-sm">Questions? Email {support}{!emailOnly && <> or call <a className="underline" href="tel:+17705258599">(770) 525-8599</a></>}.</p>
         </div>
       )}
       <div className="rounded-xl border border-border bg-background p-4 mb-4">
@@ -1095,6 +1097,7 @@ const Visit = () => {
     </dl>
   );
 
+  const emailGatehouse = <a className="underline font-semibold" href="mailto:hello@gatehousehomecleaning.com">email Gatehouse</a>;
   const cleanerProfile = data?.cleaner ? (
     <div className="flex items-center gap-4">
       <span className="relative w-16 h-16 rounded-full bg-sage flex items-center justify-center shrink-0 overflow-hidden">
@@ -1104,11 +1107,12 @@ const Visit = () => {
         )}
       </span>
       <div className="min-w-0 text-left">
-        <p className="text-sm uppercase tracking-wide text-muted-foreground">Your cleaner</p>
-        <p className="font-heading text-xl font-bold">{data.cleaner.name}</p>
-        {data.cleaner.phone && (
+        <p className="text-sm uppercase tracking-wide text-muted-foreground">{data.cleaner.lead_name ? "Your cleaning team" : "Your cleaner"}</p>
+        <p className="font-heading text-xl font-bold break-words">{data.cleaner.name}</p>
+        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner and handles entry.</p>}
+        {!data.email_only && data.cleaner.phone && (
           <p className="text-sm">
-            <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
+            <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.lead_name || data.cleaner.name}</a> · {data.cleaner.phone}
           </p>
         )}
       </div>
@@ -1175,7 +1179,7 @@ const Visit = () => {
               </h1>
             {refreshFailed && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Couldn't refresh your visit — showing the last loaded version. Try again in a moment.</p>}
             {pendingChange}
-            {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, <a className="underline" href="tel:+17705258599">call Gatehouse</a>.</p>}
+            {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, {data.email_only ? emailGatehouse : <a className="underline" href="tel:+17705258599">call Gatehouse</a>}.</p>}
         {data.state === "confirmed" && (
               <section aria-label="Confirmed visit details" className="mb-3 rounded-2xl border border-border bg-card p-3 text-left sm:p-5">
                 <dl className="mb-3 grid gap-2 border-b border-border pb-3 min-[430px]:grid-cols-2">
@@ -1194,13 +1198,20 @@ const Visit = () => {
                     <p className="text-sm text-foreground">We’ll email you when your cleaner is assigned. If your visit is approaching and no cleaner is shown here, <a className="underline" href="mailto:hello@gatehousehomecleaning.com">contact Gatehouse</a>.</p>
                   </div>
                 )}
+                {data.email_only && !data.cleaning_started && !data.report_preparing && (
+                  <p role="status" className="mt-3 rounded-xl bg-sage/30 p-3">
+                    {data.email_access_confirmed ? <strong>Entry confirmed by email.</strong> : <>
+                      <strong>Confirm entry by email on your visit day.</strong> Reply to your confirmation or {emailGatehouse} before your cleaning team leaves for your home. Without confirmation, we’ll cancel at no charge. Keep entry codes on this private page.
+                    </>}
+                  </p>
+                )}
                 {bookingDetails}
                 {!entryNeeded && paymentNote}
                 {!isPreview && !data.cleaning_started && !data.report_preparing && isCleaningDay && (
                   <details className="mt-2 border-t border-border">
                     <summary className="cursor-pointer py-3 font-semibold">Cleaner hasn’t arrived?</summary>
-                    <p>If the arrival window has passed, call us before cancelling. We’ll check with your cleaner. If they can’t come, we’ll offer a new date or cancel at no charge.</p>
-                    <a className="inline-flex min-h-11 items-center py-2 font-semibold underline" href="tel:+17705258599">Call Gatehouse (770) 525-8599</a>
+                    <p>If the arrival window has passed, {data.email_only ? emailGatehouse : "call us"} before cancelling. We’ll check with your cleaner. If they can’t come, we’ll offer a new date or cancel at no charge.</p>
+                    {!data.email_only && <a className="inline-flex min-h-11 items-center py-2 font-semibold underline" href="tel:+17705258599">Call Gatehouse (770) 525-8599</a>}
                   </details>
                 )}
               </section>
@@ -1253,7 +1264,8 @@ const Visit = () => {
                 >
                   {entryEditorOpen ? "Hide entry settings" : entryReady ? "Edit entry instructions" : "Add entry instructions"}
                 </Button>
-                {!data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
+                {!data.email_only && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
+                {data.email_only && data.state === "issue_open" && data.entry_date && <p className="mt-2">Please {emailGatehouse} to confirm entry before your re-clean.</p>}
                 <div id="visit-entry-editor" hidden={!entryEditorOpen} className="mt-4">
                 <h3 className="font-semibold mb-3">How would you like to arrange entry?</h3>
                 {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
@@ -1342,7 +1354,7 @@ const Visit = () => {
                 {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
                 <details className="mt-3 text-sm text-muted-foreground">
                   <summary className="cursor-pointer font-medium">Who can see entry details?</summary>
-                  <p className="mt-2">Entry details are encrypted and available only to your assigned cleaner and the Gatehouse owner to coordinate this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
+                  <p className="mt-2">Entry details are encrypted and available only to your {data.cleaner?.lead_name ? "lead cleaner" : "assigned cleaner"} and the Gatehouse owner to coordinate this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
                   <p className="mt-2">If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.</p>
                 </details>
                 </div>
@@ -1374,7 +1386,7 @@ const Visit = () => {
             )}
             {!scheduleLocked && data.state === "date_passed" && (!pendingChange || b.confirmed_date) && (
               <p className="text-lg text-foreground mb-6 text-center">
-                {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a> before choosing a new date or cancelling.</> : <>
+                {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, {data.email_only ? emailGatehouse : <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a>} before choosing a new date or cancelling.</> : <>
                   The date for this visit has already passed, so nothing is booked for that day and
                   no card is needed. Pick a new date below or review your cancellation options.
                   If you have any questions, email us and we&apos;ll reply within one business day.
@@ -1437,7 +1449,7 @@ const Visit = () => {
 
             {(data.state === "report_sent" || data.state === "issue_open" || data.state === "approved" || data.state === "paid" || data.state === "payment_issue" || data.state === "payment_unknown" || data.state === "waived" || data.state === "refunded") && (
               <section ref={focusReport} id="report" className="scroll-mt-28">
-                <ReportSection bt={bt} visitPreview={isPreview} refreshVersion={refreshVersion} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
+                <ReportSection bt={bt} visitPreview={isPreview} emailOnly={data.email_only} refreshVersion={refreshVersion} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
               </section>
             )}
 
@@ -1503,7 +1515,10 @@ const Visit = () => {
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
-                  {ENTRY_REMINDER} {(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}
+                  {data.email_only ? <>
+                    {data.state === "awaiting_confirmation" && "Once booked, confirm entry by email on your visit day before the team leaves for your home. "}
+                    If the team can’t get in, we’ll email you. The team may leave if you don’t reply within {ENTRY_WAIT} of that email.
+                  </> : <>{ENTRY_REMINDER} {(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}</>}
                 </p>
               </details>
             )}
@@ -1575,7 +1590,7 @@ const Visit = () => {
                 ) : (
                   <div>
                     {reviewedCancelFee > 0 && data.state === "confirmed" && !data.report_preparing && (
-                      <p className="mb-3">Cleaner can’t come? <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a> so we can reschedule or cancel at no charge.</p>
+                      <p className="mb-3">Cleaner can’t come? {data.email_only ? <>Please {emailGatehouse}</> : <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a>} so we can reschedule or cancel at no charge.</p>
                     )}
                     <div className="space-y-2 mb-3 text-sm">
                       <label className="flex gap-2 items-start">

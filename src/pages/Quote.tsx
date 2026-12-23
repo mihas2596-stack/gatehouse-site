@@ -1,3 +1,4 @@
+import { PrivateQuote, type PrivateOffer } from "@/components/PrivateQuote";
 import type { RepeatVisit } from "@/lib/repeatVisit";
 import { priorityNames, readPriority, visitPriorities, type VisitPriority } from "../../api/_visit_priority";
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
@@ -105,24 +106,36 @@ function readQuoteDraft(key: string | null): Partial<QuoteDraft> {
   return {};
 }
 
+declare let initialGatehouseInvite: string | undefined;
 const Quote = () => {
   const location = useLocation();
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const fromInvite = fragment.has("invite");
+  const [initialToken] = useState(() => fromInvite && typeof initialGatehouseInvite === "string" ? initialGatehouseInvite : "");
+  useEffect(() => {
+    if (initialToken) initialGatehouseInvite = "";
+  }, [initialToken]);
   const receipt = location.state?.quoteReceipt as QuoteReceipt | undefined;
   const draftKey = useMemo(() => {
     const params = new URLSearchParams(location.search);
-    if (params.has("tp")) return null;
+    if (fromInvite || params.has("tp")) return null;
     if (!location.state?.repeatVisit && !params.has("service") && !params.has("frequency") && !params.has("city")) return "gh_quote_draft_v1";
     if (location.state?.quoteDraftKey) return location.state.quoteDraftKey as string;
     // A new click on the same ad must not overwrite an earlier history
     // entry's manual choices. The marker survives Back and page reloads.
     const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return `gh_quote_draft_v1:entry:${id}`;
-  }, [location.key, location.search, location.state]);
+  }, [location.key, location.search, location.state, fromInvite]);
   const formKey = draftKey === "gh_quote_draft_v1" ? location.search : draftKey ?? location.search;
+  if (fromInvite) {
+    return <PrivateQuote key={location.key} invite={fragment.get("invite") || initialToken}>
+      {offer => <QuoteForm draftKey={null} offer={offer} />}
+    </PrivateQuote>;
+  }
   return receipt ? <SubmittedQuote receipt={receipt} /> : <QuoteForm key={formKey} draftKey={draftKey} />;
 };
 
-const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
+const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: PrivateOffer }) => {
   const location = useLocation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -137,7 +150,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const selectedService = !!repeatVisit || params.has("service") || params.has("frequency") || params.has("city");
   // The URL initializes a new ad visit; its own draft wins on Back/reload.
   const [draft] = useState<Partial<QuoteDraft>>(() =>
-    selectedService && !location.state?.quoteDraftKey ? repeatVisit ?? {} : { ...repeatVisit, ...readQuoteDraft(draftKey) }
+    offer ? {
+      service: "deep", frequency: "onetime", zip: offer.zip, bedrooms: offer.bedrooms, fullBaths: offer.full_baths, halfBaths: offer.half_baths,
+      addons: { insideOven: true, insideFridge: true, insideCabinets: true, interiorWindows: offer.windows, pets: offer.pets },
+    } : selectedService && !location.state?.quoteDraftKey ? repeatVisit ?? {} : { ...repeatVisit, ...readQuoteDraft(draftKey) }
   );
   useEffect(() => {
     if (draftKey && selectedService && !location.state?.quoteDraftKey) {
@@ -154,7 +170,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   // quote to reduced test prices — but ONLY after the server verifies the
   // token (signature + expiry). An unverified token never scales prices,
   // so ordinary visitors can never see test prices by guessing a parameter.
-  const testToken = params.get("tp") ?? "";
+  const testToken = offer ? "" : params.get("tp") ?? "";
   const [testTokenOk, setTestTokenOk] = useState(false);
   const [testTokenChecked, setTestTokenChecked] = useState(testToken === "");
   useEffect(() => {
@@ -167,14 +183,15 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     return () => { cancelled = true; };
   }, [testToken]);
   useEffect(() => {
+    if (offer) return;
     try {
       if (testTokenOk) sessionStorage.setItem("gh_test_pricing", "1");
       else sessionStorage.removeItem("gh_test_pricing");
     } catch { /* private mode */ }
-  }, [testTokenOk]);
+  }, [testTokenOk, offer]);
   // Owner order 2026-10-24: during the 48h global test window every
   // visitor sees test prices, token or not.
-  const globalCut = globalTestCutActive();
+  const globalCut = !offer && globalTestCutActive();
   const testMode = (testToken !== "" && testTokenOk) || globalCut;
   const dispPrice = (n: number): number => (testMode ? scaleTestPrice(n) : n);
   // Money display: whole dollars stay "$224", cents always show two
@@ -266,7 +283,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   }, [testMode, service, bedrooms, fullBaths, frequency, addons]);
 
   // The headline first-visit price used for the booking request.
-  const mainPrice = service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
+  const mainPrice = offer ? (offer.promo_amount_cents ?? offer.amount_cents) / 100 : service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
 
   // ZIP eligibility: empty = neutral; 5 digits and not in set = out of area.
   const zipEntered = zip.length === 5;
@@ -279,7 +296,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const isLargeHome = tier === null;
   const canProceed = zipInArea;
   const showPrice = zipInArea && tier !== null;
-  const alternative = showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
+  const alternative = !offer && showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
   const pricePanel = useRef<HTMLDivElement>(null);
   const switchPackage = () => {
     if (!alternative) return;
@@ -315,7 +332,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const [submitError, setSubmitError] = useState("");
   const [smsConsent, setSmsConsent] = useState(false);
   // Only priced visit requests support service texts. A custom quote is email-only.
-  const showSmsChoice = !isLargeHome;
+  const showSmsChoice = !offer && !isLargeHome;
   const smsDisclosure = import.meta.env.VITE_QUO_QUOTE_ACTIVE ? QUO_QUOTE_SMS : QUOTE_SMS;
   useEffect(() => {
     if (!showSmsChoice) setSmsConsent(false);
@@ -331,7 +348,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     }
   }, [isSubmitting]);
   const savedDetails = SERVICE_ZIPS.has(draft.zip ?? "") && (draft.step === 2 || draft.step === 3);
-  const step: 1 | 2 = zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
+  const step: 1 | 2 = offer ? 2 : zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
   const quoteUrl = location.pathname + location.search + location.hash;
 
   const backToPrice = () => {
@@ -362,7 +379,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   // line always shows what is selected, even while collapsed.
   const [extrasOpen, setExtrasOpen] = useState(false);
   const includedAddons = ADDONS_INCLUDED_IN[service];
-  const extrasSummary = [
+  const extrasSummary = offer ? offer.extras.join(", ") : [
     insideOven && !includedAddons.includes("insideOven") && "Inside oven",
     insideFridge && !includedAddons.includes("insideFridge") && "Inside fridge",
     insideCabinets && !includedAddons.includes("insideCabinets") && "Inside cabinets",
@@ -435,7 +452,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       if (!validServiceDate(value) || value < minDate) return `Choose a valid date on or after ${fmtDate(minDate)}.`;
       return "";
     }
-    if (isLargeHome && !value.trim()) return "";
+    if (offer || (isLargeHome && !value.trim())) return "";
     const digits = value.replace(/\D/g, "");
     return digits.length === 10 || (digits.length === 11 && digits.startsWith("1")) ? "" : "Enter a 10-digit US phone number.";
   };
@@ -507,6 +524,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitLock.current) return;
+    if (offer && (offer.exp <= Date.now() || (offer.has_promo && (!offer.promo_code || !offer.promo_amount_cents)))) {
+      setSubmitError("Reopen your private link or ask Gatehouse for a new quote.");
+      return;
+    }
     if (!canProceed) {
       toast({
         title: "Enter a ZIP in our service area",
@@ -520,7 +541,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     const errs = validateBooking();
     setBookingErrors(errs);
     if (Object.keys(errs).length) {
-      trackFunnel("gh_form_error", { form_type: "quote", error_stage: "validation" });
+      if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "validation" });
       // A stale submit error from an earlier attempt must not linger
       // next to the inline error shown for this attempt.
       setSubmitError(Object.values(errs)[0]);
@@ -538,7 +559,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     setIsSubmitting(true);
     try {
       const included = ADDONS_INCLUDED_IN[service];
-      const addonList = [
+      const addonList = offer ? extrasSummary : [
         insideOven && !included.includes("insideOven") ? ADDONS.insideOven.label : "",
         insideFridge && !included.includes("insideFridge") ? ADDONS.insideFridge.label : "",
         insideCabinets && !included.includes("insideCabinets") ? ADDONS.insideCabinets.label : "",
@@ -549,12 +570,14 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         `${bedrooms} BR`,
         `${fullBaths} full BA`,
         ...(halfBaths > 0 ? [`${halfBaths} half BA`] : []),
-        tier ? `Tier ${tier}` : "",
+        !offer && tier ? `Tier ${tier}` : "",
         SERVICE_LABEL_CALC[service],
         service === "standard" ? FREQUENCY_LABEL[frequency] : "One-time",
         `Street address: ${fullAddress}`,
         zip ? `ZIP ${zip}` : "",
-        isLargeHome
+        offer && mainPrice !== null
+          ? `Agreed total ${fmt$(mainPrice)} (one visit)`
+          : isLargeHome
           ? "Custom quote requested — home has 6+ bedrooms or 6+ full bathrooms, no table price"
           : isRecurring && breakdown
             ? `First visit ${fmt$(breakdown.first_total)}, then ${fmt$(breakdown.recurring_total)} per visit, every other week`
@@ -567,6 +590,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       // sessionStorage so a retry — even after a page reload — reuses it and
       // the server reproduces the same booking instead of a duplicate. The id
       // rotates when the booking content changes or after a successful send.
+      // The server binds all retries of a private quote to its signed ID.
+      // Keep invitation details out of the ordinary draft and retry cache.
+      if (offer && !requestRef.current) requestRef.current = { id: crypto.randomUUID(), time: new Date().toISOString() };
       if (!requestRef.current) {
         let id: string | null = null;
         try {
@@ -597,7 +623,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         request_id: requestRef.current.id,
         website: booking.website,
         name: booking.name.trim(),
-        phone: booking.phone.trim(),
+        ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : { phone: booking.phone.trim() }),
         email: booking.email.trim(),
         service: SERVICE_LABEL_CALC[service],
         date: booking.date,
@@ -624,11 +650,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         test_token: testMode ? testToken : undefined,
         test_price_window: globalCut,
         source: "quote",
-        attribution: campaignAttribution(),
+        attribution: offer ? undefined : campaignAttribution(),
         terms_consent: booking.termsConsent,
         terms_version: RECLEAN_TERMS_VERSION,
         photo_consent: booking.photoConsent,
-        sms_consent: showSmsChoice && smsConsent,
+        sms_consent: offer ? undefined : showSmsChoice && smsConsent,
         sms_version: showSmsChoice ? smsDisclosure.version : undefined,
       };
       setSubmitError("");
@@ -656,13 +682,15 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       }
       if (!data?.ok) throw new Error("Booking request failed");
       // Booking accepted: the next booking in this tab gets a fresh request_id.
-      try {
-        sessionStorage.removeItem("gh_request_id");
-        sessionStorage.removeItem("gh_request_sig");
-        if (draftKey) sessionStorage.removeItem(draftKey);
-      } catch { /* Storage may be disabled. */ }
+      if (!offer) {
+        try {
+          sessionStorage.removeItem("gh_request_id");
+          sessionStorage.removeItem("gh_request_sig");
+          if (draftKey) sessionStorage.removeItem(draftKey);
+        } catch { /* Storage may be disabled. */ }
+      }
       requestRef.current = null;
-      if (data.created === true && !data.duplicate) {
+      if (!offer && data.created === true && !data.duplicate) {
         trackFunnel("gh_lead_submit", { form_type: "quote", service_type: service, frequency: isRecurring ? "every2weeks" : "onetime" }, payload.request_id);
       }
       // Recap shown on /thank-you: price, date, arrival window, current
@@ -678,6 +706,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         ? serverRecurring
         : isRecurring && breakdown ? breakdown.recurring_total : null;
       const serverPriceChanged = Number.isFinite(serverFirst) && mainPrice !== null && serverFirst !== mainPrice;
+      if (offer && !data.duplicate && (data.needs_custom_quote || !data.bt || !Number.isFinite(serverFirst) || serverPriceChanged)) {
+        setSubmitError("We couldn’t verify the quoted total for the card step. Reply to your quote email so we can check your request.");
+        return;
+      }
       const recapPrice =
         service === "standard" && breakdown
           ? isRecurring
@@ -695,6 +727,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         bt: data.duplicate || data.needs_custom_quote ? undefined : data.bt,
         recap: {
           price: recapPrice,
+          ...(offer?.promo_amount_cents && !data.duplicate ? { originalCents: offer.amount_cents } : {}),
           email: booking.email.trim(),
           date: booking.date,
           status: "Request received — not confirmed yet",
@@ -723,11 +756,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         },
         submission,
       };
-      navigate(location.pathname + location.search, { replace: true, state: { quoteReceipt } });
+      navigate(offer ? location.pathname : location.pathname + location.search, { replace: true, state: { quoteReceipt } });
       navigate("/thank-you", { state: { ...submission, justSubmitted: true } });
     } catch (err) {
       console.error("Quote booking error");
-      trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
+      if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
       setSubmitError("We couldn’t confirm whether your request was received. Try again with the same details — this won’t create a second request. For help, email hello@gatehousehomecleaning.com.");
     } finally {
       submitLock.current = false;
@@ -739,7 +772,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     "w-full px-4 py-3 rounded-lg border border-border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring";
   const addonNote = isRecurring ? "(every visit)" : "(this visit)";
   // Human-readable add-on summary for the price block, e.g. "Inside oven +$35 (every visit)".
-  const priceBlockAddons = [
+  const priceBlockAddons = offer ? [] : [
     insideOven && !includedAddons.includes("insideOven") ? `Inside oven +${fmt$(dispPrice(ADDONS.insideOven.price))} ${addonNote}` : "",
     insideFridge && !includedAddons.includes("insideFridge") ? `Inside fridge +${fmt$(dispPrice(ADDONS.insideFridge.price))} ${addonNote}` : "",
     insideCabinets && !includedAddons.includes("insideCabinets") ? `Inside cabinets +${fmt$(dispPrice(ADDONS.insideCabinets.price))} ${addonNote}` : "",
@@ -754,14 +787,18 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   ) : null;
 
   return (
-    <div className="page-shell readable-flow">
-      <SEO
+    <div className={offer ? "readable-flow" : "page-shell readable-flow"}>
+      {!offer && <SEO
         title="See Your Cleaning Price | Gatehouse"
         description="See your cleaning price online before sharing your contact details, then request a visit."
         url="https://gatehousehomecleaning.com/quote"
-      />
+      />}
       <section className={`container pb-8 pt-3 sm:pt-6 ${step === 2 ? "max-w-6xl" : "max-w-4xl"}`}>
         <div className="mb-3 sm:mb-4">
+          {offer ? <>
+            <h2 className="font-heading text-2xl font-bold text-sage-foreground">Request your visit</h2>
+            <p className="mt-1 text-base">We’ll confirm the date and arrival window by email. On the day of the visit, please reply by email to confirm access before the cleaners leave for your home.</p>
+          </> : <>
           <div className="flex items-center gap-3 text-sm font-semibold text-muted-foreground">
             <span aria-current="step">Step {step} of 2</span>
             <div className="flex w-20 gap-1" role="progressbar" aria-valuemin={1} aria-valuemax={2}
@@ -777,6 +814,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
           <p className="mt-1 text-base text-muted-foreground">
             {step === 1 ? "No email or card needed to see your price." : "Request a date. We’ll confirm availability by email and agree on an arrival window with you."}
           </p>
+          </>}
         </div>
         <div className="rounded-2xl border border-border bg-card p-3 sm:p-5 md:p-6 lg:p-7">
             {testMode && (
@@ -1133,20 +1171,21 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   />
                   {bookingErrors.name && <p id="b-name-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.name}</p>}
                 </div>
-                <div>
+                <div className={offer ? "sm:col-span-2" : undefined}>
                   <label htmlFor="b-email" className="block text-sm font-medium mb-1.5">Email *</label>
                   <input
                     id="b-email" name="email" type="email" ref={refs.email} required autoComplete="email"
                     value={booking.email} onChange={handleBookingChange} onBlur={handleBookingBlur}
                     aria-required="true"
                     aria-invalid={!!bookingErrors.email}
-                    aria-describedby={bookingErrors.email ? "b-email-error" : undefined}
+                    aria-describedby={bookingErrors.email ? "b-email-error" : offer ? "b-email-hint" : undefined}
                     placeholder="you@example.com"
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
+                  {offer && <p className="mt-1.5 text-sm text-muted-foreground" id="b-email-hint">Use the email address that received your private quote.</p>}
                   {bookingErrors.email && <p id="b-email-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.email}</p>}
                 </div>
-                <div>
+                {!offer && <div>
                   <label htmlFor="b-phone" className="block text-sm font-medium mb-1.5">{isLargeHome ? "Phone (optional)" : "Phone *"}</label>
                   <input
                     id="b-phone" name="phone" type="tel" ref={refs.phone} required={!isLargeHome} autoComplete="tel"
@@ -1159,7 +1198,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
                   <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Your cleaner will call to confirm access. Texts are optional."}</p>
-                </div>
+                </div>}
                 <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
                 <div className="sm:col-span-2">
                   <label htmlFor="b-address" className="block text-sm font-medium mb-1.5">Street address *</label>
@@ -1292,6 +1331,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     <p className="mt-1 text-base leading-snug">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="min-h-11 text-left underline" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
                   </div>
                   <div className="border-t border-border pt-2 sm:max-lg:max-w-[15rem] sm:max-lg:border-l sm:max-lg:border-t-0 sm:max-lg:pl-4 sm:max-lg:pt-0">
+                    {offer?.promo_amount_cents && <p className="mb-1 text-sm">Quoted {fmt$(offer.amount_cents / 100)} · Promo applied · {fmt$((offer.amount_cents - offer.promo_amount_cents) / 100)} off</p>}
                     <p className="text-lg leading-snug text-sage-foreground"><strong>Your price:</strong> {reviewPrice}</p>
                     {capNote}
                   </div>

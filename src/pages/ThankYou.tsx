@@ -27,7 +27,7 @@ type SubmissionState = {
   kind?: "booking" | "contact" | "duplicate" | "custom";
   customerEmailSent?: boolean;
   bt?: string;
-  recap?: { price?: string; email?: string; date?: string; window?: string; entry?: string; status?: string; response?: string };
+  recap?: { originalCents?: number; price?: string; email?: string; date?: string; window?: string; entry?: string; status?: string; response?: string };
   plan?: Plan;
   // N23: the server recalculated the total after the quote tab priced
   // it — the summary below already shows the server totals.
@@ -316,6 +316,12 @@ const ThankYou = () => {
             {summaryBooking?.first_service === "deep" ? " · First visit: Deep clean" : ""}
           </dd>
         </div>
+        {first !== null && recap.originalCents && recap.originalCents > Math.round(first * 100) && (
+          <div className="rounded-lg bg-sage/30 p-3">
+            <dt className="font-semibold">Promo applied</dt>
+            <dd>{fmtMoney(recap.originalCents / 100)} original quote · {fmtMoney((recap.originalCents - Math.round(first * 100)) / 100)} off</dd>
+          </div>
+        )}
         {first !== null && (
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
             <dt className="font-semibold">First visit</dt>
