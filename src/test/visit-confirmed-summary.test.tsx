@@ -20,6 +20,35 @@ function open(data: object) {
 }
 
 describe("confirmed visit summary", () => {
+  const team = { ...profile, name: "Taylor Morgan & Alex Lee", lead_name: profile.name };
+
+  it("shows both cleaners, the lead and email-only entry without SMS or phone instructions", async () => {
+    const { container } = open({ ...confirmed, email_only: true, cleaner: team });
+    const summary = await screen.findByRole("region", { name: "Confirmed visit details" });
+    expect(within(summary).getByText(team.name)).toBeVisible();
+    expect(within(summary).getByText(/Taylor Morgan is your lead cleaner/)).toBeVisible();
+    expect(within(summary).getByText("Confirm entry by email on your visit day.")).toBeVisible();
+    expect(within(summary).getByRole("link", { name: "email Gatehouse" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+    expect(container.querySelector('a[href^="tel:"]')).toBeNull();
+    expect(container).not.toHaveTextContent(/will call|call or text|opted in to texts/i);
+    fireEvent.click(screen.getByText("Before your visit"));
+    expect(screen.getByText(/reply within 15 minutes of that email/)).toBeVisible();
+  });
+
+  it("shows an acknowledged entry and keeps phone instructions off for a solo email-only visit", async () => {
+    const { container } = open({ ...confirmed, email_only: true, email_access_confirmed: true });
+    expect(await screen.findByText("Entry confirmed by email.")).toBeVisible();
+    expect(container).not.toHaveTextContent(/Confirm entry by email on your visit day|will call/);
+    expect(container.querySelector('a[href^="tel:"]')).toBeNull();
+  });
+
+  it("keeps regular visits on the phone flow, using only the lead's contact for a team", async () => {
+    const { container } = open({ ...confirmed, cleaner: team });
+    expect(await screen.findByRole("link", { name: "Call cleaner Taylor Morgan" })).toHaveAttribute("href", "tel:7705550111");
+    expect(container).toHaveTextContent("Your cleaner will call");
+    expect(container).not.toHaveTextContent("Confirm entry by email");
+  });
+
   it("puts rescheduling before optional preparation and keeps the inactive report last", async () => {
     open(confirmed);
     const schedule = await screen.findByRole("region", { name: "Choose a new date" });

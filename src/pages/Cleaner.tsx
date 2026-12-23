@@ -47,6 +47,9 @@ type CleanerView = {
     client_first_name: string;
     client_phone?: string | null;
   };
+  email_only?: boolean;
+  email_pending?: boolean;
+  team?: { role: "lead" | "partner"; teammate: string; partner_done: boolean; other_rooms: string[]; completed: number; total: number };
   checklist: Checklist;
   photos: Photo[];
   // MB-05: the revision the next checklist save/submit must echo back
@@ -230,8 +233,10 @@ const Cleaner = () => {
       // Photo uploads refresh the page data too. A response started before
       // an edit must not replace the cleaner's newer local checklist.
       if (!staleRef.current && !saver.isDirty() && saver.revision() === startedAtRevision && revisionBeforeLoad === revisionRef.current) {
-        setLockedOn(null);
-        setReviewedPriority(undefined);
+        if (!automatic || revisionBeforeLoad !== j.checklist_revision) {
+          setLockedOn(null);
+          setReviewedPriority(undefined);
+        }
         revisionRef.current = j.checklist_revision ?? null;
         setChecklist(j.checklist ?? { rooms: [] });
       }
@@ -262,11 +267,14 @@ const Cleaner = () => {
   }, [load]);
 
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const photoRoomNames = [...checklist.rooms.map(r => r.name), ...(data?.team?.other_rooms ?? [])];
+  const partner = data?.team?.role === "partner";
+  const waitForPartner = data?.team?.role === "lead" && !data.team.partner_done;
   const awaitingDecision = !!checklist.concerns?.some((c) => !c.decision);
   const awaitingStart = !!checklist.free_cancellation && !checklist.started_at &&
     (data?.report_status === "none" || data?.report_status === "draft");
   const watchVisit = !!data && !data.cancelled && !error && !preview && (
-    data.confirmed === false || (data.editable && (awaitingDecision || (awaitingStart && data.visit.date === todayET)))
+    data.email_pending || data.confirmed === false || (data.editable && (waitForPartner || awaitingDecision || (awaitingStart && data.visit.date === todayET)))
   );
   // Follow an open decision or today's entry instructions only while the
   // cleaner can safely receive a new snapshot. No polling during edits.
@@ -319,7 +327,7 @@ const Cleaner = () => {
   const optimisticBlobUrls = useRef<Set<string>>(new Set());
 
   const uploadPhoto = async (room: string, kind: "after" | "before", file: File, uploaded?: UploadState["uploaded"]) => {
-    if (photoBlocked(data?.visit.no_photo_zones, room, checklist.rooms.map(r => r.name)) || checklist.rooms.find((r) => r.name === room)?.no_photos) return;
+    if (photoBlocked(data?.visit.no_photo_zones, room, photoRoomNames) || checklist.rooms.find((r) => r.name === room)?.no_photos) return;
     const tempId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const signature = `${room}|${kind}|${file.name}|${file.size}|${file.lastModified}`;
     if (seenFiles.current.has(signature)) {
@@ -499,7 +507,7 @@ const Cleaner = () => {
       setSubmitError("This report is on hold. Check the room for a response from Gatehouse.");
       return;
     }
-    const incomplete = checklist.rooms.filter((r) => roomNeeds(r, photos, data?.visit.no_photo_zones, checklist.rooms.map(room => room.name)));
+    const incomplete = checklist.rooms.filter((r) => roomNeeds(r, photos, data?.visit.no_photo_zones, photoRoomNames));
     if (incomplete.length) {
       setMissing(incomplete.map((r) => r.name));
       setSubmitError("Check the room result, reason, or after photo.");
@@ -533,10 +541,19 @@ const Cleaner = () => {
         ...(revisionRef.current ? { checklist_revision: revisionRef.current } : {}),
       });
       if (r.ok) {
+        if (r.partner_done) {
+          setData(d => d?.team ? { ...d, team: { ...d.team, partner_done: true }, editable: false } : d);
+          await load();
+          return;
+        }
         setData((d) => d ? { ...d, editable: false, report_status: r.published ? "sent" : "submitted",
           report_bounced: Boolean(r.published && (!r.email_sent || r.delivery_unconfirmed)), report_held: r.held === true } : d);
         await load();
         return;
+      }
+      if (r.error === "team_changed" || r.error === "partner_pending") {
+        setSubmitError(r.error === "partner_pending" ? "Wait for your teammate to finish, then refresh." : "Your teammate saved work. Check the updated rooms and try again.");
+        await load(); return;
       }
       if (r.error === "priority_review_required") {
         setReviewedPriority(undefined);
@@ -734,6 +751,26 @@ const Cleaner = () => {
       setBusy(false);
     }
   };
+  if (data.email_pending) return (
+    <div className="min-h-screen bg-background page-shell">
+      <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
+      <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6 space-y-3">
+        <h1 className="font-heading text-3xl font-bold">Wait for Gatehouse</h1>
+        <p>{fmtDate(workDate)} · {v.service}</p>
+        <p role="status" className="rounded-xl bg-amber-50 text-amber-950 p-4 text-lg font-medium">Do not travel yet. Gatehouse will confirm entry by email with the client on the day of the visit. Check here before leaving.</p>
+        {data.team && <p>Work with {data.team.teammate}. Your rooms are listed once entry is confirmed.</p>}
+        {dispatch && !partner && !preview && dispatch.answer !== "accepted" && <div className="flex flex-wrap gap-3">
+          <Button disabled={busy || dispatchPending || refreshError} onClick={() => void updateDispatch("accept")}>Accept job</Button>
+          <Button variant="outline" disabled={busy || dispatchPending || refreshError} onClick={() => void updateDispatch("decline")}>Decline</Button>
+        </div>}
+        {dispatch?.answer === "accepted" && <p>Job accepted. Entry is still pending.</p>}
+        {dispatchError && <p role="alert">{dispatchError}</p>}
+        {refreshError && <p role="alert">Couldn’t refresh. Contact Gatehouse before leaving.</p>}
+        <button className="block min-h-11 font-semibold underline" disabled={busy} onClick={() => void load()}>Refresh</button>
+        <a href="tel:+17705258599" className="inline-flex min-h-11 items-center font-semibold underline">Call Gatehouse (770) 525-8599</a>
+      </div>
+    </div>
+  );
   const needsStart = !locked && awaitingStart;
   const startCleaning = async () => {
     setBusy(true);
@@ -764,7 +801,7 @@ const Cleaner = () => {
   // room exists and is ready. (The server now seeds the standard
   // scope for a legacy row without a checklist, so 0 rooms should not
   // normally happen; this is the backstop.)
-  const roomNames = checklist.rooms.map(r => r.name);
+  const roomNames = photoRoomNames;
   const unfinished = checklist.rooms.filter((r) => roomNeeds(r, photos, v.no_photo_zones, roomNames));
   const notReadyCount = unfinished.length;
   const selectRoom = (name: string) => { setOpenRoom(name); requestAnimationFrame(() => scrollToRoom(name)); };
@@ -795,7 +832,7 @@ const Cleaner = () => {
 
   const inside = Boolean(checklist.started_at && !data.reclean);
   const correction = data.report_status === "returned" ? checklist.correction : null;
-  const correctionRoom = correction && roomNames.includes(correction.room) ? correction.room : null;
+  const correctionRoom = correction && checklist.rooms.some(room => room.name === correction.room) ? correction.room : null;
   const canWork = !locked && !needsStart;
   const messages = checklist.concerns ?? [];
   const callForDecision = messages.some((c) => !c.decision && emailFallback.includes(c.id));
@@ -804,7 +841,7 @@ const Cleaner = () => {
   const needsOwnerReview = scopeReview || !!data.reclean || (data.report_status === "returned" && !!data.client_issue);
   const arrivalDetails = (
     <>
-      {dispatch && !preview && (!v.date || v.date >= todayET) ? (
+      {data.email_only ? (!locked && !inside && <p className="rounded-xl bg-sage/25 p-3 font-semibold">Gatehouse confirmed entry by email. Contact Gatehouse directly if you can’t get in.</p>) : partner ? null : dispatch && !preview && (!v.date || v.date >= todayET) ? (
         <CleanerDispatch
           key={dispatch.version}
           dispatch={dispatch} confirmed={data.confirmed}
@@ -826,8 +863,8 @@ const Cleaner = () => {
           </a>
         </div>
       )}
-      {!locked && inside && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
-      <div className="rounded-xl border border-border bg-card p-4">
+      {!partner && !data.email_only && !locked && inside && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
+      {!partner && <div className="rounded-xl border border-border bg-card p-4">
         <p className="font-heading text-lg font-bold mb-2">Getting in</p>
         {(() => {
           // A preparation note alone does not replace an agreed entry
@@ -895,7 +932,7 @@ const Cleaner = () => {
             </div>
           );
         })()}
-      </div>
+      </div>}
     </>
   );
 
@@ -907,12 +944,25 @@ const Cleaner = () => {
         {preview && <p role="status" className="mb-2 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Preview only. Open your assigned link to make changes.</p>}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="font-heading text-3xl font-bold mb-1">Your cleaning job</h1>
-          <VisitGuide />
+          {!data.email_only && !partner && <VisitGuide />}
         </div>
         <p className="mt-1 font-heading text-xl font-bold text-sage-foreground">
           {`${fmtDate(workDate)}${windowLabel && !data.reclean ? ` · ${windowLabel}` : ""}`}
         </p>
         {v.service && <p className="text-muted-foreground break-words">{`${v.service}${(v.client_name ?? v.client_first_name) ? ` · for ${v.client_name ?? v.client_first_name}` : ""}`}</p>}
+        {data.team && <section role="status" className="mt-3 rounded-xl border bg-card p-4 space-y-2">
+          <h2 className="text-lg font-semibold">{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</h2>
+          {data.team.partner_done && partner ? <p>Your rooms are saved. Your lead sends the combined report.</p>
+            : <p>{partner ? "Check with your lead before traveling. Your lead handles entry and sends one report. Finish only your rooms."
+              : "Confirm both cleaners can attend. You handle entry and send one report after both sets of rooms are ready."}</p>}
+          <p>Team progress · {data.team.completed} of {data.team.total} rooms marked</p>
+          <details><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
+            <p>Your rooms · {checklist.rooms.map(r => r.name).join(", ")}</p>
+            <p>{data.team.teammate} · {data.team.other_rooms.join(", ")}</p>
+          </details>
+          {waitForPartner && <p>Waiting for your teammate to finish. Refresh to check progress.</p>}
+          {!partner && data.team.partner_done && <p>Your teammate finished their rooms.</p>}
+        </section>}
         {/* B: the visit has not happened yet — the report can be sent
             only after the visit. The server rejects an early submit;
             this notice explains why Finish stays disabled. */}
@@ -1002,7 +1052,7 @@ const Cleaner = () => {
             the address and entry are no longer needed, so the block
             hides. (Gated on report_status, not `locked`: an
             unconfirmed visit still needs its address/entry.) */}
-        {data.report_status !== "submitted" && data.report_status !== "sent" && (
+        {!(partner && data.team?.partner_done) && data.report_status !== "submitted" && data.report_status !== "sent" && (
           <div className="mt-2 space-y-3 rounded-2xl border border-border bg-card p-3 sm:p-5">
           {inside ? (
             <details>
@@ -1037,7 +1087,7 @@ const Cleaner = () => {
             visible after the report is submitted too. One support
             block: the call names the owner, and texting gets its own
             sms: link instead of sharing the tel: one. */}
-        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!locked && !inside ? <> If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. Contact Gatehouse right away. {CLEANER_WAIT} </> : " "}
+        <p className="text-base text-muted-foreground mt-4"><span className="font-semibold">Need help?</span>{!partner && !data.email_only && !locked && !inside ? <> If you can’t get in, call or text the client first. If you still can’t enter, pause the visit. Don’t submit a report. Contact Gatehouse right away. {CLEANER_WAIT} </> : " "}
           {/* Cabinets audit (fix 4): Call / Text as real 44px tap
               zones, not inline text links. */}
           <a className="underline inline-flex min-h-[44px] items-center px-1" href="tel:+17705258599">Call Gatehouse (owner Nick)</a>{" or "}
@@ -1131,7 +1181,8 @@ const Cleaner = () => {
           </div>
         )}
 
-        {needsStart && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
+        {needsStart && partner && <p className="mt-4 font-semibold">Wait for your lead to start cleaning inside the home. Then refresh to open your rooms.</p>}
+        {needsStart && !partner && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
             <h2 className="font-heading text-xl font-bold">2. Start at the home</h2>
             <p>Tap only when you’re inside and ready to clean. Wait for the checklist to open before starting. The client can cancel for free until then.</p>
             <details>
@@ -1304,11 +1355,11 @@ const Cleaner = () => {
                 ? "Wait for the owner’s response. Check Room updates above."
                 : "Open the skipped room and contact Gatehouse before finishing."}</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && !preview && <p>{needsOwnerReview ? "Gatehouse will review this report before it goes to the client." : "Ready to send. The client will get a private report link by email."}</p>}
+              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && !preview && !waitForPartner && <p>{partner ? "Your lead will send the full report." : needsOwnerReview ? "Gatehouse will review this report before it goes to the client." : "Ready to send. The client will get a private report link by email."}</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={preview || busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={waitForPartner || preview || busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
                 ? "Sending report…"
                 : isFutureVisit
@@ -1327,14 +1378,14 @@ const Cleaner = () => {
                           : !allRoomsReady
                             ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
                 : needsPriorityReview ? "Check the client’s priority"
-                            : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
+                            : partner ? "Finish my rooms" : waitForPartner ? "Waiting for teammate" : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">
               Your work saves automatically. Wait for confirmation after sending.
             </p>
           </>
         )}
-        {import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && searchParams.get("pv") !== "1" && <details className="my-3">
+        {!partner && import.meta.env.VITE_SERVICE_SMS_ENABLED === "true" && searchParams.get("pv") !== "1" && <details className="my-3">
           <summary>Assignment text messages</summary>
           <label><input type="checkbox" checked={smsChecked} onChange={e => setSmsChecked(e.target.checked)} /> {SMS_CLEANER} {SMS_DETAILS}</label>
           <p><a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms</a></p>

@@ -1,14 +1,15 @@
 import { jobDispatch } from "./_job_response.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
-// Owner view API — read-only lists over the visit database.
+import { awaitingEmail, createInvitation, emailAccessStamp } from "./_invitation.js";
+import { todayInNewYork } from "./_visit_date.js";
+import { dbUpdateCount, logEvent } from "./_db.js";
+// Owner visit lists, private quote invitations and email access confirmation.
 //   GET /api/owner?view=list              → latest visits + photo counts
 //   GET /api/owner?view=detail&visit_id=  → one visit: photos (signed URLs),
 //                                           checklist, event history
 //   GET /api/owner?view=roster            → the cleaner directory
-// Auth: ADMIN_TOKEN (Bearer), same as booking-action. All WRITE actions
-// stay in booking-action (confirm, set_cleaner, cleaner_link,
-// return_report, send_report, charge) — this endpoint never mutates.
+// Auth: ADMIN_TOKEN (Bearer) or an owner session for both GET and POST.
 
 import { dbConfigured, dbConfig, dbSelectStrict, storageSignDownload } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
@@ -75,6 +76,7 @@ function openedAtForIssuance(
 }
 
 type Req = {
+  body?: Record<string, unknown>;
   method?: string;
   headers: Record<string, string | string[] | undefined>;
   query?: Record<string, string | string[] | undefined>;
@@ -92,7 +94,7 @@ const ALLOWED_ORIGINS = [
   "http://localhost:8080",
 ];
 
-type VisitRow = Record<string, unknown> & { id: string };
+type VisitRow = Record<string, unknown> & { id: string } & Parameters<typeof awaitingEmail>[0];
 
 
 // Annotate a visit row for the owner UI: never leak the token hash, and
@@ -236,7 +238,7 @@ export default async function handler(req: Req, res: Res) {
   if (origin && !isAllowedOrigin(origin, ALLOWED_ORIGINS)) {
     return json(403, { ok: false, error: "origin_not_allowed" });
   }
-  if (req.method !== "GET") return json(405, { ok: false, error: "method_not_allowed" });
+  if (req.method !== "GET" && !(req.method === "POST" && ["create_invite","email_access"].includes(String(req.body?.action)))) return json(405, { ok: false, error: "method_not_allowed" });
   const ADMIN_TOKEN = process.env["ADMIN_TOKEN"];
   if (!ADMIN_TOKEN) return json(500, { ok: false, error: "server_error" });
   const authRaw = req.headers["authorization"];
@@ -245,6 +247,30 @@ export default async function handler(req: Req, res: Res) {
   if (!dbConfigured()) return json(501, { ok: false, error: "db_not_configured" });
 
   try {
+    if (req.method === "POST") {
+      const data = req.body ?? {};
+      if (data.action === "create_invite") {
+        const offer = createInvitation(data, ADMIN_TOKEN);
+        return offer ? json(200, {ok:true, ...offer}) : json(400, {ok:false, error:"invalid_quote"});
+      }
+      if (data.action !== "email_access" || typeof data.visit_id !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(data.visit_id))
+        return json(400, {ok:false, error:"invalid_request"});
+      const result = await dbSelectStrict<{id:string; booking_id:string; cleaner_id:string; visit_date:string;
+        window:string; status:string; updated_at:string; report_status:string; checklist:Checklist;
+        job_response?:{answer?:string;access?:string} }>("gh_visits", "id=eq." + data.visit_id + "&limit=1");
+      if (!result.ok) return json(502,{ok:false,error:"db_error"});
+      const v = result.rows[0];
+      if (!v || !v.checklist?.email_only || !v.cleaner_id || v.status !== "confirmed" || !v.updated_at ||
+          v.report_status !== "none" || v.checklist.started_at || v.updated_at !== data.revision ||
+          v.visit_date !== todayInNewYork(Date.now()) || v.job_response?.answer === "declined" ||
+          v.job_response?.access === "cancel_requested") return json(409, {ok:false,error:"visit_state_changed"});
+      const count = await dbUpdateCount("gh_visits",
+        `id=eq.${v.id}&status=eq.confirmed&updated_at=eq.${encodeURIComponent(v.updated_at)}`,
+        {checklist:{...v.checklist, email_access: emailAccessStamp(v)}});
+      if (count !== 1) return json(count < 0 ? 502 : 409,{ok:false,error:"visit_state_changed"});
+      await logEvent(v.id,v.booking_id,"owner","email_access_confirmed",{date:v.visit_date});
+      return json(200,{ok:true});
+    }
     const viewName = typeof req.query?.["view"] === "string" ? (req.query["view"] as string) : "list";
     if (viewName === "roster") {
       // The cleaner directory: only owner-selected people, never the
@@ -379,7 +405,7 @@ export default async function handler(req: Req, res: Res) {
             detail: visit["entry_detail"] ?? null,
             notes: visit["entry_notes"] ?? null,
           },
-          entry_agreed: entryIsSettled(entryRow, visit),
+          entry_agreed: visit.checklist?.email_only ? !awaitingEmail(visit) : entryIsSettled(entryRow, visit),
           entry: entryRow ? {
             method: entryRow.entry_method,
             note: entryRow.entry_note ?? "",
@@ -672,7 +698,7 @@ export default async function handler(req: Req, res: Res) {
           visit_confirmed: confirmed.has(v.id),
           ...proposals.get(v.id),
           request_approved: approved.has(v.id),
-          entry_agreed: entryAgreed.has(v.id),
+          entry_agreed: v.checklist?.email_only ? !awaitingEmail(v) : entryAgreed.has(v.id),
           card_confirmed: cardConfirmed.has(v.id),
           client_phone: clientPhone.get(v.id) ?? null,
           issue_opened_at: issueOpened.get(v.id)?.opened_at ?? null,

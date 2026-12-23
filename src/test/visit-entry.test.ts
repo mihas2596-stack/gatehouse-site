@@ -150,6 +150,25 @@ const call = async (method: "GET" | "POST", body?: Record<string, unknown>) => {
 };
 
 describe("visit entry API", () => {
+  it("returns both names but never an email-only team's contact data, IDs, or internal entry stamp", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-15T14:00:00Z"));
+    const checklist = { email_only: true, email_access: "2027-01-15|midday|cleaner-1|cleaner-2" };
+    const cleaner_profile = {
+      lead_name: "Taylor Allen", partner: { id: "cleaner-2", name: "Alex Lee" }, phone: "7705550111",
+    };
+    rows = [makeRow({ checklist, cleaner_profile })];
+    const r = await call("GET");
+    expect(r.code).toEqual(200);
+    expect(r.body).toMatchObject({
+      email_only: true, email_access_confirmed: true,
+      cleaner: { name: "Taylor Allen & Alex Lee", lead_name: "Taylor Allen", phone: "" },
+    });
+    expect(JSON.stringify(r.body)).not.toMatch(/cleaner-1|cleaner-2|7705550111/);
+    cleaner_profile.partner.id = "cleaner-3";
+    const changed = await call("GET");
+    expect(changed.body).toMatchObject({ email_only: true, email_access_confirmed: false });
+  });
+
   it("GET before confirmation hides the entry block", async () => {
     events = [created];
     const r = await call("GET");
