@@ -1,3 +1,4 @@
+import { useBookingPromo } from "@/components/useBookingPromo";
 import { PrivateQuote, type PrivateOffer, type QuoteCardStep } from "@/components/PrivateQuote";
 import type { RepeatVisit } from "@/lib/repeatVisit";
 import { priorityNames, readPriority, visitPriorities, type VisitPriority } from "../../api/_visit_priority";
@@ -74,6 +75,7 @@ type QuoteDraft = {
   };
   // Old three-step drafts can resume on the combined details screen.
   step?: 1 | 2 | 3;
+  promoExpected?: boolean;
   contact?: {
     name: string;
     email: string;
@@ -286,7 +288,15 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   }, [testMode, service, bedrooms, fullBaths, frequency, addons]);
 
   // The headline first-visit price used for the booking request.
-  const mainPrice = offer ? (offer.promo_amount_cents ?? offer.amount_cents) / 100 : service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
+  const publicQuote = !offer && !testToken && !testMode;
+  const regularPrice = offer ? (offer.promo_amount_cents ?? offer.amount_cents) / 100 : service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
+
+  const originalCents = publicQuote && regularPrice !== null ? Math.round(regularPrice * 100) : null;
+  const promo = useBookingPromo(originalCents,
+    JSON.stringify([originalCents, zip, bedrooms, fullBaths, halfBaths, service, isRecurring, addons]),
+    draft.promoExpected === true);
+  const mainPrice = promo.applied ? promo.applied.cents / 100 : regularPrice;
+  const saveWithRequest = !!card?.active || !!promo.applied;
 
   // ZIP eligibility: empty = neutral; 5 digits and not in set = out of area.
   const zipEntered = zip.length === 5;
@@ -299,7 +309,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const isLargeHome = tier === null;
   const canProceed = zipInArea;
   const showPrice = zipInArea && tier !== null;
-  const alternative = !offer && showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
+  const alternative = !offer && !promo.entered && showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
   const pricePanel = useRef<HTMLDivElement>(null);
   const switchPackage = () => {
     if (!alternative) return;
@@ -355,7 +365,6 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const step: 1 | 2 = offer ? 2 : zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
   const quoteUrl = location.pathname + location.search + location.hash;
 
-  const publicQuote = !offer && !testToken && !testMode;
   const priceAmount = useRef<HTMLDivElement>(null);
   const priceSeen = useRef(false);
   const formStarted = useRef(false);
@@ -401,6 +410,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       savedAt: Date.now(),
       zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority,
       step,
+      ...(promo.entered ? { promoExpected: true } : {}),
       contact: {
         name: booking.name, email: booking.email, phone: booking.phone,
         address: booking.address, date: booking.date, city: booking.city, state: booking.state, apt: booking.apt,
@@ -409,7 +419,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     try {
       sessionStorage.setItem(draftKey, JSON.stringify(current));
     } catch { /* A browser that blocks storage can still request a visit. */ }
-  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority, step, booking]);
+  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority, step, booking, promo.entered]);
   // Extras start collapsed so the price form stays short; the summary
   // line always shows what is selected, even while collapsed.
   const [extrasOpen, setExtrasOpen] = useState(false);
@@ -438,7 +448,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   useEffect(() => {
     requestRef.current = null;
     setSubmitError("");
-  }, [bedrooms, fullBaths, halfBaths, frequency, service, zip, addons]);
+  }, [bedrooms, fullBaths, halfBaths, frequency, service, zip, addons, promo.applied, promo.entered]);
   const refs = {
     name: useRef<HTMLInputElement>(null),
     email: useRef<HTMLInputElement>(null),
@@ -535,17 +545,17 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     ? "Custom quote — we confirm your price with you before confirming your visit, and before anything is charged"
     : service === "standard" && breakdown
       ? isRecurring
-        ? `First visit ${fmt$(breakdown.first_total)}, then ${fmt$(breakdown.recurring_total)} per visit, every other week`
-        : `One-time: ${fmt$(breakdown.first_total)}`
+        ? `First visit ${fmt$(mainPrice)}, then ${fmt$(breakdown.recurring_total)} per visit, every other week`
+        : `One-time: ${fmt$(mainPrice)}`
       : mainPrice !== null
         ? `${fmt$(mainPrice)} one-time`
         : "";
   const reviewPrice = isLargeHome
     ? "Custom quote before confirmation"
-    : isRecurring && breakdown && breakdown.first_total === breakdown.recurring_total
-      ? `${fmt$(breakdown.first_total)} per visit, every other week`
+    : isRecurring && breakdown && mainPrice === breakdown.recurring_total
+      ? `${fmt$(mainPrice)} per visit, every other week`
       : priceSummaryText;
-  const canSubmit = canProceed && !isSubmitting && testTokenChecked;
+  const canSubmit = canProceed && !isSubmitting && testTokenChecked && !promo.blocked;
   // Full address for the booking: street, unit, city, state, ZIP.
   const fullAddress = useMemo(() => {
     const street = booking.address.trim();
@@ -565,7 +575,11 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   };
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitLock.current) return;
+    if (submitLock.current || promo.blocked) return;
+    if (promo.applied && promo.applied.expires <= Date.now()) {
+      promo.invalidate("This code expired. Ask Gatehouse for a new code.");
+      return;
+    }
     if (offer && (offer.exp <= Date.now() || (!collectDetails && offer.has_promo && (!offer.promo_code || !offer.promo_amount_cents)))) {
       setSubmitError("Reopen your private link or ask Gatehouse for a new quote.");
       return;
@@ -622,7 +636,9 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         service === "standard" ? FREQUENCY_LABEL[frequency] : "One-time",
         `Street address: ${fullAddress}`,
         zip ? `ZIP ${zip}` : "",
-        offer && mainPrice !== null
+        promo.applied
+          ? `Promo applied · ${priceSummaryText}`
+          : offer && mainPrice !== null
           ? `Agreed total ${fmt$(mainPrice)} (one visit)`
           : isLargeHome
           ? "Custom quote requested — home has 6+ bedrooms or 6+ full bathrooms, no table price"
@@ -647,6 +663,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
           const intent = JSON.stringify([
             booking.name.trim(), booking.email.trim().toLowerCase(), booking.phone.replace(/\D/g, ""),
             fullAddress, booking.date, service, bedrooms, fullBaths, halfBaths, isRecurring, addons,
+            ...(promo.applied ? [promo.applied.code.toUpperCase().replace(/[\s-]/g, "")] : []),
           ]);
           // Store only a digest, never a second copy of the contact details.
           const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(intent));
@@ -671,6 +688,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         website: booking.website,
         name: booking.name.trim(),
         ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : { phone: booking.phone.trim() }),
+        ...(promo.applied ? { promo_code: promo.applied.code } : {}),
         email: booking.email.trim(),
         service: SERVICE_LABEL_CALC[service],
         date: booking.date,
@@ -719,6 +737,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
             if (key in refs) fieldErrs[key] = v;
             else other.push(v);
           }
+          if (promo.applied && data.errors.promo_code && res.status < 500) promo.invalidate(data.errors.promo_code);
           if (card?.active && Object.keys(fieldErrs).some(field => field !== "photoConsent" && field !== "termsConsent")) editDetails();
           if (publicQuote) trackFunnel("gh_form_error", { form_type: isLargeHome ? "custom_quote" : "quote", error_stage: "validation" });
           setBookingErrors((p) => ({ ...p, ...fieldErrs }));
@@ -755,8 +774,11 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         ? serverRecurring
         : isRecurring && breakdown ? breakdown.recurring_total : null;
       const serverPriceChanged = Number.isFinite(serverFirst) && mainPrice !== null && serverFirst !== mainPrice;
-      if (offer && !data.duplicate && (data.needs_custom_quote || !data.bt || !Number.isFinite(serverFirst) || serverPriceChanged)) {
-        setSubmitError("We couldn’t verify the quoted total for the card step. Reply to your quote email so we can check your request.");
+      if ((offer || promo.applied) && !data.duplicate && (data.needs_custom_quote || !data.bt ||
+          !Number.isFinite(serverFirst) || serverPriceChanged ||
+          (isRecurring && serverRecurring !== breakdown?.recurring_total))) {
+        setSubmitError(offer ? "We couldn’t verify the quoted total for the card step. Reply to your quote email so we can check your request."
+          : "We couldn’t verify your promo price. Check your request email or contact Gatehouse before saving a card.");
         return;
       }
       const recapPrice =
@@ -778,6 +800,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         recap: {
           price: recapPrice,
           ...(offer?.promo_amount_cents && !data.duplicate ? { originalCents: offer.amount_cents } : {}),
+          ...(promo.applied && !data.duplicate ? { originalCents } : {}),
           email: booking.email.trim(),
           date: booking.date,
           status: "Request received — not confirmed yet",
@@ -807,7 +830,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         submission,
       };
       navigate(offer ? location.pathname : location.pathname + location.search, { replace: true, state: { quoteReceipt } });
-      navigate("/thank-you", { state: { ...submission, justSubmitted: true, ...(card?.active && offer?.promo_amount_cents ? { autostartCard: true } : {}) } });
+      navigate("/thank-you", { state: { ...submission, justSubmitted: true, ...((promo.applied || (card?.active && offer?.promo_amount_cents)) && !data.duplicate ? { autostartCard: true } : {}) } });
     } catch (err) {
       console.error("Quote booking error");
       if (publicQuote) trackFunnel("gh_form_error", { form_type: isLargeHome ? "custom_quote" : "quote", error_stage: "delivery" });
@@ -1112,7 +1135,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                           // Deep and move-in/out: one total, oven/fridge/cabinets included.
                           <>
                             <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                              {fmt$(oneTimeTotal ?? 0)}
+                              {fmt$(mainPrice ?? 0)}
                             </p>
                           </>
                         ) : breakdown ? (
@@ -1120,7 +1143,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                             {isRecurring ? (
                               <>
                                 <p className="font-heading text-2xl font-bold leading-tight text-primary sm:text-[2rem]">
-                                  First visit: {fmt$(breakdown.first_total)}
+                                  First visit: {fmt$(mainPrice ?? breakdown.first_total)}
                                 </p>
                                 <p className="text-lg font-semibold text-foreground sm:mt-2 sm:text-xl">
                                   Then {fmt$(breakdown.recurring_total)} per visit
@@ -1128,13 +1151,14 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                               </>
                             ) : (
                               <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                                {fmt$(breakdown.first_total)}
+                                {fmt$(mainPrice ?? breakdown.first_total)}
                               </p>
                             )}
                           </div>
                         ) : null}
                       </>
                     )}
+                    {showPrice && promo.applied && <p className="text-sm font-semibold">Promo applied to this visit</p>}
                     {showPrice && <p className="mt-1 text-base font-semibold text-sage-foreground">Due today: $0</p>}
                   </div>
                   {/* The cap notice belongs next to a shown capped price
@@ -1341,7 +1365,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
               <details className="mt-1"><summary className="min-h-11 cursor-pointer py-2 text-base font-semibold text-primary underline underline-offset-4">Photo privacy &amp; rooms to skip</summary><p className="mt-2 text-base leading-relaxed">{PHOTO_CONSENT_SUB}</p></details>
               {bookingErrors.photoConsent && <p id="b-photo-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.photoConsent}</p>}
               <div hidden aria-hidden="true"><label htmlFor="b-website">Leave this empty</label><input id="b-website" name="website" tabIndex={-1} autoComplete="off" value={booking.website} onChange={handleBookingChange} /></div>
-              {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : !card?.active && (
+              {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : !saveWithRequest && (
                 <div className="mt-2 border-t border-border pt-3 text-base leading-snug">
                   <h2 className="mb-2 font-heading text-xl font-bold">When you pay</h2>
                   <p>After we send your photo report, you have 24 hours to approve your report or report an issue. If you do neither, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
@@ -1407,16 +1431,20 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 </div>
               </aside>
               <div className="min-w-0 lg:col-start-1 lg:row-start-2">
-                {card?.active && <CardTerms />}
-                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : card?.active ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
+                {promo.field}
+                {promo.applied && <p className="mb-3 text-lg font-semibold text-sage-foreground" aria-live="polite">
+                  {isRecurring ? reviewPrice : <>Your total: {fmt$(mainPrice)}</>}
+                </p>}
+                {saveWithRequest && <CardTerms />}
+                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : saveWithRequest ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting
                     ? "Sending..."
                     : !canProceed
                       ? "Enter a ZIP in our service area"
-                      : collectDetails ? "Continue to card" : card?.active ? "Send request & save card"
+                      : collectDetails ? "Continue to card" : saveWithRequest ? "Send request & save card"
                       : isLargeHome ? "Request my custom quote" : "Send request"}
                 </Button>
-                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">{collectDetails ? "Nothing is sent yet. Review your final price first." : card?.active ? "You’ll continue to Stripe or choose a card on file." : <>Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</>}</p>}
+                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">{collectDetails ? "Nothing is sent yet. Review your final price first." : saveWithRequest ? "You’ll continue to Stripe or choose a card on file." : <>Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</>}</p>}
                 <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </div>
               </div>

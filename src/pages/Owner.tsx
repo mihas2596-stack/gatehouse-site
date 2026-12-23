@@ -1,3 +1,4 @@
+import { OwnerPromoCode } from "@/components/OwnerPromoCode";
 import { OwnerQuoteInvite, OwnerEmailAccess } from "@/components/OwnerQuoteInvite";
 import { partnerRoomNames } from "@/lib/teamRooms";
 import { priorityNames } from "../../api/_visit_priority";
@@ -1754,6 +1755,7 @@ const Owner = () => {
         {loading && visits.length > 0 && <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
         <div>
           <div hidden={!!selected}>
+            <OwnerPromoCode headers={headers} />
             <div className="mb-3 flex gap-2">
               <input type="search" aria-label="Search visits" placeholder="Search visits…"
                 className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-base"

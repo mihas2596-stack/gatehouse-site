@@ -91,8 +91,7 @@ export function OwnerQuoteInvite({ headers }: Auth) {
   return (
     <details className="mb-3 rounded-xl border border-border bg-card px-4 text-sm">
       <summary className="cursor-pointer py-3 font-semibold">
-        <span>Custom deep clean · email only</span>{" "}
-        <span className="inline-block rounded bg-sage px-2 py-1 text-sage-foreground">Promo code</span>
+        Custom deep clean · email only
       </summary>
       <form key={formKey} hidden={!!quote} onSubmit={review} className="pb-3" autoComplete="off">
         <p className="mb-3">Enter the full price before discounts. The client must book with the email below. You’ll share the link yourself.</p>

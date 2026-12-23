@@ -95,7 +95,9 @@ describe("owner email-only quote", () => {
 
   it("treats $270 as the final price and shares the link and code separately", async () => {
     const write = setup();
-    expect(screen.getByText("Promo code").closest("summary")).toBeVisible();
+    const heading = screen.getByText("Custom deep clean · email only").closest("summary");
+    expect(heading).toBeVisible();
+    expect(heading).not.toHaveTextContent(/promo code/i);
     fireEvent.click(screen.getByLabelText("Include a private promo code"));
     expect(screen.getByLabelText("Final total with code ($)")).toHaveAccessibleDescription(/price the client will pay/);
     change("Final total with code ($)", "270");
