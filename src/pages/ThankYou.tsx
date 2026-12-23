@@ -606,7 +606,7 @@ const ThankYou = () => {
         )}
         {cardTerms}
         {canChooseCard && (
-          <Button variant="hero" size="xl" className="w-full mb-3" aria-describedby="card-terms" onClick={confirmCard} disabled={confirming || !bt || (!cardIdentified && !selectedCard)}>
+          <Button variant="hero" size="xl" className="w-full mb-3" aria-describedby="card-terms-text" onClick={confirmCard} disabled={confirming || !bt || (!cardIdentified && !selectedCard)}>
             {confirming ? (
               <>
                 <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
@@ -619,7 +619,7 @@ const ThankYou = () => {
             )}
           </Button>
         )}
-        <Button variant="outline" size="xl" className="w-full" aria-describedby="card-terms" onClick={startCard} disabled={starting || !bt}>
+        <Button variant="outline" size="xl" className="w-full" aria-describedby="card-terms-text" onClick={startCard} disabled={starting || !bt}>
           {starting ? (
             <>
               <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />
@@ -663,7 +663,7 @@ const ThankYou = () => {
         </p>
       )}
       {cardTerms}
-      <Button variant="hero" size="xl" className="w-full" aria-describedby="card-terms" onClick={startCard} disabled={starting || !bt}>
+      <Button variant="hero" size="xl" className="w-full" aria-describedby="card-terms-text" onClick={startCard} disabled={starting || !bt}>
         {starting ? (
           <>
             <Loader2 className="mr-2 h-5 w-5 animate-spin" aria-hidden="true" />

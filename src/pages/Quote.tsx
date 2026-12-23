@@ -1408,7 +1408,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
               </aside>
               <div className="min-w-0 lg:col-start-1 lg:row-start-2">
                 {card?.active && <CardTerms />}
-                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : card?.active ? "card-terms" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
+                <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : card?.active ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting
                     ? "Sending..."
                     : !canProceed

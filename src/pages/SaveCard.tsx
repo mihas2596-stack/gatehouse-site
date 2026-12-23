@@ -234,8 +234,8 @@ export default function SaveCard() {
             </div>
           )}
           {choice && cardTerms}
-          {choice && cardIdentified && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy} aria-describedby="card-terms" onClick={() => void confirm()}>{busy ? "Confirming…" : `Use ${cardLabel} for this booking`}</Button>}
-          {choice && !cardIdentified && cardOptions.length > 0 && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy || !selectedCard} aria-describedby="card-terms" onClick={() => void confirm()}>{busy ? "Confirming…" : "Use selected card"}</Button>}
+          {choice && cardIdentified && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy} aria-describedby="card-terms-text" onClick={() => void confirm()}>{busy ? "Confirming…" : `Use ${cardLabel} for this booking`}</Button>}
+          {choice && !cardIdentified && cardOptions.length > 0 && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy || !selectedCard} aria-describedby="card-terms-text" onClick={() => void confirm()}>{busy ? "Confirming…" : "Use selected card"}</Button>}
           {needsNewCardEntry && (
             <>
               <p className="mb-4 text-base">We couldn&rsquo;t identify a saved card for this visit. Add a card to continue.</p>
@@ -251,7 +251,7 @@ export default function SaveCard() {
                 <div><label className="block font-medium mb-1" htmlFor="sc-email">Email</label><input className="w-full rounded-lg border p-3 text-base" id="sc-email" type="email" value={email} autoComplete="email" onChange={(e) => setEmail(e.target.value)} aria-invalid={!!errors.email} aria-describedby={errors.email ? "sc-email-error" : undefined} />{errors.email && <p id="sc-email-error" className="text-destructive">{errors.email}</p>}</div>
               </>}
               {cardTerms}
-              <Button type="submit" aria-describedby="card-terms" variant="hero" size="lg" className="w-full" disabled={busy}>{busy ? "Opening Stripe's secure page…" : "Add card"}</Button>
+              <Button type="submit" aria-describedby="card-terms-text" variant="hero" size="lg" className="w-full" disabled={busy}>{busy ? "Opening Stripe's secure page…" : "Add card"}</Button>
               <p className="text-base text-muted-foreground text-center">You'll enter your card securely on Stripe. No Link account is required.</p>
             </form>
           </>}
