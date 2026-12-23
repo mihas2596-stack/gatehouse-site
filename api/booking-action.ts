@@ -1684,6 +1684,7 @@ export default async function handler(req: Req, res: Res) {
       const result = await latestBookingRowStrict(bookingId);
       if (!result.ok) return json(502, { ok: false, error: "db_unreadable" });
       if (!result.row) return json(404, { ok: false, error: "booking_not_found" });
+      if (result.row.checklist?.email_only) return json(409, { ok: false, error: "email_only" });
       const saved = await dbInsert("gh_events", { visit_id: result.row.id, booking_id: bookingId, actor: "owner", event: "client_contact", detail: { phone } });
       if (!saved) return json(503, { ok: false, error: "contact_save_failed" });
       return json(200, { ok: true });
@@ -2548,7 +2549,7 @@ export default async function handler(req: Req, res: Res) {
             name: custName,
             ts: Math.floor(Date.now() / 1000),
           });
-          const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
+          const cents = row?.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
           confirmationId = await sendConfirmationEmail({
           emailOnly: !!row?.checklist?.email_only,
           freeCancellation: freeCancellation(row?.checklist, events, row?.id),
@@ -2808,7 +2809,7 @@ export default async function handler(req: Req, res: Res) {
             name: custName,
             ts: Math.floor(Date.now() / 1000),
           });
-          const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
+          const cents = row?.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
           confirmationId = await sendConfirmationEmail({
           emailOnly: !!row?.checklist?.email_only,
           freeCancellation: freeCancellation(row?.checklist, events, row?.id),
@@ -2870,7 +2871,7 @@ export default async function handler(req: Req, res: Res) {
             name: custName,
             ts: Math.floor(Date.now() / 1000),
           });
-          const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
+          const cents = row?.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
           confirmationId = await sendConfirmationEmail({
           emailOnly: !!row?.checklist?.email_only,
           freeCancellation: freeCancellation(row?.checklist, events, row?.id),

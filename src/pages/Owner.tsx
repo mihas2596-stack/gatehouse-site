@@ -166,7 +166,7 @@ const expectedTeam = (v: Visit) => ({
 
 type RosterCleaner = { id: string; name: string; phone: string | null; photo_url: string | null; active: boolean };
 
-function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = false, allowPair = true, declinedId }: {
+function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = false, allowPair = true, declinedId, emailOnly, rooms }: {
   roster: RosterCleaner[];
   lead: string;
   partner: string;
@@ -175,6 +175,8 @@ function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = fa
   changing?: boolean;
   allowPair?: boolean;
   declinedId?: string | null;
+  emailOnly?: boolean;
+  rooms: Checklist["rooms"];
 }) {
   const active = roster.filter(r => r.active && r.id !== declinedId);
   const candidates = active.filter(r => r.id !== lead);
@@ -201,18 +203,21 @@ function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = fa
             {partner && !candidates.some(c => c.id === partner) && <option disabled value={partner}>Choose another second cleaner</option>}
             {candidates.map(option)}
           </select>
-          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. The first cleaner confirms entry, starts the visit and sends the final report. Share each link privately.</p>}
+          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "You confirm entry by email. The first cleaner starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
+          {partner && rooms.length > 0 && <RoomSplit preview rooms={rooms}
+            lead={active.find(r => r.id === lead)?.name ?? "Lead cleaner"}
+            partner={candidates.find(r => r.id === partner)?.name ?? "Second cleaner"} />}
         </>
       )}
     </>
   );
 }
 
-function RoomSplit({ rooms, lead, partner }: { rooms: Checklist["rooms"]; lead: string; partner: string }) {
+function RoomSplit({ rooms, lead, partner, preview = false }: { preview?: boolean; rooms: Checklist["rooms"]; lead: string; partner: string }) {
   const second = partnerRoomNames(rooms);
   return (
     <details className="text-sm">
-      <summary className="min-h-11 py-3 font-medium cursor-pointer">Room assignments</summary>
+      <summary className="min-h-11 py-3 font-medium cursor-pointer">{preview ? "Preview room assignments" : "Room assignments"}</summary>
       {[lead, partner].map((name, i) => (
         <p key={i} className="mb-2 break-words">
           <strong>{name} · </strong>{rooms.filter(r => second.has(r.name) === (i === 1)).map(r => r.name).join(", ")}
@@ -2248,7 +2253,7 @@ const Owner = () => {
                         <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
                           onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
                       </li>
-                      <li>Can’t get in? Pause the visit. {v.checklist?.email_only ? "Email the client." : "Contact the client."} If the client hasn’t responded within {ENTRY_WAIT} of the cleaner’s first attempt to reach them at the door, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
+                      <li>Can’t get in? Pause the visit. {v.checklist?.email_only ? "Email the client." : "Contact the client."} If the client hasn’t responded within {ENTRY_WAIT} of {v.checklist?.email_only ? "your email at arrival" : "the cleaner’s first attempt to reach them at the door"}, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
                       <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
                     </ul>
                   </details>
@@ -2382,7 +2387,7 @@ const Owner = () => {
                     )}
                   </div>
                 )}
-                {v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
+                {!v.checklist?.email_only && v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
                 {v.sms_latest?.state === "accepted" && <p className="mt-3 text-sm">Latest customer text: accepted by Quo. Delivery has not been confirmed. Check the conversation in Quo before resending.</p>}
                 {v.sms_latest?.state === "delivered" && <p className="mt-3 text-sm">Latest customer text: Quo reported delivery.</p>}
                 {v.sms_notices?.map(notice => (
@@ -2434,7 +2439,7 @@ const Owner = () => {
                 <div className="flex flex-wrap items-center gap-2 mt-2">
                   <a className="text-base underline break-all" href={`mailto:${v.client_email ?? ""}`}>{v.client_email ?? ""}</a>
                 </div>
-                <div className="mt-4"><ClientContact key={`${v.id}:${v.client_phone ?? ""}`} phone={v.client_phone} name={v.client_name ?? null} compact /></div>
+                {!v.checklist?.email_only && <div className="mt-4"><ClientContact key={`${v.id}:${v.client_phone ?? ""}`} phone={v.client_phone} name={v.client_name ?? null} compact /></div>}
                 {v.access_notes && <p className="text-sm">Access: {v.access_notes}</p>}
                   <p className="mt-3 text-sm">Report: <strong>{reportLabel(v.report_status)}</strong>
                     {stripeState && <> · Payment: <strong>{stripeLabel(stripeState)}</strong></>}
@@ -2559,7 +2564,7 @@ const Owner = () => {
                 {/* C: client phone — moved here from its own standalone
                     disclosure on the card, so the card leads with the
                     next step and this rarely-used edit stays quiet. */}
-                <details className="mt-3" key={`contact:${v.id}:${v.client_phone ?? ""}`}>
+                {!v.checklist?.email_only && <details className="mt-3" key={`contact:${v.id}:${v.client_phone ?? ""}`}>
                   <summary className="text-sm underline text-muted-foreground cursor-pointer">{v.client_phone ? "Update client phone" : "Add client phone"}</summary>
                   <form className="flex flex-wrap gap-2 mt-2" onSubmit={(e) => {
                     e.preventDefault();
@@ -2569,7 +2574,7 @@ const Owner = () => {
                     <input name="client_phone" type="tel" required maxLength={50} aria-label="Client phone" defaultValue={v.client_phone ?? ""} placeholder="10-digit US phone number" className="min-h-[44px] rounded-lg border border-border bg-background px-3 text-base" />
                     <Button type="submit" variant="outline" disabled={acting !== ""}>Save phone</Button>
                   </form>
-                </details>
+                </details>}
                 {v.sms_opt_out_available && v.client_phone && (
                   <Button variant="outline" className="mt-3 min-h-11 md:min-h-11" disabled={acting !== ""} onClick={async () => {
                     const confirm = await askConfirm("Record text opt-out", `Did the customer ask to stop texts to ${v.client_phone}? This blocks all automated Gatehouse texts to this number.`, "Record opt-out");
@@ -2659,7 +2664,7 @@ const Owner = () => {
                 {(!assigned || cleanerEditing || cleanerChanging) ? (
                   cleanerChanging ? (
                     <div className="space-y-2">
-                      <CleanerPicker roster={roster} changing lead={changeCleanerId} partner={changePartnerId}
+                      <CleanerPicker roster={roster} rooms={rooms} emailOnly={v.checklist?.email_only} changing lead={changeCleanerId} partner={changePartnerId}
                         onLead={setChangeCleanerId} onPartner={setChangePartnerId} declinedId={declined ? v.cleaner_id : null} />
                       {!rosterLoaded && !rosterFailed && <p className="text-xs text-muted-foreground">Loading cleaners…</p>}
                       {(cleanerOverlap(schedule, v, changeCleanerId) || cleanerOverlap(schedule, v, changePartnerId)) && (
@@ -2747,7 +2752,7 @@ const Owner = () => {
 
                     {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
                     {partner && !soloReturn && <div className="text-sm mb-2 break-words">
-                      <p><strong>{lead}</strong> confirms entry, starts the visit and sends the report once both are done.</p>
+                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you confirm entry by email" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
                       <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Finished assigned rooms" : "Waiting for room completion"}</p>
                       {rooms.length > 0 && <RoomSplit rooms={rooms} lead={lead} partner={partner.name} />}
                     </div>}
@@ -2934,7 +2939,7 @@ const Owner = () => {
                     )}
                     {!assigned && (
                       <div className="mb-3">
-                        <CleanerPicker roster={roster} lead={assignCleanerId} partner={assignPartnerId}
+                        <CleanerPicker roster={roster} rooms={rooms} emailOnly={v.checklist?.email_only} lead={assignCleanerId} partner={assignPartnerId}
                           onLead={setAssignCleanerId} onPartner={setAssignPartnerId} allowPair={!scheduleLocked} />
                         {!rosterLoaded && !rosterFailed && <p className="text-xs text-muted-foreground mt-1">Loading cleaners…</p>}
                         {rosterFailed && (

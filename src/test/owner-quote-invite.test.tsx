@@ -21,7 +21,7 @@ const setup = () => {
   change("Half baths", "1");
   change("Interior windows with blinds", "12");
   for (const checkbox of screen.getAllByRole("checkbox")) {
-    if (checkbox !== screen.getByLabelText("Include a private promo code")) fireEvent.click(checkbox);
+    if (["pets", "laundry", "garage", "basement"].includes(checkbox.getAttribute("name") ?? "")) fireEvent.click(checkbox);
   }
   return writeText;
 };
@@ -32,6 +32,19 @@ afterEach(() => {
 });
 
 describe("owner email-only quote", () => {
+  it("includes all accessible windows without inventing a count and resets for the next job", async () => {
+    setup();
+    fireEvent.click(screen.getByLabelText(/All safely reachable/));
+    expect(screen.getByLabelText("Interior windows with blinds")).toBeDisabled();
+    click("Review quote");
+    expect(screen.getByText("All safely reachable interior windows with blinds and sills")).toBeVisible();
+    click("Create private link");
+    await screen.findByText("Copy private quote link");
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toMatchObject({ windows: 0, all_windows: true });
+    click("New quote");
+    expect(screen.getByLabelText("Interior windows with blinds")).toBeEnabled();
+    expect(screen.getByLabelText(/All safely reachable/)).not.toBeChecked();
+  });
   it("requires review, keeps promo off by default, and creates only a private link", async () => {
     const write = setup();
     expect(screen.getByLabelText("Include a private promo code")).not.toBeChecked();

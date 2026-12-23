@@ -524,10 +524,13 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
   const scope = role ? teamScope(full, role) : full;
   const second = role === "partner";
   const done = second && !!full.partner_done;
+  const otherRooms = role ? full.rooms.filter(r => !scope.rooms.includes(r)) : [];
   const team = role ? {
     role, partner_done: !!full.partner_done,
+    review_required: !second && !!full.partner_done && scopeReviewRooms(otherRooms).length > 0,
     teammate: second ? visit.cleaner_profile?.lead_name : visit.cleaner_profile?.partner?.name,
-    other_rooms: full.rooms.filter(r => !scope.rooms.includes(r)).map(r => r.name),
+    own_rooms: scope.rooms.map(r => r.name),
+    other_rooms: otherRooms.map(r => r.name),
     completed: full.rooms.filter(r => r.result).length, total: full.rooms.length,
   } : undefined;
   const firstName = (visit.client_name ?? "").trim().split(/\s+/)[0] ?? "";
@@ -1616,6 +1619,10 @@ export default async function handler(req: Req, res: Res) {
       }
       if (second) {
         if (!visit.updated_at) return json(409, { ok: false, error: "visit_state_changed" });
+        // Locked rooms cannot be photographed later. Preserve the client's
+        // restriction at handoff even if they change it before lead submission.
+        checklist.rooms = checklist.rooms.map(room => roomPhotosBlocked(full, visit.no_photo_zones, room.name)
+          ? { ...room, no_photos: true } : room);
         const combined = combineTeamWork(full, checklist, role, randomBytes(16).toString("hex"));
         combined.partner_done = new Date().toISOString();
         const written = await dbUpdateReturning("gh_visits",
@@ -1623,7 +1630,14 @@ export default async function handler(req: Req, res: Res) {
           { checklist: combined, report_status: "draft" },
           new Date(Math.max(Date.now(), Date.parse(visit.updated_at) + 1)).toISOString());
         if (!written) return json(502, { ok: false, error: "db_error" });
-        if (!written.length) return json(409, { ok: false, error: "team_changed" });
+        if (!written.length) {
+          // A duplicate Finish may have won while this request checked photos.
+          // Revalidate the link before acknowledging the winning handoff.
+          const fresh = await resolveVisit(ct);
+          if (!("error" in fresh) && !fresh.restricted && fresh.role === "partner" && fresh.visit.checklist?.partner_done)
+            return json(200, { ok: true, already: true, partner_done: true });
+          return json(409, { ok: false, error: "team_changed" });
+        }
         await logEvent(visit.id, visit.booking_id, "cleaner", "partner_finished", {});
         return json(200, { ok: true, partner_done: true });
       }

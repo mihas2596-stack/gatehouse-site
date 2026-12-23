@@ -67,7 +67,7 @@ export function allRoomsSkipped(rooms?: ChecklistRoom[] | null): boolean {
 // guess about which item the free-text note describes.
 export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[] {
   return (Array.isArray(rooms) ? rooms : []).filter(r => (r.result === "partial" || r.result === "skipped") &&
-    (r.name === "Additional agreed work" || (r.items ?? []).some(it =>
+    (["Additional agreed work", "Garage", "Finished basement", "Laundry room"].includes(r.name) || (r.items ?? []).some(it =>
       /^Inside (oven|fridge|cabinets)\b/i.test(it.label))));
 }
 
