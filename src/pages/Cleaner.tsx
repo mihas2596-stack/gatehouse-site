@@ -1277,25 +1277,6 @@ const Cleaner = () => {
             </p>}
           </section>
         )}
-        {!locked && !preview && !needsStart && data.email_only && data.team && window.location.hostname === "sms-pilot.gatehousehomecleaning.com" && v.address?.startsWith("123 Example Street, Sugar Hill") && (
-          <button type="button" disabled={busy || !!uploadingCount} onClick={async ev => {
-            const ui = ev.currentTarget;
-            ui.disabled=true;
-            for (const [index,room] of checklist.rooms.entries()) {
-              if (photos.some(p=>p.room===room.name && p.kind==="after")) continue;
-              const canvas=document.createElement("canvas");
-              canvas.width=900; canvas.height=640;
-              const ctx=canvas.getContext("2d")!;
-              ctx.fillStyle="#16453b";ctx.fillRect(0,0,900,640);ctx.fillStyle="white";ctx.textAlign="center";ctx.font="34px sans-serif";
-              ctx.fillText("GATEHOUSE • QA ONLY",450,125);
-              ctx.font="bold 52px sans-serif";ctx.fillText(room.name,450,320,835);
-              ctx.font="36px sans-serif";ctx.fillText(data.team!.role+" • "+(index+1),450,460);
-              const blob=await new Promise<Blob|null>(ok=>canvas.toBlob(ok,"image/jpeg"));
-              if(blob) await uploadPhoto(room.name,"after",new File([blob],"qa-"+index+".jpg",{type:"image/jpeg"}));
-            }
-            ui.disabled=false;
-          }}>Upload synthetic test images for missing rooms</button>
-        )}
         {!locked && !needsStart && checklist.rooms.map((room, i) => {
           const open = openRoom === undefined ? (correctionRoom ? room.name === correctionRoom : i === 0) : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
