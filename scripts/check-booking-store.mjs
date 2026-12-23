@@ -4,7 +4,8 @@ import { checkQuo } from "./check-quo-readiness.mjs";
 
 const mode = process.env.QUO_SMS_MODE || "off";
 const target = process.env.VERCEL_ENV;
-const sending = mode === "pilot" || mode === "live";
+// Email-only rehearsal branch only. No SMS worker on this deployment.
+const sending = false;
 const isIsolatedProject = process.env.SUPABASE_URL?.replace(/\/$/, "") === "https://prsrymygmmpqwvzdmeuz.supabase.co";
 const testStripe = /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY || "");
 // Allow verification of the approved number and isolated environment before DNS,
@@ -15,7 +16,19 @@ if (target === "preview" && !sending && process.env.QUO_PILOT_SITE_ORIGIN && pro
 }
 if (mode === "live" && target !== "production") throw new Error("Live texts require the production deployment.");
 if (mode === "pilot" && target === "production") throw new Error("Use an isolated preview for the SMS pilot.");
-if (target === "production" || sending) {
+if (target !== "preview" || !isIsolatedProject || !testStripe || mode !== "pilot" ||
+    process.env.QUO_PILOT_SITE_ORIGIN !== "https://sms-pilot.gatehousehomecleaning.com" ||
+    process.env.VERCEL_GIT_COMMIT_REF !== "work/quo-service-sms-20261211") throw new Error("Rehearsal requires isolated payment, storage and preview");
+{
+  const flags = await fetch(process.env.SUPABASE_URL.replace(/\/$/,"") + "/rest/v1/gh_quo_settings?select=live_enabled,test_enabled,test_phone", {
+    headers: { apikey: process.env.SUPABASE_SERVICE_ROLE_KEY, Authorization:"Bearer "+process.env.SUPABASE_SERVICE_ROLE_KEY },
+    redirect:"error", signal:AbortSignal.timeout(10000)
+  });
+  if (!flags.ok) throw new Error("Cannot verify SMS disabled");
+  const data = await flags.json();
+  if(data.length !== 1 || data[0].live_enabled !== false || data[0].test_enabled !== false || data[0].test_phone !== null)
+    throw new Error("Rehearsal requires both SMS queues disabled and no recipient");
+  console.log("Isolated preview, test payments, both SMS queues off");
   const { SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: key } = process.env;
   if (!origin || !key) throw new Error("Booking storage configuration is missing.");
   if (["pilot", "live"].includes(process.env.SMS_MODE) || process.env.VITE_SERVICE_SMS_ENABLED === "true") {
