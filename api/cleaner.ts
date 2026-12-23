@@ -759,7 +759,7 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
     },
     // MA-03: a legacy row with no stored checklist gets the standard
     // scope seeded (derived, not written) — see effectiveChecklist.
-    checklist: { ...scope, previous_report: undefined, delivery: undefined, team_revisions: undefined, partner_note: undefined, email_access: undefined, contact_receipt: undefined },
+    checklist: { ...scope, previous_report: undefined, delivery: undefined, team_revisions: undefined, partner_note: undefined, email_access: undefined, contact_receipt: undefined, promo_receipt: undefined },
     // M2: the revision the next checklist save must echo back, or a
     // 409 tells it the row moved first.
     checklist_revision: revisionFor(visit, role),

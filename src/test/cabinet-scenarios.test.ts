@@ -755,12 +755,147 @@ describe("two-cleaner visit through the real handlers", () => {
     authorization: AUTH, origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": `198.51.100.${scenario}`,
   } });
 
+  const promoRequest = (body: Row) => call(quoteHandler, { method: "POST", body, headers: {
+    origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": `192.0.2.${scenario}`,
+  } });
+  const previewPromo = (promo_code: string, price_cents = 51000) =>
+    promoRequest({ action: "preview_promo", promo_code, price_cents });
+  async function issuePromo(amount_cents = 30000) {
+    const response = await ownerPost({ action: "create_promo", amount_cents });
+    expect(response.code).toBe(200);
+    expect(response.body).toMatchObject({ ok: true, amount_cents, expires_at: expect.any(Number) });
+    const code = String(response.body.promo_code);
+    expect(code).toMatch(/^[A-Z0-9]{16}$/);
+    expect(JSON.stringify(evts)).not.toContain(code);
+    return code;
+  }
+  const submitPromo = (promo_code: string, updates: Row = {}) => promoRequest({
+    source: "quote", request_id: "657c3744-d1f3-4c3a-9870-33e43f489668",
+    name: "Casey Client", email: EMAIL, phone: "7705550100", address: "123 Example St",
+    city: "Sugar Hill", state: "GA", zip: "30518", date: nyDate(2),
+    terms_consent: true, terms_version: "2026-12-18", photo_consent: true,
+    bedrooms: "3", bathrooms: "2", full_baths: "2", half_baths: "0",
+    service: "Deep", service_key: "deep", frequency: "onetime",
+    price: "300", reviewed_price_cents: 30000, promo_code, ...updates,
+  });
+
+  it("issues a public promo only to the owner and never creates a request on preview", async () => {
+    const body = { action: "create_promo", amount_cents: 30000 };
+    expect((await call(ownerHandler, { method: "POST", headers: {}, body })).code).toBe(401);
+    for (const amount_cents of [0, 49, 100.5, "30000", 100000000]) {
+      expect((await ownerPost({ ...body, amount_cents })).code).toBe(400);
+    }
+    expect(evts).toHaveLength(0);
+    const code = await issuePromo();
+    for (const value of [code, code.toLowerCase()]) {
+      const preview = await previewPromo(value);
+      expect(preview.body).toMatchObject({ ok: true, amount_cents: 30000, expires_at: expect.any(Number) });
+      expect(preview.body).not.toHaveProperty("promo_code");
+    }
+    expect(evts.filter(e => e.event === "promo_issued")).toHaveLength(1);
+    expect(rows).toHaveLength(0);
+    expect(resendSubjects).toHaveLength(0);
+    expect(customers).toHaveLength(0);
+  });
+
+  it("blocks expired, invalid, non-discounting and tampered public promo requests", async () => {
+    const code = await issuePromo();
+    const invalid = (code[0] === "A" ? "B" : "A") + code.slice(1);
+    for (const preview of [await previewPromo(invalid), await previewPromo(code, 30000), await previewPromo(code, 22000)]) {
+      expect(preview.code).toBeGreaterThanOrEqual(400);
+    }
+    for (const updates of [
+      { promo_code: invalid }, { reviewed_price_cents: 500, price: "5" }, { price: "5" }, { reviewed_price_cents: undefined },
+      { request_id: undefined }, { terms_version: undefined }, { service_key: undefined }, { frequency: undefined },
+      { phone: "" }, { bedrooms: "2" }, { bedrooms: "6" },
+      { force_new_booking: true }, { source: "contact", message: "Test" },
+    ]) expect([400, 409]).toContain((await submitPromo(code, updates)).code);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 72 * 3600000 + 1000);
+      expect((await previewPromo(code)).code).toBeGreaterThanOrEqual(400);
+      expect((await submitPromo(code)).code).toBeGreaterThanOrEqual(400);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(rows).toHaveLength(0);
+    expect(resendSubjects).toHaveLength(0);
+    expect(customers).toHaveLength(0);
+  });
+
+  it("never submits at full price if storage fails while checking a public promo", async () => {
+    const code = await issuePromo();
+    expect((await previewPromo(code)).code).toBe(200);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: Parameters<typeof fetchMock>[1]) => {
+      if (new URL(url).pathname.endsWith("/gh_events")) return res(503, { error: "offline" });
+      return fetchMock(url, init);
+    }));
+    expect((await previewPromo(code)).code).toBe(503);
+    expect((await submitPromo(code)).code).toBe(503);
+    expect(rows).toHaveLength(0);
+    expect(resendSubjects).toHaveLength(0);
+  });
+
+  it("pins a public promo to one request, allows a lost-response retry and keeps later visits at full price", async () => {
+    const code = await issuePromo(12550);
+    const request = (changes: Row = {}) => submitPromo(code, {
+      price: "125.50", reviewed_price_cents: 12550, service: "Standard",
+      service_key: "standard", frequency: "every2weeks", ...changes,
+    });
+    const first = await request();
+    expect(first.body).toMatchObject({ created: true, server_first: "125.5", server_recurring: "189" });
+    expect((await request()).body.booking_id).toBe(first.body.booking_id);
+    expect((await previewPromo(code)).code).toBeGreaterThanOrEqual(400);
+    for (const changes of [
+      { request_id: "88b3ab5c-f8a9-4619-ae8d-a8519448d991" }, { email: "other@example.com" },
+      { address: "456 Other St" }, { frequency: "onetime" },
+    ]) {
+      const other = await request(changes);
+      expect(other.code).toBeGreaterThanOrEqual(400);
+      expect(other.body.bt).toBeUndefined();
+    }
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ client_email: EMAIL, amount_cents: 12550 });
+    expect(evts.filter(e => e.event === "visit_created")).toMatchObject([
+      { detail: { first_total: 125.5, recurring_total: 189, quoted_cents: 18900, discount_cents: 6350 } },
+    ]);
+    expect(JSON.stringify([rows, evts, [...acceptedEmails.values()]])).not.toContain(code);
+  });
+
+  it("allows only one customer to claim a public promo when two submissions race", async () => {
+    // Mirror the production unique (booking_id, visit_no) constraint.
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: Parameters<typeof fetchMock>[1]) => {
+      if (new URL(url).pathname.endsWith("/gh_visits") && init?.method === "POST") {
+        const data = JSON.parse(String(init.body));
+        if (rows.some(v => v.booking_id === data.booking_id && v.visit_no === data.visit_no)) {
+          return res(409, { code: "23505" });
+        }
+      }
+      return fetchMock(url, init);
+    }));
+    const code = await issuePromo();
+    const results = await Promise.all([
+      submitPromo(code), submitPromo(code, { request_id: "cd11eeb4-9126-46f3-9059-19c3f17bbd34", email: "other@example.com" }),
+    ]);
+    expect(results.filter(r => r.code === 200 && r.body.bt)).toHaveLength(1);
+    const rejected = results.find(r => r.code === 409);
+    expect(rejected?.body).toEqual({
+      ok: false, requestId: expect.any(String), errors: { promo_code: expect.stringContaining("already been used") },
+    });
+    expect(rows).toHaveLength(1);
+    for (const value of [EMAIL, "other@example.com", rows[0].booking_id, rows[0].id, code]) {
+      expect(JSON.stringify(rejected?.body)).not.toContain(String(value));
+    }
+    expect(rows[0]).toMatchObject({ amount_cents: 30000, client_email: results[0].body.bt ? EMAIL : "other@example.com" });
+    expect(evts.filter(e => e.event === "visit_created")).toHaveLength(1);
+  });
+
   type RequestKind = "web" | "invite" | "promo";
-  async function bookPair(kind: RequestKind = "web") {
+  async function bookPair(kind: RequestKind = "web", publicPromo?: string) {
     teamServices();
     const date = nyDate(2);
     const headers = { origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": `192.0.2.${scenario}` };
-    const amount = kind === "web" ? 51000 : kind === "invite" ? 40000 : 27000;
+    const amount = publicPromo ? 30000 : kind === "web" ? 51000 : kind === "invite" ? 40000 : 27000;
     const quoteData: Row = {
       source: "quote", request_id: "85d12987-0734-403b-a7b4-608961b755a0",
       name: "Casey Client", email: EMAIL, phone: kind === "web" ? "7705550100" : "", sms_consent: false,
@@ -773,6 +908,7 @@ describe("two-cleaner visit through the real handlers", () => {
     const request = (overrides: Row = {}) => call(quoteHandler, { method: "POST", headers, body: { ...quoteData, ...overrides } });
     if (kind === "web") {
       quoteData.extra_zones = "Finished basement, Garage, Laundry room";
+      if (publicPromo) quoteData.promo_code = publicPromo;
     } else {
       // Deep cleaning includes all three appliance/cabinet tasks without extra flags.
       quoteData.addons = { interiorWindows: 12, pets: true };
@@ -941,13 +1077,15 @@ describe("two-cleaner visit through the real handlers", () => {
 
   it.each([
     ["web", "approve"],
+    ["web", "approve with USD 300 public promo"],
     ["promo", "approve"],
     ["promo", "replace declined card"],
     ["promo", "unfinished garage"],
     ["invite", "replace declined card"],
     ["promo", "resolve issue"],
   ] as const)("%s — two phones merge a deep clean, %s", async (kind, resolution) => {
-    const { date, bid, lead, partner, client, amount } = await bookPair(kind);
+    const code = resolution === "approve with USD 300 public promo" ? await issuePromo() : undefined;
+    const { date, bid, lead, partner, client, amount } = await bookPair(kind, code);
     const confirmAccess = () => ownerPost({ action: "email_access", visit_id: rows[0].id, revision: rows[0].updated_at });
     if (kind !== "web") expect((await confirmAccess()).code).toBe(409);
     const entry = await call(visitHandler, { method: "POST", headers: {}, body: { bt: client, action: "save_entry", method: "home" } });
@@ -988,6 +1126,10 @@ describe("two-cleaner visit through the real handlers", () => {
       const completed = async (ct: string, role: string) => {
         const { body } = await read(ct);
         expect(body.team).toMatchObject({ role, partner_done: false });
+        if (code) {
+          expect(JSON.stringify(body)).not.toContain("promo_receipt");
+          expect(JSON.stringify(body)).not.toContain(code);
+        }
         const rooms = (body.checklist as Work).rooms.map(room => ({
           name: room.name, items: room.items.map(item => ({ ...item, done: true })),
           ...(resolution === "unfinished garage" && room.name === "Garage"
@@ -1073,6 +1215,10 @@ describe("two-cleaner visit through the real handlers", () => {
       const emailToken = new URL(reportEmailLink).searchParams.get("bt")!;
       const report = (await readCustomer(reportHandler, emailToken)).body;
       expect(report).toMatchObject({ state: "awaiting", amount_cents: amount, cleaner_name: expect.stringMatching(/Ana.*Lee/) });
+      if (code) {
+        expect(JSON.stringify(report)).not.toContain("promo_receipt");
+        expect(JSON.stringify(report)).not.toContain(code);
+      }
       expect((report.checklist as Work).rooms.map(r => r.name).sort()).toEqual(assigned);
       expect(report.photos).toHaveLength(assigned.length);
       expect(piCalls).toHaveLength(0);

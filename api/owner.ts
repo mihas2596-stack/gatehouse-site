@@ -1,3 +1,4 @@
+import { issuePromo, validPromoAmount } from "./_promo.js";
 import { jobDispatch } from "./_job_response.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
@@ -238,7 +239,7 @@ export default async function handler(req: Req, res: Res) {
   if (origin && !isAllowedOrigin(origin, ALLOWED_ORIGINS)) {
     return json(403, { ok: false, error: "origin_not_allowed" });
   }
-  if (req.method !== "GET" && !(req.method === "POST" && ["create_invite","email_access"].includes(String(req.body?.action)))) return json(405, { ok: false, error: "method_not_allowed" });
+  if (req.method !== "GET" && !(req.method === "POST" && ["create_invite","create_promo","email_access"].includes(String(req.body?.action)))) return json(405, { ok: false, error: "method_not_allowed" });
   const ADMIN_TOKEN = process.env["ADMIN_TOKEN"];
   if (!ADMIN_TOKEN) return json(500, { ok: false, error: "server_error" });
   const authRaw = req.headers["authorization"];
@@ -249,6 +250,11 @@ export default async function handler(req: Req, res: Res) {
   try {
     if (req.method === "POST") {
       const data = req.body ?? {};
+      if (data.action === "create_promo") {
+        if (!validPromoAmount(data.amount_cents)) return json(400, { ok: false, error: "invalid_amount" });
+        const promo = await issuePromo(data.amount_cents);
+        return promo ? json(200, { ok: true, ...promo }) : json(503, { ok: false, error: "promo_unavailable" });
+      }
       if (data.action === "create_invite") {
         const offer = createInvitation(data, ADMIN_TOKEN);
         return offer ? json(200, {ok:true, ...offer}) : json(400, {ok:false, error:"invalid_quote"});

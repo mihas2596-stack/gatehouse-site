@@ -1,3 +1,4 @@
+import { lookupPromo, validPromoAmount } from "./_promo.js";
 import { addAgreedRooms, readInvitation, promoMatches, quotePreview } from "./_invitation.js";
 import { bookingPriority, visitPriorities } from "./_visit_priority.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
@@ -251,7 +252,7 @@ export function bidFromRequestId(requestId: string): string {
 export const NATURAL_DEDUP_WINDOW_MS = 60 * 60 * 1000;
 
 export type VisitDedupRow = {
-  checklist?: { email_only?: boolean; contact_receipt?: string } | null;
+  checklist?: { email_only?: boolean; contact_receipt?: string; promo_receipt?: string } | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -717,6 +718,26 @@ export default async function handler(req: Req, res: Res) {
       logErr("parse", "empty or non-object body");
       return json(400, { ok: false, errors: { form: "The request could not be read. Please try again." } });
     }
+    const promoError = (status: number, message: string) =>
+      json(status, { ok: false, errors: { promo_code: message } });
+    const invalidCode = () => promoError(400, "Check the code or ask Gatehouse for a new one. Codes expire after 72 hours.");
+    const promoOffline = () => promoError(503, "We couldn’t check the code. Try again in a moment.");
+    const alreadyUsed = () => promoError(409, "This code has already been used. Check your request email or ask Gatehouse for help.");
+    const noDiscount = () => promoError(400, "Your current price is already as low or lower. Remove the code to keep this price.");
+    if ("action" in body && body.action === "preview_promo") {
+      res.setHeader("Cache-Control", "private, no-store");
+      const preview = body as Record<string, unknown>;
+      if (globalTestCutActive() || !validPromoAmount(preview.price_cents)) return invalidCode();
+      const promo = await lookupPromo(preview.promo_code);
+      if (promo === "unavailable") return promoOffline();
+      if (!promo) return invalidCode();
+      const taken = await dbSelectStrict("gh_visits",
+        `booking_id=eq.${bidFromRequestId(promo.key)}&visit_no=eq.1&select=id&limit=1`);
+      if (!taken.ok) return promoOffline();
+      if (taken.rows.length) return alreadyUsed();
+      if (promo.amount_cents >= preview.price_cents) return noDiscount();
+      return json(200, { ok: true, amount_cents: promo.amount_cents, expires_at: promo.expires_at });
+    }
     if ("action" in body && body.action === "preview_invite") {
       const preview = body as Record<string, unknown>;
       const offer = readInvitation(preview.invite);
@@ -738,7 +759,10 @@ export default async function handler(req: Req, res: Res) {
     }
     const d = parsed.data;
     const invite = readInvitation(d.invite);
-    if (d.invite || d.promo_code) {
+    const standalonePromo = !d.invite && d.promo_code !== undefined;
+    if (standalonePromo && (d.source !== "quote" || !d.request_id || !d.terms_version || !d.service_key ||
+        !d.frequency || d.test_token || d.force_new_booking || !dbConfigured())) return invalidCode();
+    if (d.invite) {
       if (!invite || d.source !== "quote" || !promoMatches(invite, d.promo_code) || d.test_token ||
           d.force_new_booking || d.phone?.trim() || d.sms_consent || d.sms_version || d.extra_zones?.trim() ||
           d.service_key !== "deep" || d.frequency !== "onetime" || d.zip !== invite.zip ||
@@ -822,6 +846,7 @@ export default async function handler(req: Req, res: Res) {
     let visitUrl: string | null = null;
     // Server-verified first-visit price (recomputed, never the browser value).
     let serverFirst: string | undefined;
+    let promoOriginal: number | undefined;
     // LB-04: true when the home is larger than the price table — a
     // custom quote, not a priced booking. Declared here (outer scope)
     // because the response below reads it outside the isQuote block.
@@ -915,6 +940,31 @@ export default async function handler(req: Req, res: Res) {
         if (!server || cutScale || testScale) return json(409,{ok:false,error:"invalid_invitation"});
         server.first_total = server.recurring_total = (invite.promo_amount_cents ?? invite.amount_cents) / 100;
       }
+      // A code locks the first visit only. Recalculate the regular total here
+      // even if the client already previewed a code. Never fall back to full price.
+      let promoBid: string | undefined;
+      let promoReceipt: string | undefined;
+      if (standalonePromo) {
+        if (!server || cutScale || testScale || (d.service_key !== "standard" && d.frequency !== "onetime")) return invalidCode();
+        const promo = await lookupPromo(d.promo_code);
+        if (promo === "unavailable") return promoOffline();
+        if (!promo) return invalidCode();
+        promoOriginal = Math.round(server.first_total * 100);
+        if (promo.amount_cents >= promoOriginal) return noDiscount();
+        if (d.reviewed_price_cents !== promo.amount_cents || Number(d.price) !== promo.amount_cents / 100) {
+          return promoError(409, "Apply your code again and review your total before saving a card.");
+        }
+        server.first_total = promo.amount_cents / 100;
+        if (requestFrequency === "onetime") server.recurring_total = server.first_total;
+        // The existing unique (booking_id, visit_no) constraint arbitrates
+        // concurrent redemptions. Only a retry of the winning request may resume.
+        promoBid = bidFromRequestId(promo.key);
+        promoReceipt = createHash("sha256").update(JSON.stringify([
+          d.request_id, d.email?.trim().toLowerCase(), d.phone?.replace(/\D/g, ""), d.name, d.address,
+          d.date, d.time, d.zip, d.service_key, requestFrequency, d.bedrooms, d.full_baths, d.bathrooms,
+          d.half_baths, d.cleaned_recently, d.addons, promoOriginal, server.recurring_total,
+        ])).digest("hex");
+      }
       needsCustomQuote = !server;
       if (!invite && !needsCustomQuote && !parsed.data.phone?.trim()) {
         return json(400, { ok: false, errors: { phone: "Enter a 10-digit US phone number." } });
@@ -926,7 +976,7 @@ export default async function handler(req: Req, res: Res) {
       const priceChanged = reviewed !== undefined && (!server || Math.round(server.first_total * 100) !== reviewed);
       const priceConflict = () => json(409, { ok: false, errors: { price: "Your price has changed. Refresh this page and review your total before sending your request." } });
       if (priceChanged && !dbConfigured()) return priceConflict();
-      let tokenPrice = (price ?? "").trim() || undefined;
+      let tokenPrice = standalonePromo ? String(server?.first_total) : (price ?? "").trim() || undefined;
       let tokenRecurring: string | undefined;
       if (server) {
         const browserPriceNum = tokenPrice ? parseFloat(tokenPrice.replace(/[^0-9.]/g, "")) : NaN;
@@ -962,9 +1012,9 @@ export default async function handler(req: Req, res: Res) {
         service: (service ?? "").trim() || undefined,
         date: (date ?? "").trim() || undefined,
         // A second visit is independent, but retries of that same intent share an ID.
-        bid: invite ? bidFromRequestId("invite:" + invite.id) : parsed.data.request_id
+        bid: promoBid ?? (invite ? bidFromRequestId("invite:" + invite.id) : parsed.data.request_id
           ? bidFromRequestId(forceNewBooking ? `second:${parsed.data.request_id}` : parsed.data.request_id)
-          : undefined,
+          : undefined),
       });
       bookingToken = signed.token;
       bookingId = signed.bid;
@@ -1080,7 +1130,8 @@ export default async function handler(req: Req, res: Res) {
               // stored in the row, Stripe metadata, or email.
               access_notes: null,
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
-              checklist: { rooms, free_cancellation: true, ...(invite ? {email_only:true} : {}), ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
+              checklist: { rooms, free_cancellation: true, ...(invite ? {email_only:true} : {}),
+                ...(promoReceipt ? { promo_receipt: promoReceipt } : {}), ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
               is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
                 process.env.QUO_SMS_MODE === "pilot" && /^(sk|rk)_test_/.test(signingSecret)),
@@ -1098,6 +1149,9 @@ export default async function handler(req: Req, res: Res) {
               visitRow = reread[0] ?? null;
             }
           }
+          if (promoReceipt && visitRow && (visitRow.checklist?.promo_receipt !== promoReceipt ||
+              visitRow.amount_cents !== naturalKey.amountCents || visitRow.status === "cancelled" ||
+              visitRow.client_email?.trim().toLowerCase() !== naturalKey.email)) return alreadyUsed();
           // Reconcile an unprocessed row again on retry. A failed cleanup must
           // never turn the second row into an accepted visit on the next call.
           if (!forceNewBooking && visitRow?.created_at && (createdByThisCall || visitRow.status === "requested")) {
@@ -1175,6 +1229,7 @@ export default async function handler(req: Req, res: Res) {
                 first_service: server ? server.first_service : null,
                 ...(parsed.data.terms_version ? { terms_version: parsed.data.terms_version } : {}),
                 ...(invite ? { email_only:true, quoted_cents:invite.amount_cents, discount_cents:invite.amount_cents - (invite.promo_amount_cents ?? invite.amount_cents) } : {}),
+                ...(promoOriginal ? { quoted_cents: promoOriginal, discount_cents: promoOriginal - (visitRow.amount_cents ?? 0) } : {}),
                 first_total: server ? server.first_total : null,
                 recurring_total: server ? server.recurring_total : null,
               });
@@ -1440,6 +1495,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           date && `Requested date: ${emailDate(date)}`,
           time && `Arrival preference: ${emailArrivalWindow(time)}`,
           `Service: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}`,
+          promoOriginal && `Promo applied. Original first visit: ${fmtUsd(String(promoOriginal / 100))}. Your first visit: ${priceDisplay}.`,
           invite?.promo_amount_cents && `Original quote: ${fmtUsd(String(invite.amount_cents / 100))}. Promo discount: ${fmtUsd(String((invite.amount_cents - invite.promo_amount_cents) / 100))}.`,
           invite ? `Total for this one-time cleaning: ${priceDisplay}. We’ll arrange entry by email.` :
           hasPrice && `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`,

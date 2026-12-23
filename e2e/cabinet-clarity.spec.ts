@@ -14,6 +14,46 @@ const fits = async (page: Page) => {
 };
 
 for (const width of [320, 390, 430, 820, 1440]) {
+  test(`owner can create a one-use code with just the final price at ${width}px`, async ({ page, baseURL }) => {
+    const origin = new URL(baseURL!).origin;
+    const code = "GHJKLMNP23456789";
+    const writes: unknown[] = [];
+    await page.setViewportSize({ width, height: 844 });
+    await page.addInitScript(() => {
+      sessionStorage.setItem("gh_owner_session", "fixture-only");
+      Object.defineProperty(navigator, "clipboard", { value: {
+        writeText: async (text: string) => { document.body.dataset.copied = text; },
+      } });
+    });
+    await page.route(/^https?:\/\//, route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      if (!url.pathname.startsWith("/api/")) return route.continue();
+      if (url.pathname !== "/api/owner") return route.abort();
+      if (req.method() === "GET") return route.fulfill({ json: { ok: true, visits: [], cleaners: [], next_offset: null } });
+      writes.push(req.postDataJSON());
+      return route.fulfill({ json: {
+        ok: true, promo_code: code, amount_cents: 30000, expires_at: Date.now() + 72 * 3600000,
+      } });
+    });
+    await page.goto("/owner");
+    const promo = page.getByRole("region", { name: "Promo code" });
+    const price = promo.getByLabel("Final price ($)");
+    await expect(price).toBeInViewport({ ratio: 1 });
+    await fits(page);
+    await price.fill("300");
+    await promo.getByRole("button", { name: "Create code" }).click();
+    await expect(promo.getByText("$300.00")).toBeVisible();
+    await expect(promo.getByText(code)).toBeVisible();
+    await fits(page);
+    await promo.getByRole("button", { name: "Copy code" }).click();
+    await expect(page.locator("body")).toHaveAttribute("data-copied", code);
+    await promo.getByRole("button", { name: "New code" }).click();
+    await expect(price).toHaveValue("");
+    expect(writes).toEqual([{ action: "create_promo", amount_cents: 30000 }]);
+  });
+
   test(`action queue, in-room recovery and customer results at ${width}px`, async ({ page, baseURL }) => {
     const origin = new URL(baseURL!).origin;
     await page.setViewportSize({ width, height: 844 });
