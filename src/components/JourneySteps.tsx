@@ -8,7 +8,7 @@ export default function JourneySteps({ current }: { current: number }) {
   return (
     <ol className="mb-6 flex flex-wrap items-center gap-y-2 text-sm" aria-label="Your booking journey">
       {STEPS.map((label, i) => (
-        <li key={label} className="flex items-center">
+        <li key={label} aria-current={i === current ? "step" : undefined} className="flex items-center">
           {i > 0 && <span aria-hidden="true" className="mx-1.5 text-muted-foreground">→</span>}
           <span
             className={

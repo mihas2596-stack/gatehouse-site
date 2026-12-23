@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter } from "react-router-dom";
 import Cleaner from "@/pages/Cleaner";
@@ -97,9 +97,26 @@ describe("cleaner room outcomes and uploads", () => {
     expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
   });
 
-  it("requires the client's request or an owner decision for a skipped room", async () => {
+  it("keeps a single-room job on hold even when the client requested the entire skip", async () => {
     open();
     fireEvent.click(await screen.findByRole("radio", { name: "Skipped" }));
+    fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "Client cancelled." } });
+    fireEvent.click(screen.getByLabelText("The client asked me to skip this room"));
+    expect(screen.getByRole("button", { name: "No cleaning completed" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Finish & send report" })).not.toBeInTheDocument();
+  });
+
+  it("requires the client's request or an owner decision for a skipped room", async () => {
+    fixture = makeView({
+      rooms: [
+        { name: "Kitchen", items: [{ label: "Counters wiped", done: false }] },
+        { name: "Bathroom", items: [{ label: "Sink cleaned", done: true }], result: "complete" },
+      ],
+      photos: [photo("bath", "Bathroom", "after")],
+    });
+    open();
+    const kitchen = (await screen.findByText("Kitchen", { selector: "strong" })).closest("details")!;
+    fireEvent.click(within(kitchen).getByLabelText("Skipped"));
     fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "Client was on a call." } });
     expect(screen.getByRole("button", { name: "Waiting for Gatehouse" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("The client asked me to skip this room"));

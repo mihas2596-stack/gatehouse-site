@@ -138,16 +138,18 @@ describe("fix7 — UX audit fixes", () => {
     expect(duration?.a).not.toContain("2–4 hours");
     const cancel = FAQS.find((f) => f.q === "How do I pause or cancel?");
     expect(cancel?.a).toContain("Rescheduling is always free.");
-    expect(cancel?.a).toContain("cancel for free until we confirm your visit");
-    expect(cancel?.a).toContain("a $25 fee applies if you cancel less than 48 hours before your arrival window starts");
+    expect(cancel?.a).toContain("cancel for free any time before cleaning starts, even within 48 hours of your visit");
+    expect(cancel?.a).not.toContain("$25");
     const cost = FAQS.find((f) => f.q === "How much does it cost?");
     expect(cost?.a).toContain("Homes with 6+ bedrooms or 6+ full bathrooms");
   });
 
-  it("Terms §6: rescheduling is free at any time, $25 is cancellation only", () => {
+  it("Terms §6: rescheduling is free and new cancellations are free until work starts", () => {
     render(<MemoryRouter><Terms /></MemoryRouter>);
     expect(screen.getByText("Rescheduling:")).toBeInTheDocument();
     expect(screen.getByText("free at any time.")).toBeInTheDocument();
+    expect(screen.getByText(/cancel for free any time before cleaning starts/)).toBeInTheDocument();
+    expect(screen.queryByText(/\$25\b/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Free cancellation or rescheduling/)).not.toBeInTheDocument();
   });
 
@@ -164,10 +166,21 @@ describe("fix7 — UX audit fixes", () => {
     expect(roswell.sections[0].text).toContain("for homes with 6+ bedrooms or 6+ full bathrooms, email us for a custom quote.");
   });
 
-  it("Services cards explain that the exact price depends on bedrooms and bathrooms", () => {
+  it("explains the price on every service card and pairs each price with the correct quote", () => {
     render(<MemoryRouter><Services /></MemoryRouter>);
-    expect(screen.getAllByText(/your exact price depends on bedrooms and bathrooms\./)).toHaveLength(4);
-    expect(screen.getByText("From $149 per visit — your exact price depends on bedrooms and bathrooms.")).toBeInTheDocument();
+    const cards = screen.getAllByRole("article");
+    expect(cards).toHaveLength(4);
+    const expected = [
+      ["$149", "/quote?service=standard&frequency=onetime"],
+      ["$129", "/quote?service=recurring"],
+      ["$249", "/quote?service=deep"],
+      ["$279", "/quote?service=moveinout"],
+    ];
+    cards.forEach((card, i) => {
+      expect(card).toHaveAccessibleDescription(/up to 2 bedrooms and 2 full bathrooms\. Your exact price depends on room counts and optional extras/);
+      expect(card).toHaveTextContent(`From ${expected[i][0]} per visit`);
+      expect(card.querySelector("a")).toHaveAttribute("href", expected[i][1]);
+    });
   });
 
   it("Contact: no privacy checkbox, one reply-time line, map caption, submit works", async () => {

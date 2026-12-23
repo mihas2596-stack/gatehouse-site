@@ -106,9 +106,14 @@ export function trackFunnel(event: FunnelEvent, details: EventDetails = {}, once
   if (!analyticsAllowed()) return false;
   const dedupeKey = oncePer ? `${event}:${hashOncePer(oncePer)}` : undefined;
   if (dedupeKey && emitted.has(dedupeKey)) return false;
-  const target = window as MeasurementWindow;
-  target.dataLayer ??= [];
-  target.dataLayer.push({ event, ...landingCampaign, ...details });
+  try {
+    const target = window as MeasurementWindow;
+    target.dataLayer ??= [];
+    target.dataLayer.push({ event, ...landingCampaign, ...details });
+  } catch {
+    // A broken tag must not interrupt checkout or consume the retry key.
+    return false;
+  }
   if (dedupeKey) { emitted.add(dedupeKey); persistEmitted(); }
   return true;
 }

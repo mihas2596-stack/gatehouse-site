@@ -1,11 +1,12 @@
-import { RECLEAN_PROMISE } from "./reclean";
+import { CLIENT_CALL, CLIENT_WAIT, ENTRY_REMINDER } from "./entry";
+import { ISSUE_CONFIRMATION, ISSUE_STEPS, RECLEAN_PROMISE } from "./reclean";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
 // All site FAQs live here so /faq and any JSON-LD stay in sync.
 // Groups render as sections on /faq: Booking, Payment, Access, Quality.
 export type FaqGroup = "Booking" | "Payment" | "Access" | "Quality";
 export const FAQ_GROUPS: FaqGroup[] = ["Booking", "Payment", "Access", "Quality"];
-export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: string; label: string } }[] = [
+export const FAQS: { q: string; a: string; group: FaqGroup; anchor?: string; link?: { href: string; label: string } }[] = [
   {
     q: "How much does it cost?",
     group: "Booking",
@@ -15,7 +16,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "How do I pay?",
     group: "Payment",
-    a: "Booking is free — nothing is charged when you send your request. After the clean you get a room-by-room photo report. Your card is charged when you approve the report, or at the next scheduled billing time after your 24-hour review window if you haven't reported an issue. If you report an issue, the automatic charge is blocked for that visit and never resumes on its own — you approve the report again to pay. If we learn the report email could not be delivered, the automatic charge does not run until the report reaches you another way.",
+    a: "Booking is free — nothing is charged when you send your request. You have 24 hours to review your room-by-room photo report after we send it. Your card is charged when you approve the report, or at the next scheduled billing time after your 24-hour review window if you haven't reported an issue. If you report an issue, the automatic charge is blocked for that visit and never resumes on its own — you approve the report again to pay. If we learn the report email could not be delivered, the automatic charge does not run until the report reaches you another way.",
   },
   {
     q: "Is my card safe with you?",
@@ -30,7 +31,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What about pets?",
     group: "Booking",
-    a: "Pets are welcome. Add the pet option when you book so we can plan for hair and paw prints. Let us know if a pet should stay in a closed room while we work.",
+    a: "Pets are welcome. Tell us about pets and any closed rooms in your visit instructions. The Pets add-on covers extra pet-hair cleanup and applies to each visit.",
   },
   {
     q: "How do I pause or cancel?",
@@ -40,12 +41,13 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What if the cleaner can't make it?",
     group: "Booking",
-    a: "We contact you as soon as we know and offer the next available day that works for you. If we have to cancel a visit, you are never charged for it.",
+    a: "We’ll contact you as soon as we know. If the arrival window has passed and your cleaner hasn’t arrived, call Gatehouse at (770) 525-8599 before cancelling. If your cleaner can’t come, we’ll offer a new date or cancel at no charge.",
   },
   {
     q: "What if I'm not happy with the cleaning?",
+    anchor: "reclean",
     group: "Quality",
-    a: `Missed something on the checklist? Report it within 24 hours after your photo report is sent: tap Report an issue on your photo report page. This immediately blocks automatic payment. ${RECLEAN_PROMISE} You can also email hello@gatehousehomecleaning.com; we review email manually. Use the report button to pause payment immediately. While your issue is open, the automatic charge is blocked for this visit. After we fix it, you approve the report again to pay — the automatic charge never resumes on its own.`,
+    a: `Report a missed item within 24 hours after we send your photo report. ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} After that, we can charge your card only with your new approval. ${RECLEAN_PROMISE} You can also email hello@gatehousehomecleaning.com with a photo. We review emails manually.`,
   },
   {
     q: "Who will be cleaning my home?",
@@ -55,7 +57,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "When will my cleaner arrive, and how long will the cleaning take?",
     group: "Booking",
-    a: "Your confirmation shows your cleaner’s arrival window in Atlanta time. The cleaning itself can take longer than that window. It depends on your home’s size and the service you choose.",
+    a: `Your confirmation shows your cleaner’s arrival window in Atlanta time. ${ENTRY_REMINDER} The cleaning itself can take longer than that window. It depends on your home’s size and the service you choose.`,
     link: { href: "/contact", label: "Ask for a time estimate" },
   },
   {
@@ -77,7 +79,7 @@ export const FAQS: { q: string; a: string; group: FaqGroup; link?: { href: strin
   {
     q: "What if you can't get into my home?",
     group: "Access",
-    a: "We re-check your access instructions, try to reach you, and wait before we count the visit as missed. Clear entry instructions on your visit page prevent this — you can add or change them any time before the visit.",
+    a: `${CLIENT_CALL} ${CLIENT_WAIT} Save codes only in Home entry on your private visit page.`,
   },
   {
     q: "What if something gets damaged?",

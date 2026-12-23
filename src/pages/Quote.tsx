@@ -1,3 +1,6 @@
+import { PrivateQuote, type PrivateOffer, type QuoteCardStep } from "@/components/PrivateQuote";
+import type { RepeatVisit } from "@/lib/repeatVisit";
+import { priorityNames, readPriority, visitPriorities, type VisitPriority } from "../../api/_visit_priority";
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
 import { requestJson } from "@/lib/requestJson";
 import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
@@ -13,6 +16,7 @@ import { Home, Search, Package } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import {
   calcPrice,
+  kitchenAlternative,
   globalTestCutActive,
   priceBreakdown,
   scaleTestPrice,
@@ -52,6 +56,7 @@ const PHOTO_CONSENT_SUB = `${PHOTO_RETENTION_SUMMARY} ${PHOTO_PUBLICATION_PERMIS
 const PHOTO_CONSENT_TEXT = `${PHOTO_CONSENT_MAIN} ${PHOTO_CONSENT_SUB}`;
 
 type QuoteDraft = {
+  visitPriority?: VisitPriority;
   savedAt: number;
   zip: string;
   bedrooms: number;
@@ -101,24 +106,38 @@ function readQuoteDraft(key: string | null): Partial<QuoteDraft> {
   return {};
 }
 
+declare let initialGatehouseInvite: string | undefined;
 const Quote = () => {
   const location = useLocation();
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const fromInvite = fragment.has("invite");
+  const [initialToken] = useState(() => fromInvite && typeof initialGatehouseInvite === "string" ? initialGatehouseInvite : "");
+  useEffect(() => {
+    if (initialToken) initialGatehouseInvite = "";
+  }, [initialToken]);
   const receipt = location.state?.quoteReceipt as QuoteReceipt | undefined;
   const draftKey = useMemo(() => {
     const params = new URLSearchParams(location.search);
-    if (params.has("tp")) return null;
-    if (!params.has("service") && !params.has("frequency") && !params.has("city")) return "gh_quote_draft_v1";
+    if (fromInvite || params.has("tp")) return null;
+    if (!location.state?.repeatVisit && !params.has("service") && !params.has("frequency") && !params.has("city")) return "gh_quote_draft_v1";
     if (location.state?.quoteDraftKey) return location.state.quoteDraftKey as string;
     // A new click on the same ad must not overwrite an earlier history
     // entry's manual choices. The marker survives Back and page reloads.
     const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     return `gh_quote_draft_v1:entry:${id}`;
-  }, [location.key, location.search, location.state]);
+  }, [location.key, location.search, location.state, fromInvite]);
   const formKey = draftKey === "gh_quote_draft_v1" ? location.search : draftKey ?? location.search;
+  if (fromInvite) {
+    return <PrivateQuote key={location.key} invite={fragment.get("invite") || initialToken}>
+      {(offer, card) => <QuoteForm draftKey={null} offer={offer} card={card} />}
+    </PrivateQuote>;
+  }
   return receipt ? <SubmittedQuote receipt={receipt} /> : <QuoteForm key={formKey} draftKey={draftKey} />;
 };
 
-const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
+const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?: PrivateOffer; card?: QuoteCardStep }) => {
+  const collectDetails = !!card && !card.active;
+  const waitingForCode = card?.active && !offer?.promo_amount_cents;
   const location = useLocation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -129,10 +148,14 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const initialFrequency: FrequencyKey = params.get("frequency") === "every2weeks" ||
     (params.get("frequency") !== "onetime" && params.get("service")?.toLowerCase() === "recurring")
     ? "every2weeks" : "onetime";
-  const selectedService = params.has("service") || params.has("frequency") || params.has("city");
+  const repeatVisit = location.state?.repeatVisit as RepeatVisit | undefined;
+  const selectedService = !!repeatVisit || params.has("service") || params.has("frequency") || params.has("city");
   // The URL initializes a new ad visit; its own draft wins on Back/reload.
   const [draft] = useState<Partial<QuoteDraft>>(() =>
-    selectedService && !location.state?.quoteDraftKey ? {} : readQuoteDraft(draftKey)
+    offer ? {
+      service: "deep", frequency: "onetime", zip: offer.zip, bedrooms: offer.bedrooms, fullBaths: offer.full_baths, halfBaths: offer.half_baths,
+      addons: { insideOven: true, insideFridge: true, insideCabinets: true, interiorWindows: offer.windows, pets: offer.pets },
+    } : selectedService && !location.state?.quoteDraftKey ? repeatVisit ?? {} : { ...repeatVisit, ...readQuoteDraft(draftKey) }
   );
   useEffect(() => {
     if (draftKey && selectedService && !location.state?.quoteDraftKey) {
@@ -149,7 +172,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   // quote to reduced test prices — but ONLY after the server verifies the
   // token (signature + expiry). An unverified token never scales prices,
   // so ordinary visitors can never see test prices by guessing a parameter.
-  const testToken = params.get("tp") ?? "";
+  const testToken = offer ? "" : params.get("tp") ?? "";
   const [testTokenOk, setTestTokenOk] = useState(false);
   const [testTokenChecked, setTestTokenChecked] = useState(testToken === "");
   useEffect(() => {
@@ -162,14 +185,15 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     return () => { cancelled = true; };
   }, [testToken]);
   useEffect(() => {
+    if (offer) return;
     try {
       if (testTokenOk) sessionStorage.setItem("gh_test_pricing", "1");
       else sessionStorage.removeItem("gh_test_pricing");
     } catch { /* private mode */ }
-  }, [testTokenOk]);
+  }, [testTokenOk, offer]);
   // Owner order 2026-10-24: during the 48h global test window every
   // visitor sees test prices, token or not.
-  const globalCut = globalTestCutActive();
+  const globalCut = !offer && globalTestCutActive();
   const testMode = (testToken !== "" && testTokenOk) || globalCut;
   const dispPrice = (n: number): number => (testMode ? scaleTestPrice(n) : n);
   // Money display: whole dollars stay "$224", cents always show two
@@ -180,6 +204,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     const d = new Date(`${iso}T12:00:00`);
     return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   };
+  const [visitPriority, setVisitPriority] = useState(() => readPriority(draft.visitPriority));
   const [insideOven, setInsideOven] = useState(draft.addons?.insideOven ?? false);
   const [insideFridge, setInsideFridge] = useState(draft.addons?.insideFridge ?? false);
   const [insideCabinets, setInsideCabinets] = useState(draft.addons?.insideCabinets ?? false);
@@ -191,9 +216,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     [insideOven, insideFridge, insideCabinets, interiorWindows, pets]
   );
 
-  const [extrasResetNotice, setExtrasResetNotice] = useState(false);
+  const [removedExtras, setRemovedExtras] = useState<{ label: string; selection: typeof addons } | null>(null);
   const resetPaidExtras = () => {
-    if (insideOven || insideFridge || insideCabinets || interiorWindows || pets) setExtrasResetNotice(true);
+    setRemovedExtras(extrasSummary ? { label: extrasSummary, selection: addons } : null);
     setInsideOven(false);
     setInsideFridge(false);
     setInsideCabinets(false);
@@ -202,11 +227,12 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   };
   const pickService = (next: CalcServiceKey) => {
     if (service !== "standard" && next === "standard" && frequency === "every2weeks") resetPaidExtras();
+    if (service !== next && next !== "standard") setRemovedExtras(null);
     setService(next);
   };
   const pickFrequency = (next: FrequencyKey) => {
     if (frequency === "onetime" && next === "every2weeks") resetPaidExtras();
-    if (next === "onetime") setExtrasResetNotice(false);
+    if (next === "onetime" && removedExtras && (insideOven || insideFridge || insideCabinets || interiorWindows || pets)) setRemovedExtras(null);
     setFrequency(next);
   };
 
@@ -259,7 +285,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   }, [testMode, service, bedrooms, fullBaths, frequency, addons]);
 
   // The headline first-visit price used for the booking request.
-  const mainPrice = service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
+  const mainPrice = offer ? (offer.promo_amount_cents ?? offer.amount_cents) / 100 : service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
 
   // ZIP eligibility: empty = neutral; 5 digits and not in set = out of area.
   const zipEntered = zip.length === 5;
@@ -272,6 +298,19 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const isLargeHome = tier === null;
   const canProceed = zipInArea;
   const showPrice = zipInArea && tier !== null;
+  const alternative = !offer && showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
+  const pricePanel = useRef<HTMLDivElement>(null);
+  const switchPackage = () => {
+    if (!alternative) return;
+    // A prior recurring selection must not become active when leaving Deep.
+    setFrequency("onetime");
+    setRemovedExtras(null);
+    setInsideOven(alternative.extras.insideOven);
+    setInsideFridge(alternative.extras.insideFridge);
+    setInsideCabinets(alternative.extras.insideCabinets);
+    setService(alternative.service);
+    requestAnimationFrame(() => pricePanel.current?.focus({ preventScroll: true }));
+  };
 
   // ---- Booking request form ----
   const { toast } = useToast();
@@ -295,7 +334,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const [submitError, setSubmitError] = useState("");
   const [smsConsent, setSmsConsent] = useState(false);
   // Only priced visit requests support service texts. A custom quote is email-only.
-  const showSmsChoice = !isLargeHome;
+  const showSmsChoice = !offer && !isLargeHome;
   const smsDisclosure = import.meta.env.VITE_QUO_QUOTE_ACTIVE ? QUO_QUOTE_SMS : QUOTE_SMS;
   useEffect(() => {
     if (!showSmsChoice) setSmsConsent(false);
@@ -311,7 +350,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     }
   }, [isSubmitting]);
   const savedDetails = SERVICE_ZIPS.has(draft.zip ?? "") && (draft.step === 2 || draft.step === 3);
-  const step: 1 | 2 = zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
+  const step: 1 | 2 = offer ? 2 : zipInArea && (location.state?.quoteStep ?? (savedDetails ? 2 : 1)) === 2 ? 2 : 1;
   const quoteUrl = location.pathname + location.search + location.hash;
 
   const backToPrice = () => {
@@ -327,7 +366,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     if (!draftKey) return;
     const current: QuoteDraft = {
       savedAt: Date.now(),
-      zip, bedrooms, fullBaths, halfBaths, frequency, service, addons,
+      zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority,
       step,
       contact: {
         name: booking.name, email: booking.email, phone: booking.phone,
@@ -337,19 +376,18 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     try {
       sessionStorage.setItem(draftKey, JSON.stringify(current));
     } catch { /* A browser that blocks storage can still request a visit. */ }
-  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, step, booking]);
+  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority, step, booking]);
   // Extras start collapsed so the price form stays short; the summary
   // line always shows what is selected, even while collapsed.
   const [extrasOpen, setExtrasOpen] = useState(false);
   const includedAddons = ADDONS_INCLUDED_IN[service];
-  const extrasSummary = [
+  const extrasSummary = offer ? offer.extras.join(", ") : [
     insideOven && !includedAddons.includes("insideOven") && "Inside oven",
     insideFridge && !includedAddons.includes("insideFridge") && "Inside fridge",
     insideCabinets && !includedAddons.includes("insideCabinets") && "Inside cabinets",
     pets && "Pets",
     interiorWindows > 0 && `${interiorWindows} window${interiorWindows > 1 ? "s" : ""}`,
   ].filter(Boolean).join(", ");
-  const extrasAndBaths = [halfBaths > 0 && `${halfBaths} half bath${halfBaths === 1 ? "" : "s"}`, extrasSummary].filter(Boolean).join(", ");
   const firstStepRender = useRef(true);
   // Land at the top of the new step with focus on its heading. The
   // old code scrolled BEFORE React re-rendered (smooth scroll plus
@@ -416,7 +454,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       if (!validServiceDate(value) || value < minDate) return `Choose a valid date on or after ${fmtDate(minDate)}.`;
       return "";
     }
-    if (isLargeHome && !value.trim()) return "";
+    if (offer || (isLargeHome && !value.trim())) return "";
     const digits = value.replace(/\D/g, "");
     return digits.length === 10 || (digits.length === 11 && digits.startsWith("1")) ? "" : "Enter a 10-digit US phone number.";
   };
@@ -433,6 +471,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       const msg = fieldError(f, booking[f]);
       if (msg) errs[f] = msg;
     });
+    if (collectDetails) return errs;
     if (!booking.photoConsent) errs.photoConsent = "Please agree to photos for your private report.";
     if (!booking.termsConsent) errs.termsConsent = "Please agree to the Terms of Service and Privacy Policy.";
     return errs;
@@ -485,9 +524,19 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   const serviceAndFrequency = `${SERVICE_LABEL_CALC[service]} · ${isRecurring ? FREQUENCY_LABEL.every2weeks : FREQUENCY_LABEL.onetime}`;
   const homeSummary = `${bedrooms} bedroom${bedrooms === 1 ? "" : "s"} · ${fullBaths} full bathroom${fullBaths === 1 ? "" : "s"}${halfBaths > 0 ? ` · ${halfBaths} half bathroom${halfBaths === 1 ? "" : "s"}` : ""}`;
 
+  const editDetails = () => {
+    card?.show(false);
+    setBooking(b => ({ ...b, photoConsent: false, termsConsent: false }));
+    setSubmitError("");
+    setBookingErrors({});
+  };
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitLock.current) return;
+    if (offer && (offer.exp <= Date.now() || (!collectDetails && offer.has_promo && (!offer.promo_code || !offer.promo_amount_cents)))) {
+      setSubmitError("Reopen your private link or ask Gatehouse for a new quote.");
+      return;
+    }
     if (!canProceed) {
       toast({
         title: "Enter a ZIP in our service area",
@@ -501,7 +550,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     const errs = validateBooking();
     setBookingErrors(errs);
     if (Object.keys(errs).length) {
-      trackFunnel("gh_form_error", { form_type: "quote", error_stage: "validation" });
+      if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "validation" });
       // A stale submit error from an earlier attempt must not linger
       // next to the inline error shown for this attempt.
       setSubmitError(Object.values(errs)[0]);
@@ -515,11 +564,16 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       }
       return;
     }
+    if (collectDetails) {
+      setSubmitError("");
+      card?.show(true);
+      return;
+    }
     submitLock.current = true;
     setIsSubmitting(true);
     try {
       const included = ADDONS_INCLUDED_IN[service];
-      const addonList = [
+      const addonList = offer ? extrasSummary : [
         insideOven && !included.includes("insideOven") ? ADDONS.insideOven.label : "",
         insideFridge && !included.includes("insideFridge") ? ADDONS.insideFridge.label : "",
         insideCabinets && !included.includes("insideCabinets") ? ADDONS.insideCabinets.label : "",
@@ -530,12 +584,14 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         `${bedrooms} BR`,
         `${fullBaths} full BA`,
         ...(halfBaths > 0 ? [`${halfBaths} half BA`] : []),
-        tier ? `Tier ${tier}` : "",
+        !offer && tier ? `Tier ${tier}` : "",
         SERVICE_LABEL_CALC[service],
         service === "standard" ? FREQUENCY_LABEL[frequency] : "One-time",
         `Street address: ${fullAddress}`,
         zip ? `ZIP ${zip}` : "",
-        isLargeHome
+        offer && mainPrice !== null
+          ? `Agreed total ${fmt$(mainPrice)} (one visit)`
+          : isLargeHome
           ? "Custom quote requested — home has 6+ bedrooms or 6+ full bathrooms, no table price"
           : isRecurring && breakdown
             ? `First visit ${fmt$(breakdown.first_total)}, then ${fmt$(breakdown.recurring_total)} per visit, every other week`
@@ -548,6 +604,9 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       // sessionStorage so a retry — even after a page reload — reuses it and
       // the server reproduces the same booking instead of a duplicate. The id
       // rotates when the booking content changes or after a successful send.
+      // The server binds all retries of a private quote to its signed ID.
+      // Keep invitation details out of the ordinary draft and retry cache.
+      if (offer && !requestRef.current) requestRef.current = { id: crypto.randomUUID(), time: new Date().toISOString() };
       if (!requestRef.current) {
         let id: string | null = null;
         try {
@@ -578,7 +637,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         request_id: requestRef.current.id,
         website: booking.website,
         name: booking.name.trim(),
-        phone: booking.phone.trim(),
+        ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : { phone: booking.phone.trim() }),
         email: booking.email.trim(),
         service: SERVICE_LABEL_CALC[service],
         date: booking.date,
@@ -599,16 +658,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         // price is never trusted for the signed booking token.
         frequency: isRecurring ? "every2weeks" : "onetime",
         service_key: service,
+        ...(!isLargeHome && visitPriority ? { visit_priority: visitPriority } : {}),
         addons: { insideOven, insideFridge, insideCabinets, interiorWindows, pets },
         recurring: isRecurring && breakdown ? String(breakdown.recurring_total) : "",
         test_token: testMode ? testToken : undefined,
         test_price_window: globalCut,
         source: "quote",
-        attribution: campaignAttribution(),
+        attribution: offer ? undefined : campaignAttribution(),
         terms_consent: booking.termsConsent,
         terms_version: RECLEAN_TERMS_VERSION,
         photo_consent: booking.photoConsent,
-        sms_consent: showSmsChoice && smsConsent,
+        sms_consent: offer ? undefined : showSmsChoice && smsConsent,
         sms_version: showSmsChoice ? smsDisclosure.version : undefined,
       };
       setSubmitError("");
@@ -626,6 +686,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             if (key in refs) fieldErrs[key] = v;
             else other.push(v);
           }
+          if (card?.active && Object.keys(fieldErrs).some(field => field !== "photoConsent" && field !== "termsConsent")) editDetails();
           setBookingErrors((p) => ({ ...p, ...fieldErrs }));
           setSubmitError([...Object.values(fieldErrs), ...other].join(" ") || "Please review your details and try again.");
           const first = Object.keys(fieldErrs)[0] as keyof typeof refs | undefined;
@@ -636,13 +697,15 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
       }
       if (!data?.ok) throw new Error("Booking request failed");
       // Booking accepted: the next booking in this tab gets a fresh request_id.
-      try {
-        sessionStorage.removeItem("gh_request_id");
-        sessionStorage.removeItem("gh_request_sig");
-        if (draftKey) sessionStorage.removeItem(draftKey);
-      } catch { /* Storage may be disabled. */ }
+      if (!offer) {
+        try {
+          sessionStorage.removeItem("gh_request_id");
+          sessionStorage.removeItem("gh_request_sig");
+          if (draftKey) sessionStorage.removeItem(draftKey);
+        } catch { /* Storage may be disabled. */ }
+      }
       requestRef.current = null;
-      if (data.created === true && !data.duplicate) {
+      if (!offer && data.created === true && !data.duplicate) {
         trackFunnel("gh_lead_submit", { form_type: "quote", service_type: service, frequency: isRecurring ? "every2weeks" : "onetime" }, payload.request_id);
       }
       // Recap shown on /thank-you: price, date, arrival window, current
@@ -658,6 +721,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         ? serverRecurring
         : isRecurring && breakdown ? breakdown.recurring_total : null;
       const serverPriceChanged = Number.isFinite(serverFirst) && mainPrice !== null && serverFirst !== mainPrice;
+      if (offer && !data.duplicate && (data.needs_custom_quote || !data.bt || !Number.isFinite(serverFirst) || serverPriceChanged)) {
+        setSubmitError("We couldn’t verify the quoted total for the card step. Reply to your quote email so we can check your request.");
+        return;
+      }
       const recapPrice =
         service === "standard" && breakdown
           ? isRecurring
@@ -675,6 +742,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         bt: data.duplicate || data.needs_custom_quote ? undefined : data.bt,
         recap: {
           price: recapPrice,
+          ...(offer?.promo_amount_cents && !data.duplicate ? { originalCents: offer.amount_cents } : {}),
           email: booking.email.trim(),
           date: booking.date,
           status: "Request received — not confirmed yet",
@@ -703,11 +771,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
         },
         submission,
       };
-      navigate(location.pathname + location.search, { replace: true, state: { quoteReceipt } });
-      navigate("/thank-you", { state: { ...submission, justSubmitted: true } });
+      navigate(offer ? location.pathname : location.pathname + location.search, { replace: true, state: { quoteReceipt } });
+      navigate("/thank-you", { state: { ...submission, justSubmitted: true, ...(card?.active && offer?.promo_amount_cents ? { autostartCard: true } : {}) } });
     } catch (err) {
       console.error("Quote booking error");
-      trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
+      if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
       setSubmitError("We couldn’t confirm whether your request was received. Try again with the same details — this won’t create a second request. For help, email hello@gatehousehomecleaning.com.");
     } finally {
       submitLock.current = false;
@@ -719,7 +787,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
     "w-full px-4 py-3 rounded-lg border border-border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring";
   const addonNote = isRecurring ? "(every visit)" : "(this visit)";
   // Human-readable add-on summary for the price block, e.g. "Inside oven +$35 (every visit)".
-  const priceBlockAddons = [
+  const priceBlockAddons = offer ? [] : [
     insideOven && !includedAddons.includes("insideOven") ? `Inside oven +${fmt$(dispPrice(ADDONS.insideOven.price))} ${addonNote}` : "",
     insideFridge && !includedAddons.includes("insideFridge") ? `Inside fridge +${fmt$(dispPrice(ADDONS.insideFridge.price))} ${addonNote}` : "",
     insideCabinets && !includedAddons.includes("insideCabinets") ? `Inside cabinets +${fmt$(dispPrice(ADDONS.insideCabinets.price))} ${addonNote}` : "",
@@ -734,45 +802,40 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
   ) : null;
 
   return (
-    <div className="page-shell readable-flow">
-      <SEO
+    <div className={offer ? "readable-flow" : "page-shell readable-flow"}>
+      {!offer && <SEO
         title="See Your Cleaning Price | Gatehouse"
         description="See your cleaning price online before sharing your contact details, then request a visit."
         url="https://gatehousehomecleaning.com/quote"
-      />
-      <section className={`${step === 1 ? "py-3 sm:py-4" : "py-4"} md:py-6 bg-warm-gradient`}>
-        <div className="container max-w-3xl text-center">
-          <h1 id="quote-step-1-heading" tabIndex={-1} className={`font-heading text-3xl md:text-[44px] font-bold ${step === 1 ? "mb-2 sm:mb-3" : "mb-3"} scroll-mt-24 outline-none`}>
-            {step === 1 ? "See your cleaning price" : "Request a visit"}
-          </h1>
-          <p className={`text-muted-foreground ${step === 1 ? "text-base sm:text-lg" : "text-lg"}`}>
-            {step === 1
-              ? "No email or card needed to see your price."
-              : "Choose your preferred date. We’ll confirm availability by email."}
-          </p>
-          <div className={`${step === 1 ? "mt-3 sm:mt-5" : "mt-5"} max-w-md mx-auto`}>
-            <p className="text-center text-sm font-semibold" aria-current="step">
-              Step {step} of 2 · {step === 1 ? "Your home & price" : "Your visit"}
-            </p>
-            <div
-              className="mt-2 flex gap-1.5"
-              role="progressbar"
-              aria-valuemin={1}
-              aria-valuemax={2}
-              aria-valuenow={step}
-              aria-label="Booking progress"
-            >
-              {[1, 2].map((n) => (
-                <span key={n} className={`h-1.5 flex-1 rounded-full ${n <= step ? "bg-primary" : "bg-border"}`} aria-hidden="true" />
-              ))}
+      />}
+      <section className={`container pb-8 pt-3 sm:pt-6 ${step === 2 ? "max-w-6xl" : "max-w-4xl"}`}>
+        <div className="mb-3 sm:mb-4">
+          {card?.active ? <div className="mx-auto max-w-xl break-words">
+            <p className="font-medium">{fmtDate(booking.date)} · {fullAddress}</p>
+            <p>{booking.name} · {booking.email}</p>
+            <Button variant="link" type="button" disabled={isSubmitting} className="min-h-11 px-0" onClick={editDetails}>Edit visit details</Button>
+          </div> : offer ? <>
+            <h2 className="font-heading text-2xl font-bold text-sage-foreground">Request your visit</h2>
+            <p className="mt-1 text-base">We’ll confirm the date and arrival window by email. On the day of the visit, please reply by email to confirm access before the cleaners leave for your home.</p>
+          </> : <>
+          <div className="flex items-center gap-3 text-sm font-semibold text-muted-foreground">
+            <span aria-current="step">Step {step} of 2</span>
+            <div className="flex w-20 gap-1" role="progressbar" aria-valuemin={1} aria-valuemax={2}
+              aria-valuenow={step} aria-label="Booking progress">
+              {[1, 2].map(n => <span key={n} aria-hidden="true"
+                className={`h-1.5 flex-1 rounded-full ${n <= step ? "bg-primary" : "bg-border"}`} />)}
             </div>
+            {step === 2 && <Button variant="link" type="button" className="ml-auto min-h-11 px-0" disabled={isSubmitting} onClick={backToPrice}>Back to price</Button>}
           </div>
+          <h1 id={`quote-step-${step}-heading`} tabIndex={-1} className="mt-1 font-heading text-3xl font-bold text-sage-foreground sm:text-4xl scroll-mt-24 outline-none">
+            {step === 1 ? "See your cleaning price" : "Your visit"}
+          </h1>
+          <p className="mt-1 text-base text-muted-foreground">
+            {step === 1 ? "No email or card needed to see your price." : "Request a date. We’ll confirm availability by email and agree on an arrival window with you."}
+          </p>
+          </>}
         </div>
-      </section>
-
-      <section className="pt-2 pb-12 md:pt-4 md:pb-16">
-        <div className="container max-w-3xl">
-          <div className={`bg-card rounded-2xl ${step === 1 ? "p-4" : "p-6"} sm:p-8 md:p-10 shadow-warm-lg`}>
+        <div className="rounded-2xl border border-border bg-card p-3 sm:p-5 md:p-6 lg:p-7">
             {testMode && (
               <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">
                 Test booking: prices on this page are reduced for a payment test.
@@ -785,10 +848,18 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
             )}
 
             {step === 1 && (<>
+            {repeatVisit && (
+              <p className="mb-4 rounded-lg border border-border bg-sage/10 p-3 text-sm" role="status">
+                {repeatVisit.bedrooms && repeatVisit.service
+                  ? "We filled in your previous room counts and cleaning type. Check them and select any extras again."
+                  : "Check the room counts and cleaning type. Select any extras again."}
+                {" "}Enter your ZIP code to see current pricing.
+              </p>
+            )}
 
-            <div className="grid grid-cols-2 gap-3 sm:gap-5">
-              <div className="col-span-2">
-                <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code (service area check)</label>
+            <div className="grid grid-cols-2 items-end gap-x-3 gap-y-2 sm:grid-cols-4 sm:gap-x-4">
+              <div className="min-w-0">
+                <label htmlFor="q-zip" className="block text-sm font-medium mb-1.5">ZIP code<span className="sr-only"> (service area check)</span></label>
                 <input
                   id="q-zip"
                   type="text"
@@ -804,41 +875,52 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   placeholder="e.g. 30024"
                   aria-invalid={zipOutOfArea || !!step1ZipError}
                   aria-describedby="zip-msg"
-                  className={`w-full px-4 py-3 rounded-lg border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring ${
+                  className={`w-full px-2 py-2 sm:px-4 sm:py-3 rounded-lg border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring ${
                     zipOutOfArea ? "border-destructive" : "border-border"
                   }`}
                 />
-                <p id="zip-msg" className="mt-2 text-sm" role={zipOutOfArea || step1ZipError ? "alert" : undefined}>
-                  {step1ZipError && <span className="text-destructive">{step1ZipError}</span>}
-                  {!step1ZipError && zipPartial && <span className="text-muted-foreground">Enter a 5-digit ZIP code, e.g. 30518.</span>}
-                  {zipInArea && <span className="text-foreground">We clean homes in {zip}.</span>}
-                  {zipOutOfArea && (
-                    <span className="text-destructive">
-                      We don't serve this ZIP yet. We serve Sugar Hill, Suwanee, Buford, Duluth, Johns Creek, Alpharetta and Roswell. <a href="mailto:hello@gatehousehomecleaning.com" className="underline">Email us</a> and we’ll let you know when we expand to your area.
-                    </span>
-                  )}
-                </p>
               </div>
 
               <div className="min-w-0">
                 <label htmlFor="q-bed" className="block text-sm font-medium mb-1.5">Bedrooms</label>
-                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-bed" value={bedrooms} onChange={(e) => setBedrooms(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {BEDROOM_CHOICES.map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
               </div>
 
+              <p id="zip-msg" className="col-span-full text-sm empty:hidden sm:order-last" role={zipOutOfArea || step1ZipError ? "alert" : undefined}>
+                {step1ZipError && <span className="text-destructive">{step1ZipError}</span>}
+                {!step1ZipError && zipPartial && <span className="text-muted-foreground">Enter a 5-digit ZIP code, e.g. 30518.</span>}
+                {zipInArea && <span className="text-foreground">We clean homes in {zip}.</span>}
+                {zipOutOfArea && (
+                  <span className="text-destructive">
+                    We don't serve this ZIP yet. We serve Sugar Hill, Suwanee, Buford, Duluth, Johns Creek, Alpharetta and Roswell. <a href="mailto:hello@gatehousehomecleaning.com" className="underline">Email us</a> and we’ll let you know when we expand to your area.
+                  </span>
+                )}
+              </p>
+
               <div className="min-w-0">
                 <label htmlFor="q-fullba" className="block text-sm font-medium mb-1.5">Full bathrooms</label>
-                <select id="q-fullba" value={fullBaths} onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2`}>
+                <select id="q-fullba" value={fullBaths} aria-describedby="bath-help" onChange={(e) => setFullBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
                   {FULL_BATH_CHOICES.map((n) => (
                     <option key={n} value={n}>{n}</option>
                   ))}
                 </select>
               </div>
 
+              <div className="min-w-0">
+                <label htmlFor="q-halfba" className="block text-sm font-medium mb-1.5">Half bathrooms</label>
+                <select id="q-halfba" value={halfBaths} aria-describedby="bath-help" onChange={(e) => setHalfBaths(Number(e.target.value))} className={`${selectClass} max-sm:px-2 max-sm:py-2`}>
+                  {HALF_BATH_CHOICES.map((n) => <option key={n} value={n}>{n}</option>)}
+                </select>
+              </div>
             </div>
+            <p id="bath-help" className="mt-1 text-base leading-snug text-muted-foreground sm:mt-2">
+              <span>2½ baths? Pick 2 full and 1 half.</span>{" "}
+              <span>Half bathrooms don&apos;t change your price.</span>
+            </p>
             <details className="mt-3 rounded-lg border border-border px-3 sm:px-4">
               <summary className="min-h-11 cursor-pointer py-2.5 text-base font-semibold">
                 <span>{SERVICE_LABEL_CALC[service]}</span> <span className="ml-2 text-sm font-medium text-primary underline">Change cleaning type</span>
@@ -877,7 +959,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>
             </details>
             {service === "standard" && (
-              <fieldset className="mt-3 min-w-0 sm:mt-5">
+              <fieldset className="mt-3 min-w-0">
                 <legend className="mb-1.5 text-base font-semibold sm:mb-2">How often</legend>
                 <div className="grid grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] gap-2 sm:grid-cols-2 sm:gap-3">
                   {FREQUENCY_OPTIONS.map(({ key, label }) => (
@@ -903,96 +985,35 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </div>
               </fieldset>
             )}
-            {/* Result */}
-            {!zipOutOfArea && <div className="mt-3 rounded-xl border border-border bg-background p-3 text-center sm:mt-4 sm:p-6" role="region" aria-label="Your price" aria-live="polite">
-              {!zipInArea ? (
-                <p className="text-base text-foreground">Enter your ZIP code to see your price.</p>
-              ) : tier === null ? (
-                <>
-                  <p className="font-heading text-2xl font-bold text-primary">Request a custom quote</p>
-                  <p className="text-sm text-muted-foreground mt-2">Homes with 6+ bedrooms or 6+ full bathrooms get a custom quote.</p>
-                </>
-              ) : (
-                <>
-                  <p className="mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · Per visit</p>
-                  {service !== "standard" ? (
-                    // Deep and move-in/out: one total, oven/fridge/cabinets included.
-                    <>
-                      <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                        {fmt$(oneTimeTotal ?? 0)}
-                      </p>
-                    </>
-                  ) : breakdown ? (
-                    <div className="flex flex-col items-center gap-1">
-                      {isRecurring ? (
-                        <>
-                          <p className="font-heading text-2xl font-bold leading-tight text-primary sm:text-[2rem]">
-                            First visit: {fmt$(breakdown.first_total)}
-                          </p>
-                          <p className="text-lg font-semibold text-foreground sm:mt-2 sm:text-xl">
-                            Then {fmt$(breakdown.recurring_total)} per visit
-                          </p>
-                        </>
-                      ) : (
-                        <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
-                          {fmt$(breakdown.first_total)}
-                        </p>
-                      )}
-                    </div>
-                  ) : null}
-                </>
-              )}
-              {/* The cap notice belongs next to a shown capped price
-                  only (audit 17.11): before a ZIP is entered — or for
-                  an out-of-area ZIP — no price is shown, so the notice
-                  must not appear either. */}
-              {showPrice && priceBlockAddons.length > 0 && (
-                <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-sm text-muted-foreground">
-                  {priceBlockAddons.map((item) => <li key={item}>{item}</li>)}
-                </ul>
-              )}
-              {extrasResetNotice && isRecurring && <p className="mt-2 text-sm" role="status">Your one-time add-ons were removed. Choose any add-ons you want on every visit.</p>}
-              {showPrice && capNote}
-
-              {showPrice && <p className="mt-2 border-t border-border pt-2 text-lg font-bold text-sage-foreground sm:mt-4 sm:pt-3 sm:text-xl">Due today: $0</p>}
-              {zipInArea && <Button
-                type="button"
-                variant="hero"
-                size="xl"
-                onClick={goToStep2}
-                className="mt-2 w-full sm:mt-5 sm:w-auto"
-              >
-                {isLargeHome ? "Continue to custom quote" : "Choose a date"}
-              </Button>}
-              {showPrice && <p className="text-sm text-muted-foreground mt-3">Your price is locked in when you send your request.</p>}
-              {zipInArea && <p className="mt-2 text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>}
-            </div>}
-            {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
-            {includedAddons.length > 0 && (
-              <p className="mt-2 text-sm">Included in your price: inside the oven, fridge, and cabinets.</p>
+            {removedExtras && service === "standard" && (isRecurring || !extrasSummary) && (
+              <div className="mt-2 rounded-lg bg-sage/15 p-3 text-sm" role="status">
+                {isRecurring ? <>Your one-time add-ons were removed. Choose any add-ons you want on every visit. Previous selection: {removedExtras.label}.</>
+                  : !extrasSummary && <>
+                    <p>Previous one-time extras: {removedExtras.label}.</p>
+                    <button type="button" className="min-h-11 font-semibold underline" onClick={() => {
+                      const saved = removedExtras.selection;
+                      setInsideOven(saved.insideOven);
+                      setInsideFridge(saved.insideFridge);
+                      setInsideCabinets(saved.insideCabinets);
+                      setInteriorWindows(saved.interiorWindows);
+                      setPets(saved.pets);
+                      setRemovedExtras(null);
+                    }}>Restore one-time extras</button>
+                  </>}
+              </div>
             )}
-
             {/* Add-ons — collapsed by default so the price form stays short. */}
             <div className="mt-2">
               <button
                 type="button"
                 aria-expanded={extrasOpen}
                 onClick={() => setExtrasOpen((v) => !v)}
-                className="min-h-[44px] rounded-lg border border-border bg-background px-4 py-2 text-sm font-semibold text-foreground"
+                className="min-h-11 w-full py-2 text-left text-sm font-semibold text-primary"
               >
-                Add extras (optional) — {extrasAndBaths || "None selected"}
-                <span className="block text-left font-normal text-muted-foreground">Half bathrooms and add-ons</span>
+                <span aria-hidden="true" className="mr-2">{extrasOpen ? "−" : "+"}</span>
+                Add extras (optional)<span className={extrasSummary ? "font-normal text-foreground" : "sr-only"}> — {extrasSummary || "None selected"}</span>
               </button>
               {extrasOpen && (<div className="flex flex-col gap-3 mt-1">
-              <div>
-                <label htmlFor="q-halfba" className="block text-sm font-medium mb-1.5">Half bathrooms</label>
-                <select id="q-halfba" value={halfBaths} onChange={(e) => setHalfBaths(Number(e.target.value))} className={selectClass}>
-                  {HALF_BATH_CHOICES.map((n) => (
-                    <option key={n} value={n}>{n} {n === 1 ? "half bathroom" : "half bathrooms"}</option>
-                  ))}
-                </select>
-                <p className="mt-1.5 text-sm text-muted-foreground">Half bathrooms don&apos;t change your price.</p>
-              </div>
                 {!includedAddons.includes("insideOven") && (
                   <label htmlFor="q-addon-oven" className="flex min-h-[44px] items-center gap-2 py-1 text-sm">
                     <input id="q-addon-oven" type="checkbox" className="h-5 w-5" checked={insideOven} onChange={(e) => setInsideOven(e.target.checked)} />
@@ -1036,6 +1057,94 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               </div>)}
             </div>
 
+            {/* Result */}
+            {!zipOutOfArea && <div ref={pricePanel} tabIndex={-1} className="mt-1 rounded-xl bg-background p-3 text-center sm:p-5" role="region" aria-label="Your price" aria-live="polite">
+              <div className={zipInArea ? "grid items-center gap-2 sm:grid-cols-2 sm:gap-x-6 sm:text-left" : ""}>
+                <div>
+                  <div className={showPrice && !isRecurring ? "max-sm:grid max-sm:grid-cols-2 max-sm:items-center" : ""}>
+                    {!zipInArea ? (
+                      <p className="text-base text-foreground">Enter your ZIP code to see your price.</p>
+                    ) : tier === null ? (
+                      <>
+                        <p className="font-heading text-2xl font-bold text-primary">Request a custom quote</p>
+                        <p className="text-sm text-muted-foreground mt-2">Homes with 6+ bedrooms or 6+ full bathrooms get a custom quote.</p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="col-span-2 mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · Per visit</p>
+                        {service !== "standard" ? (
+                          // Deep and move-in/out: one total, oven/fridge/cabinets included.
+                          <>
+                            <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
+                              {fmt$(oneTimeTotal ?? 0)}
+                            </p>
+                          </>
+                        ) : breakdown ? (
+                          <div className="flex flex-col items-center gap-1 sm:items-start">
+                            {isRecurring ? (
+                              <>
+                                <p className="font-heading text-2xl font-bold leading-tight text-primary sm:text-[2rem]">
+                                  First visit: {fmt$(breakdown.first_total)}
+                                </p>
+                                <p className="text-lg font-semibold text-foreground sm:mt-2 sm:text-xl">
+                                  Then {fmt$(breakdown.recurring_total)} per visit
+                                </p>
+                              </>
+                            ) : (
+                              <p className="font-heading text-3xl sm:text-4xl font-bold text-primary">
+                                {fmt$(breakdown.first_total)}
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
+                    {showPrice && <p className="mt-1 text-base font-semibold text-sage-foreground">Due today: $0</p>}
+                  </div>
+                  {/* The cap notice belongs next to a shown capped price
+                      only (audit 17.11): before a ZIP is entered — or for
+                      an out-of-area ZIP — no price is shown, so the notice
+                      must not appear either. */}
+                  {showPrice && priceBlockAddons.length > 0 && (
+                    <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-sm text-muted-foreground">
+                      {priceBlockAddons.map((item) => <li key={item}>{item}</li>)}
+                    </ul>
+                  )}
+
+                  {showPrice && capNote}
+              {alternative && (
+                <div className="mt-3 rounded-xl bg-sage/20 px-3 pt-3 text-left text-sage-foreground">
+                  <p className="font-semibold">You could save {fmt$(alternative.saving)}</p>
+                  <p className="mt-1 text-sm">
+                    {alternative.service === "deep" ? "Deep cleaning" : "Standard with all three extras"} costs {fmt$(alternative.price)} for this visit, including the inside of the oven, fridge and cabinets.
+                  </p>
+                  <button type="button" onClick={switchPackage} className="min-h-11 text-left font-semibold underline underline-offset-4">
+                    {alternative.service === "deep" ? "Switch to Deep Clean" : "Switch to Standard + extras"}
+                  </button>
+                </div>
+              )}
+
+                </div>
+                {zipInArea && <div>
+                  <Button
+                    type="button"
+                    variant="hero"
+                    size="xl"
+                    onClick={goToStep2}
+                    className="w-full whitespace-normal px-3"
+                  >
+                    {isLargeHome ? "Continue to custom quote" : "Choose a date"}
+                  </Button>
+                  <p className="mt-2 text-center text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
+                </div>}
+              </div>
+              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">Your price is locked in when you send your request.</p>}
+            </div>}
+            {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
+            {includedAddons.length > 0 && (
+              <p className="mt-2 text-sm">Included in your price: inside the oven, fridge, and cabinets.</p>
+            )}
+
             </>)}
 
              {/* BOOKING REQUEST STEP */}
@@ -1043,13 +1152,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
               id="booking-request"
               onSubmit={handleBookingSubmit}
               noValidate
-               className="mt-2 scroll-mt-16 pb-20 md:scroll-mt-28 md:pb-0"
+              className="scroll-mt-24"
             >
-              {step === 2 && (<fieldset disabled={isSubmitting} className="min-w-0">
-                <h2 id="quote-step-2-heading" tabIndex={-1} className="font-heading text-2xl font-bold mb-2 scroll-mt-24 outline-none">Your visit</h2>
-              <p className="text-sm text-muted-foreground mb-2">Fields marked * are required.</p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <div className="min-w-0">
+              {step === 2 && !waitingForCode && (<fieldset disabled={isSubmitting} className="min-w-0">
+              <div className="grid min-w-0 grid-cols-1 items-start gap-y-4 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.58fr)] lg:gap-x-10">
+              <div className="min-w-0">
+              {!card?.active && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-3">
+                <div className="text-sm text-muted-foreground sm:col-start-2 sm:row-start-1 sm:self-center">
+                  {!isLargeHome && <p className="font-medium text-foreground">Next, save or choose a card with Stripe. <strong className="text-sage-foreground">$0 charged today</strong></p>}
+                  <p className="mt-1">* Required</p>
+                </div>
+                <div className="min-w-0 sm:col-start-1 sm:row-start-1">
                   <label htmlFor="b-date" className="block text-sm font-medium mb-1.5">Preferred date *</label>
                   <input
                     id="b-date" name="date" type="date" lang="en-US" min={minDate} ref={refs.date}
@@ -1063,8 +1176,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
                 </div>
-                <h3 className="font-heading text-base font-bold md:col-span-2">Contact details</h3>
-                <div>
+                <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Contact details</h2>
+                <div className="sm:col-span-2">
                   <label htmlFor="b-name" className="block text-sm font-medium mb-1.5">Your name *</label>
                   <input
                     id="b-name" name="name" type="text" ref={refs.name} required autoComplete="name"
@@ -1077,20 +1190,21 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   />
                   {bookingErrors.name && <p id="b-name-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.name}</p>}
                 </div>
-                <div>
+                <div className={offer ? "sm:col-span-2" : undefined}>
                   <label htmlFor="b-email" className="block text-sm font-medium mb-1.5">Email *</label>
                   <input
                     id="b-email" name="email" type="email" ref={refs.email} required autoComplete="email"
                     value={booking.email} onChange={handleBookingChange} onBlur={handleBookingBlur}
                     aria-required="true"
                     aria-invalid={!!bookingErrors.email}
-                    aria-describedby={bookingErrors.email ? "b-email-error" : undefined}
+                    aria-describedby={bookingErrors.email ? "b-email-error" : offer ? "b-email-hint" : undefined}
                     placeholder="you@example.com"
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
+                  {offer && <p className="mt-1.5 text-sm text-muted-foreground" id="b-email-hint">Use the email address that received your private quote.</p>}
                   {bookingErrors.email && <p id="b-email-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.email}</p>}
                 </div>
-                <div>
+                {!offer && <div>
                   <label htmlFor="b-phone" className="block text-sm font-medium mb-1.5">{isLargeHome ? "Phone (optional)" : "Phone *"}</label>
                   <input
                     id="b-phone" name="phone" type="tel" ref={refs.phone} required={!isLargeHome} autoComplete="tel"
@@ -1102,10 +1216,10 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     className="w-full px-4 py-3 rounded-lg border border-input bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                   {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
-                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Entering your number doesn’t sign you up for texts."}</p>
-                </div>
-                <h3 className="font-heading text-base font-bold mb-2 md:col-span-2">Your home address</h3>
-                <div>
+                  <p id="b-phone-hint" className="mt-1.5 text-sm text-muted-foreground">{isLargeHome ? "We’ll email your custom quote. This form doesn’t sign you up for texts." : "Your cleaner will call to confirm access. Texts are optional."}</p>
+                </div>}
+                <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Your home address</h2>
+                <div className="sm:col-span-2">
                   <label htmlFor="b-address" className="block text-sm font-medium mb-1.5">Street address *</label>
                   <input
                     id="b-address" name="address" type="text" ref={refs.address} required autoComplete="street-address" maxLength={200}
@@ -1116,7 +1230,7 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                   />
                   {bookingErrors.address && <p id="b-address-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.address}</p>}
                 </div>
-                <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div className="sm:col-span-2 grid grid-cols-[minmax(0,1fr)_5rem] gap-3 sm:grid-cols-[minmax(0,1fr)_6rem_minmax(0,1fr)] sm:gap-5">
                   <div>
                     <label htmlFor="b-city" className="block text-sm font-medium mb-1.5">City *</label>
                     <input
@@ -1139,8 +1253,8 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                     {bookingErrors.state && <p id="b-state-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.state}</p>}
                   </div>
-                  <details className="rounded-lg">
-                    <summary className="cursor-pointer text-sm font-medium text-foreground min-h-[44px] flex items-center">Apartment / unit (optional)</summary>
+                  <details className="col-span-2 sm:col-span-1 sm:self-end" open={!!booking.apt || undefined}>
+                    <summary className="cursor-pointer py-2 text-sm font-medium text-primary min-h-[44px] underline">Apartment / unit (optional)</summary>
                     <input
                       id="b-apt" name="apt" type="text" autoComplete="address-line2" aria-label="Apartment / unit (optional)"
                       value={booking.apt} onChange={handleBookingChange}
@@ -1149,9 +1263,21 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                   </details>
                 </div>
-                <p className="text-sm text-muted-foreground md:col-span-2">Add access, parking, and other instructions on your private visit page after confirmation.</p>
-              </div>
-              <h3 className="mt-5 font-heading text-base font-bold mb-2">Your private photo report</h3>
+                {!isLargeHome && (
+                  <div className="min-w-0 sm:col-span-2">
+                    <label htmlFor="b-priority" className="mb-1.5 block text-base font-medium">What matters most to you? (optional)</label>
+                    <select id="b-priority" value={visitPriority ?? ""} onChange={e => setVisitPriority(readPriority(e.target.value))}
+                      aria-describedby="priority-hint" className="w-full min-h-12 rounded-lg border border-input bg-background px-3 py-2 text-base focus-visible:ring-2 focus-visible:ring-ring">
+                      <option value="">No special preference</option>
+                      {visitPriorities.map(key => <option key={key} value={key}>{priorityNames[key]}</option>)}
+                    </select>
+                    <p id="priority-hint" className="mt-1.5 text-sm text-muted-foreground">Your cleaner will double-check this area for this visit. Same checklist, same price.</p>
+                  </div>
+                )}
+                <p className="text-sm text-muted-foreground sm:col-span-2">Add entry, parking and pet details on your private visit page after confirmation.</p>
+              </div>}
+              {!collectDetails && <>
+              <h2 className="mt-4 border-t border-border pt-3 font-heading text-xl font-bold mb-2">Your private photo report</h2>
               <p className="mb-3 text-sm">You can exclude rooms from photos on your visit page before cleaning.</p>
               <div className="flex items-start gap-3">
                 <input
@@ -1165,17 +1291,17 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
 
                 </label>
               </div>
-              <details className="mt-3 mb-5"><summary className="min-h-[44px] cursor-pointer text-base font-semibold">Photo privacy &amp; rooms to skip</summary><p className="mt-2 text-base leading-relaxed">{PHOTO_CONSENT_SUB}</p></details>
+              <details className="mt-1"><summary className="min-h-11 cursor-pointer py-2 text-base font-semibold text-primary underline underline-offset-4">Photo privacy &amp; rooms to skip</summary><p className="mt-2 text-base leading-relaxed">{PHOTO_CONSENT_SUB}</p></details>
               {bookingErrors.photoConsent && <p id="b-photo-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.photoConsent}</p>}
               <div hidden aria-hidden="true"><label htmlFor="b-website">Leave this empty</label><input id="b-website" name="website" tabIndex={-1} autoComplete="off" value={booking.website} onChange={handleBookingChange} /></div>
               {isLargeHome ? <p className="mt-4 text-base">We’ll email your custom price. You can review it before saving a card or confirming a visit.</p> : (
-                <div className="mt-5 text-sm leading-relaxed">
-                  <h3 className="font-heading text-base font-bold">When you pay</h3>
-                  <p>After cleaning, you have 24 hours to approve your report or report an issue. If you don’t approve or report an issue, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
+                <div className="mt-2 border-t border-border pt-3 text-base leading-snug">
+                  <h2 className="mb-2 font-heading text-xl font-bold">When you pay</h2>
+                  <p>After we send your photo report, you have 24 hours to approve your report or report an issue. If you do neither, your card may be charged at the <strong>next scheduled billing time</strong> after that window. If you report an issue in time, payment requires your approval.</p>
                 </div>
               )}
-              <p className="mt-4 text-base leading-relaxed">{CANCELLATION_POLICY_SUMMARY}</p>
-              <div className="mt-4 flex items-start gap-3">
+              <p className="mt-2 text-base font-medium leading-snug text-sage-foreground">{CANCELLATION_POLICY_SUMMARY}</p>
+              <div className="mt-3 flex items-start gap-3">
                 <input
                   id="b-terms" name="termsConsent" type="checkbox" required ref={refs.termsConsent}
                   checked={booking.termsConsent} onChange={handleBookingChange}
@@ -1190,23 +1316,11 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                 </label>
               </div>
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
-              <p className="mt-2 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
-              <div className="mt-6 rounded-xl border border-border bg-background p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="font-heading text-lg font-bold">Your request</h3>
-                  <Button variant="link" type="button" className="min-h-[44px]" onClick={backToPrice}>Back to price</Button>
-                </div>
-                <p className="text-sm">{serviceAndFrequency}</p>
-                <p className="text-sm">{homeSummary} · ZIP {zip}</p>
-                {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-1 space-y-1 text-sm">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
-                <p className="mt-2 text-sm">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : "Choose an available date above"}</strong></p>
-                <p className="mt-2 text-lg"><strong>Your price:</strong> {reviewPrice}</p>
-                {capNote}
-                <p className="mt-1 font-semibold">$0 charged today</p>
-              </div>
+              <p className="mt-1.5 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
               {showSmsChoice && (
-                <div className="mt-5">
-                  <p className="mb-2 text-sm font-medium">{import.meta.env.VITE_QUO_QUOTE_ACTIVE ? "We’ll email you about this request. You can also opt in to text updates for this visit." : "We’ll email you about this request. Text updates aren’t available yet."}</p>
+                <section aria-labelledby="sms-heading" className="mt-4 border-t border-border pt-3">
+                  <h2 id="sms-heading" className="mb-2 font-heading text-xl font-bold">Text updates <span className="font-body text-base font-normal text-muted-foreground">(optional)</span></h2>
+                  {!import.meta.env.VITE_QUO_QUOTE_ACTIVE && <p className="mb-2 text-sm">We’ll email you about this request. Text updates aren’t available yet.</p>}
                   <label htmlFor="b-sms" className="flex cursor-pointer items-start gap-3 text-base leading-snug">
                     <input
                       id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
@@ -1215,28 +1329,51 @@ const QuoteForm = ({ draftKey }: { draftKey: string | null }) => {
                     />
                     <span>{smsDisclosure.label}</span>
                   </label>
-                  <p id="b-sms-details" className="mt-2 pl-8 text-sm leading-relaxed text-muted-foreground">
+                  <p id="b-sms-details" className="mt-1.5 text-base leading-snug text-muted-foreground sm:pl-8">
                     {smsDisclosure.details}{" "}
                     <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.privacy}</a>
                     {" "}and{" "}
                     <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.terms}</a>.
                   </p>
-                </div>
+                </section>
               )}
-              <div className="mt-4">
+              </>}
+              </div>
+              <aside aria-labelledby="request-heading" className="min-w-0 rounded-xl border border-border bg-background p-3 sm:p-5 lg:sticky lg:top-28 lg:col-start-2 lg:row-start-1 lg:row-span-2">
+                <div className="mb-2">
+                  <h2 id="request-heading" className="font-heading text-xl font-bold lg:text-2xl">Your request</h2>
+                </div>
+                <div className="grid gap-x-5 gap-y-2 sm:grid-cols-[1fr_auto] sm:items-start lg:grid-cols-1">
+                  <div className="min-w-0">
+                    <p className="text-base font-semibold">{serviceAndFrequency}</p>
+                    <p className="text-base leading-snug">{homeSummary} · ZIP {zip}</p>
+                    {!isLargeHome && visitPriority && <p className="mt-1">Your priority: <strong>{priorityNames[visitPriority]}</strong></p>}
+                    {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-base leading-snug">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
+                    <p className="mt-1 text-base leading-snug">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="min-h-11 text-left underline" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
+                  </div>
+                  <div className="border-t border-border pt-2 sm:max-lg:max-w-[15rem] sm:max-lg:border-l sm:max-lg:border-t-0 sm:max-lg:pl-4 sm:max-lg:pt-0">
+                    {offer?.promo_amount_cents && <p className="mb-1 text-sm">Quoted {fmt$(offer.amount_cents / 100)} · Promo applied · {fmt$((offer.amount_cents - offer.promo_amount_cents) / 100)} off</p>}
+                    {collectDetails && !offer?.promo_amount_cents ? <p className="text-base font-semibold">Apply your promo code on the next screen before you save a card.</p> :
+                      <p className="text-lg leading-snug text-sage-foreground"><strong>Your price:</strong> {reviewPrice}</p>}
+                    {capNote}
+                  </div>
+                </div>
+              </aside>
+              <div className="min-w-0 lg:col-start-1 lg:row-start-2">
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting
                     ? "Sending..."
                     : !canProceed
                       ? "Enter a ZIP in our service area"
+                      : collectDetails ? "Continue to card" : card?.active ? "Send request & save card"
                       : isLargeHome ? "Request my custom quote" : "Send request"}
                 </Button>
-                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</p>}
+                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">{collectDetails ? "Nothing is sent yet. Review your final price first." : card?.active ? "Your request will be sent to Gatehouse. Save or choose a card securely. $0 charged today." : <>Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</>}</p>}
+                <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </div>
-              <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
+              </div>
               </fieldset>)}
             </form>
-          </div>
         </div>
       </section>
 

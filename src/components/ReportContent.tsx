@@ -1,3 +1,5 @@
+import { priorityNames, priorityRoom, type VisitPriority } from "../../api/_visit_priority";
+import { RoomResultCard } from "./RoomResultCard";
 import { roomResults, type ChecklistRoom } from "../../api/_room_report";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -17,6 +19,38 @@ import { fmtDateUS } from "@/lib/formatDate";
 // has a 44px Close button, closes on Escape or backdrop tap, locks
 // body scroll while open, and returns focus to the thumbnail that
 // opened it.
+
+const fmtDeadline = (iso: string): string => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+};
+
+export function ReviewNotice({ report, children }: {
+  report: { report_window_ends?: string | null; deadline?: string | null; review_elapsed?: boolean; charge_timer_blocked?: boolean; charge_timer_block_reason?: string | null };
+  children?: ReactNode;
+}) {
+  const blocked = Boolean(report.charge_timer_blocked || report.charge_timer_block_reason);
+  const end = report.report_window_ends ?? (!blocked ? report.deadline : null);
+  const date = !report.review_elapsed && end ? fmtDeadline(end) : "";
+  const automatic = !blocked && !report.review_elapsed && report.deadline && children;
+  if (!date && !automatic && report.charge_timer_block_reason !== "issue_ever") return null;
+  return (
+    <div className="mb-4 space-y-1 rounded-xl bg-sage/20 p-3 text-left">
+      {date && <p className="text-base text-sage-foreground">Review by <strong>{date}</strong> (Atlanta time).</p>}
+      {automatic && <p className="text-sm">{children}</p>}
+      {report.charge_timer_block_reason === "issue_ever" && <p className="text-sm font-medium">Automatic payment is disabled for this visit because an issue was reported.</p>}
+    </div>
+  );
+}
 
 export type ApprovalDateBlock = { date: string; reclean: boolean };
 
@@ -43,6 +77,7 @@ export type ReportPhotoItem = {
 };
 
 export type ReportChecklistData = {
+  visit_priority?: VisitPriority;
   rooms: ChecklistRoom[];
   problem_note?: string;
 };
@@ -219,13 +254,27 @@ export function ReportContent({
   photosExpired?: boolean;
   renderPhoto: (p: ReportPhotoItem, i: number, ctx: ReportPhotoNavContext) => ReactNode;
 }) {
-  const grouped = (photoItems ?? []).reduce<Record<string, ReportPhotoItem[]>>((acc, p) => {
+  const roomTargets = useRef(new Map<string, HTMLDivElement>());
+  // Use the same room order for the cards and the zoom viewer. Keep rooms
+  // without photos, photos without a matching checklist row and older reports.
+  const results = new Map<string, ChecklistRoom>();
+  const grouped = new Map<string, ReportPhotoItem[]>();
+  if (checklist?.rooms.some(r => r.result)) {
+    for (const room of checklist.rooms) {
+      results.set(room.name, room);
+      grouped.set(room.name, []);
+    }
+  }
+  for (const p of photoItems ?? []) {
     const key = p.room || "Your home";
-    (acc[key] = acc[key] ?? []).push(p);
-    return acc;
-  }, {});
-  const rooms = Object.entries(grouped);
-  const shown = new Set(rooms.map(([r]) => r.toLowerCase()));
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key)!.push(p);
+  }
+  const priority = checklist?.visit_priority;
+  const rooms = [...grouped.entries()];
+  if (priority) rooms.sort(([a], [b]) => Number(priorityRoom(priority, b)) - Number(priorityRoom(priority, a)));
+  const hasPhotos = rooms.some(([, items]) => items.length > 0);
+  const shown = new Set(rooms.filter(([, items]) => items.length).map(([r]) => r.toLowerCase()));
   const excluded = (excludedRooms ?? [])
     .map((r) => r.trim())
     .filter((r) => r && !shown.has(r.toLowerCase()));
@@ -235,6 +284,7 @@ export function ReportContent({
     room,
     items: [...items].sort((a, b) => (a.kind === "before" ? 0 : 1) - (b.kind === "before" ? 0 : 1)),
   }));
+  const needsReview = sortedRooms.filter(({ room }) => results.has(room) && results.get(room)?.result !== "complete");
   const flat: Array<{ p: ReportPhotoItem; room: string; alt: string }> = [];
   for (const { room, items } of sortedRooms) {
     for (const p of items) {
@@ -248,10 +298,10 @@ export function ReportContent({
     <>
       {photosExpired && (
         <p className="text-sm text-muted-foreground mb-3">
-          {rooms.length > 0 ? "Some report photos are" : "Report photos are"} no longer available because their 90-day access period has ended.
+          {hasPhotos ? "Some report photos are" : "Report photos are"} no longer available because their 90-day access period has ended.
         </p>
       )}
-      {rooms.length === 0 && !photosExpired && (
+      {!hasPhotos && !photosExpired && (
         <p className="text-sm text-muted-foreground mb-3">No photos are included in this report.</p>
       )}
       {excluded.length > 0 && (
@@ -262,10 +312,43 @@ export function ReportContent({
           </p>
         </div>
       )}
-      {sortedRooms.map(({ room, items }) => (
-        <div key={room} className="mb-4">
-          <h3 className="font-semibold mb-2">{room}</h3>
-          <div className="grid grid-cols-2 gap-2">
+      {priority && (
+        <div className="mb-3 rounded-xl bg-sage/20 px-4 py-3 text-sage-foreground">
+          <p className="font-semibold">Your priority: {priorityNames[priority]}</p>
+          <p className="mt-1 text-sm">Your cleaner reviewed this area. See the room results below for any missed work.</p>
+        </div>
+      )}
+      {results.size > 0 && (
+        <div className="mb-4 text-left">
+          <h3 className="mb-2 font-semibold">Room results</h3>
+          <div role="group" aria-label="Room overview" className={needsReview.length
+            ? "rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950"
+            : "rounded-xl bg-sage/30 px-3 py-2 text-sage-foreground"}>
+            <p className="font-semibold">{results.size - needsReview.length} of {results.size} {results.size === 1 ? "room" : "rooms"} marked complete</p>
+            {needsReview.length > 0 && (
+              <>
+                <p className="mt-1 text-sm">Review the rooms that weren’t marked complete.</p>
+                <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                  {needsReview.map(({ room }) => (
+                    <button key={room} type="button" className="min-h-11 max-w-full text-left font-medium underline underline-offset-4 [overflow-wrap:anywhere]"
+                      onClick={() => {
+                        const target = roomTargets.current.get(room);
+                        target?.focus({ preventScroll: true });
+                        target?.scrollIntoView({ block: "start" });
+                      }}>
+                      View {room}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+      {sortedRooms.map(({ room, items }) => {
+        const result = results.get(room);
+        const photos = items.length > 0 && (
+          <div className={`mt-3 grid gap-2 ${items.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
             {items.map((p, i) => {
               const sameStage = items.filter((x) => x.kind === p.kind);
               const n = sameStage.indexOf(p) + 1;
@@ -282,9 +365,26 @@ export function ReportContent({
               );
             })}
           </div>
-        </div>
-      ))}
-      {checklist && <ReportChecklistView checklist={checklist} />}
+        );
+        return (
+          <div key={room} ref={el => {
+            if (el) roomTargets.current.set(room, el);
+            else roomTargets.current.delete(room);
+          }} tabIndex={-1} className="mb-4 scroll-mt-28 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+            {result ? (
+              <RoomResultCard room={result}>
+                {photos}
+              </RoomResultCard>
+            ) : (
+              <>
+                <h3 className="mb-2 font-semibold">{room}</h3>
+                {photos}
+              </>
+            )}
+          </div>
+        );
+      })}
+      {checklist && !results.size && <ReportChecklistView checklist={checklist} />}
     </>
   );
 }

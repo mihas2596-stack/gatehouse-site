@@ -1,21 +1,24 @@
+import { jobDispatch } from "./_job_response.js";
 import { loadQuoNotices } from "./_quo_owner.js";
-import type { Checklist } from "./_room_report.js";
-// Owner view API — read-only lists over the visit database.
+import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
+import { awaitingEmail, createInvitation, emailAccessStamp } from "./_invitation.js";
+import { todayInNewYork } from "./_visit_date.js";
+import { dbUpdateCount, logEvent } from "./_db.js";
+// Owner visit lists, private quote invitations and email access confirmation.
 //   GET /api/owner?view=list              → latest visits + photo counts
 //   GET /api/owner?view=detail&visit_id=  → one visit: photos (signed URLs),
 //                                           checklist, event history
 //   GET /api/owner?view=roster            → the cleaner directory
-// Auth: ADMIN_TOKEN (Bearer), same as booking-action. All WRITE actions
-// stay in booking-action (confirm, set_cleaner, cleaner_link,
-// return_report, send_report, charge) — this endpoint never mutates.
+// Auth: ADMIN_TOKEN (Bearer) or an owner session for both GET and POST.
 
 import { dbConfigured, dbConfig, dbSelectStrict, storageSignDownload } from "./_db.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { isAllowedOrigin } from "./_origin.js";
+import { freeCancellation } from "../src/config/cancellation.js";
 import { cancellationForVisit } from "./visit.js";
 import { paymentBasis } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
-import { decryptEntrySecret, loadAccess } from "./_visit_access.js";
+import { decryptEntrySecret, loadAccess, entryIsSettled, type AccessRow } from "./_visit_access.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
@@ -73,6 +76,7 @@ function openedAtForIssuance(
 }
 
 type Req = {
+  body?: Record<string, unknown>;
   method?: string;
   headers: Record<string, string | string[] | undefined>;
   query?: Record<string, string | string[] | undefined>;
@@ -90,7 +94,7 @@ const ALLOWED_ORIGINS = [
   "http://localhost:8080",
 ];
 
-type VisitRow = Record<string, unknown> & { id: string };
+type VisitRow = Record<string, unknown> & { id: string } & Parameters<typeof awaitingEmail>[0];
 
 
 // Annotate a visit row for the owner UI: never leak the token hash, and
@@ -106,7 +110,7 @@ function annotateVisit(
   // details live only in gh_visit_access (the detail view's `entry`
   // object), and the old column must not keep travelling in
   // list/detail payloads as a second, unencrypted channel.
-  const { cleaner_token_hash, cleaner_link_version, cleaner_link_issuance, access_notes: _legacyAccessNotes, ...rest } = v as Record<string, unknown> & {
+  const { cleaner_token_hash, cleaner_link_version, cleaner_link_issuance, access_notes: _legacyAccessNotes, job_response: _privateReply, ...rest } = v as Record<string, unknown> & {
     cleaner_token_hash?: unknown;
     cleaner_link_version?: unknown;
     cleaner_link_issuance?: unknown;
@@ -120,6 +124,7 @@ function annotateVisit(
   );
   return {
     ...rest,
+    dispatch: jobDispatch(v),
     ...(v.checklist ? { checklist: { ...(v.checklist as Checklist), delivery: undefined, previous_report: undefined } } : {}),
     cleaner_concern_open: (v.checklist as Checklist | null)?.concerns?.some((c) => !c.decision) ?? false,
     cleaner_link_issued: Boolean(cleaner_token_hash),
@@ -188,7 +193,7 @@ async function dbSelectPaged<T>(
 
 const EMAIL_EVENTS = [
   "owner_notification", "owner_notification_failed",
-  "confirmation_email_sent", "confirmation_email_failed",
+  "confirmation_email_sent", "confirmation_email_failed", "confirmation_email_bounced",
 ] as const;
 type EmailStatus = "sent" | "failed" | null;
 type VisitEmailStatuses = { owner_notification: EmailStatus; confirmation_email: EmailStatus };
@@ -197,18 +202,22 @@ const NO_EMAIL_STATUSES: VisitEmailStatuses = { owner_notification: null, confir
 async function loadVisitEmailStatuses(ids: string[]) {
   const statuses = new Map<string, VisitEmailStatuses>();
   if (ids.length === 0) return { ok: true, truncated: false, statuses };
-  // Restrict the read to these four outcomes and never fetch message
-  // details. The event id breaks timestamp ties across pages.
-  const result = await dbSelectPaged<{ visit_id: string; event: typeof EMAIL_EVENTS[number] }>(
+  // Select only the provider id, never the full email details. A delayed
+  // failure of an older attempt must not override a newer confirmation.
+  const result = await dbSelectPaged<{ visit_id: string; event: typeof EMAIL_EVENTS[number]; email_id?: string | null }>(
     "gh_events",
-    `select=visit_id,event&visit_id=in.(${ids.join(",")})&event=in.(${EMAIL_EVENTS.join(",")})&order=created_at.desc,id.desc`,
+    `select=visit_id,event,email_id:detail->>email_id&visit_id=in.(${ids.join(",")})&event=in.(${EMAIL_EVENTS.join(",")})&order=created_at.desc,id.desc`,
   );
+  const bounced = new Set(result.rows
+    .filter(row => row.event === "confirmation_email_bounced" && row.email_id)
+    .map(row => row.visit_id + ":" + row.email_id));
   for (const row of result.rows) {
     const status = statuses.get(row.visit_id) ?? { ...NO_EMAIL_STATUSES };
     if (row.event === "owner_notification" || row.event === "owner_notification_failed") {
       status.owner_notification ??= row.event === "owner_notification" ? "sent" : "failed";
     } else if (row.event === "confirmation_email_sent" || row.event === "confirmation_email_failed") {
-      status.confirmation_email ??= row.event === "confirmation_email_sent" ? "sent" : "failed";
+      const failed = row.event === "confirmation_email_failed" || bounced.has(row.visit_id + ":" + row.email_id);
+      status.confirmation_email ??= failed ? "failed" : "sent";
     }
     statuses.set(row.visit_id, status);
   }
@@ -229,7 +238,7 @@ export default async function handler(req: Req, res: Res) {
   if (origin && !isAllowedOrigin(origin, ALLOWED_ORIGINS)) {
     return json(403, { ok: false, error: "origin_not_allowed" });
   }
-  if (req.method !== "GET") return json(405, { ok: false, error: "method_not_allowed" });
+  if (req.method !== "GET" && !(req.method === "POST" && ["create_invite","email_access"].includes(String(req.body?.action)))) return json(405, { ok: false, error: "method_not_allowed" });
   const ADMIN_TOKEN = process.env["ADMIN_TOKEN"];
   if (!ADMIN_TOKEN) return json(500, { ok: false, error: "server_error" });
   const authRaw = req.headers["authorization"];
@@ -238,6 +247,30 @@ export default async function handler(req: Req, res: Res) {
   if (!dbConfigured()) return json(501, { ok: false, error: "db_not_configured" });
 
   try {
+    if (req.method === "POST") {
+      const data = req.body ?? {};
+      if (data.action === "create_invite") {
+        const offer = createInvitation(data, ADMIN_TOKEN);
+        return offer ? json(200, {ok:true, ...offer}) : json(400, {ok:false, error:"invalid_quote"});
+      }
+      if (data.action !== "email_access" || typeof data.visit_id !== "string" || !/^[a-zA-Z0-9-]{1,64}$/.test(data.visit_id))
+        return json(400, {ok:false, error:"invalid_request"});
+      const result = await dbSelectStrict<{id:string; booking_id:string; cleaner_id:string; visit_date:string;
+        window:string; status:string; updated_at:string; report_status:string; checklist:Checklist;
+        job_response?:{answer?:string;access?:string} }>("gh_visits", "id=eq." + data.visit_id + "&limit=1");
+      if (!result.ok) return json(502,{ok:false,error:"db_error"});
+      const v = result.rows[0];
+      if (!v || !v.checklist?.email_only || !v.cleaner_id || v.status !== "confirmed" || !v.updated_at ||
+          v.report_status !== "none" || v.checklist.started_at || v.updated_at !== data.revision ||
+          v.visit_date !== todayInNewYork(Date.now()) || v.job_response?.answer === "declined" ||
+          v.job_response?.access === "cancel_requested") return json(409, {ok:false,error:"visit_state_changed"});
+      const count = await dbUpdateCount("gh_visits",
+        `id=eq.${v.id}&status=eq.confirmed&updated_at=eq.${encodeURIComponent(v.updated_at)}`,
+        {checklist:{...v.checklist, email_access: emailAccessStamp(v)}});
+      if (count !== 1) return json(count < 0 ? 502 : 409,{ok:false,error:"visit_state_changed"});
+      await logEvent(v.id,v.booking_id,"owner","email_access_confirmed",{date:v.visit_date});
+      return json(200,{ok:true});
+    }
     const viewName = typeof req.query?.["view"] === "string" ? (req.query["view"] as string) : "list";
     if (viewName === "roster") {
       // The cleaner directory: only owner-selected people, never the
@@ -269,7 +302,9 @@ export default async function handler(req: Req, res: Res) {
       if (!publications.ok) return json(502, { ok: false, error: "db_error" });
       const ttl = (ph: typeof photosRes.rows[number]) => photoDownloadTtl(ph.created_at,
         photoPublicationSentAt(ph.created_at, ph.kind, typeof visit.report_sent_at === "string" ? visit.report_sent_at : null, publications.publications, ph.id), 3600);
-      const photos = photosRes.rows.filter((ph) => ttl(ph) > 0);
+      const photos = photosRes.rows.filter((ph) => ttl(ph) > 0 &&
+        (ph.kind === "client" || !roomPhotosBlocked(visit.checklist as Checklist | null,
+          typeof visit.no_photo_zones === "string" ? visit.no_photo_zones : null, ph.room)));
       const photosWithUrls = await Promise.all(
         photos.map(async (ph) => {
           const seconds = ttl(ph);
@@ -306,7 +341,7 @@ export default async function handler(req: Req, res: Res) {
       const events = journalEvents.slice(0, 100);
       const { feeCents } = cancellationForVisit(activeVisitConfirmation(journalEvents), {
         status: visit["status"], visit_date: visit["visit_date"], window: visit["window"],
-      }, Date.now());
+      }, Date.now(), freeCancellation(visit["checklist"], journalEvents, visitId));
       // O5: opened binds to the row's current issuance, not to history.
       const openedAt = openedAtForIssuance(journalEvents, visit["cleaner_link_issuance"]);
       // O3: current failure only (a later success or a paid row clears it).
@@ -316,7 +351,7 @@ export default async function handler(req: Req, res: Res) {
       // O4: the Charge button's availability comes from the server's own
       // payment-basis rule — the same rule the charge action enforces —
       // so the panel never offers a retry the server would refuse.
-      const canCharge = !["paid", "cancelled", "refunded"].includes(String(visit["status"])) && paymentBasis(
+      const canCharge = !allRoomsSkipped((visit.checklist as Checklist | null)?.rooms) && !["paid", "cancelled", "refunded"].includes(String(visit["status"])) && paymentBasis(
         {
           reportSentAt: typeof visit["report_sent_at"] === "string" ? (visit["report_sent_at"] as string) : null,
           events: journalEvents,
@@ -370,9 +405,7 @@ export default async function handler(req: Req, res: Res) {
             detail: visit["entry_detail"] ?? null,
             notes: visit["entry_notes"] ?? null,
           },
-          entry_agreed: Boolean(entryRow?.entry_method)
-            || visit["entry_method"] === "home"
-            || visit["entry_method"] === "other_person",
+          entry_agreed: visit.checklist?.email_only ? !awaitingEmail(visit) : entryIsSettled(entryRow, visit),
           entry: entryRow ? {
             method: entryRow.entry_method,
             note: entryRow.entry_note ?? "",
@@ -523,20 +556,15 @@ export default async function handler(req: Req, res: Res) {
     }
     const entryAgreed = new Set<string>();
     if (ids.length > 0) {
-      const accsRes = await dbSelectPaged<{ visit_id: string; entry_method: string | null }>(
+      const accsRes = await dbSelectPaged<AccessRow>(
         "gh_visit_access",
         `visit_id=in.(${ids.join(",")})`,
       );
       if (!accsRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= accsRes.truncated;
-      const accs = accsRes.rows;
-      for (const a of accs) if (a.entry_method) entryAgreed.add(a.visit_id);
-      // A meeting choice needs no secret: the quote-time row method
-      // settles access on its own (arrange_before without a saved
-      // secret does not — the owner still has to chase the details).
+      const byVisit = new Map(accsRes.rows.map((a) => [a.visit_id, a]));
       for (const v of visits) {
-        const m = v["entry_method"];
-        if (m === "home" || m === "other_person") entryAgreed.add(v.id);
+        if (entryIsSettled(byVisit.get(v.id), v)) entryAgreed.add(v.id);
       }
     }
     const approved = new Set<string>();
@@ -670,7 +698,7 @@ export default async function handler(req: Req, res: Res) {
           visit_confirmed: confirmed.has(v.id),
           ...proposals.get(v.id),
           request_approved: approved.has(v.id),
-          entry_agreed: entryAgreed.has(v.id),
+          entry_agreed: v.checklist?.email_only ? !awaitingEmail(v) : entryAgreed.has(v.id),
           card_confirmed: cardConfirmed.has(v.id),
           client_phone: clientPhone.get(v.id) ?? null,
           issue_opened_at: issueOpened.get(v.id)?.opened_at ?? null,

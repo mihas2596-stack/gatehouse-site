@@ -150,7 +150,7 @@ const WhatsIncluded = () => {
               ))}
             </ul>
             <p className="mt-3 text-sm text-muted-foreground">
-              Oven, fridge and cabinet interiors are already included in deep and move-in/out cleans — never charged twice.
+              Oven, fridge and cabinet interiors are already included in deep and move-in/out cleans — never charged twice. Cabinet cleaning includes drawers.
             </p>
           </div>
           <div id="not-included" className="rounded-2xl bg-card p-6 shadow-warm scroll-mt-24">

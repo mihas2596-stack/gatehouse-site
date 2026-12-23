@@ -150,6 +150,25 @@ const call = async (method: "GET" | "POST", body?: Record<string, unknown>) => {
 };
 
 describe("visit entry API", () => {
+  it("returns both names but never an email-only team's contact data, IDs, or internal entry stamp", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-15T14:00:00Z"));
+    const checklist = { email_only: true, email_access: "2027-01-15|midday|cleaner-1|cleaner-2" };
+    const cleaner_profile = {
+      lead_name: "Taylor Allen", partner: { id: "cleaner-2", name: "Alex Lee" }, phone: "7705550111",
+    };
+    rows = [makeRow({ checklist, cleaner_profile })];
+    const r = await call("GET");
+    expect(r.code).toEqual(200);
+    expect(r.body).toMatchObject({
+      email_only: true, email_access_confirmed: true,
+      cleaner: { name: "Taylor Allen & Alex Lee", lead_name: "Taylor Allen", phone: "" },
+    });
+    expect(JSON.stringify(r.body)).not.toMatch(/cleaner-1|cleaner-2|7705550111/);
+    cleaner_profile.partner.id = "cleaner-3";
+    const changed = await call("GET");
+    expect(changed.body).toMatchObject({ email_only: true, email_access_confirmed: false });
+  });
+
   it("GET before confirmation hides the entry block", async () => {
     events = [created];
     const r = await call("GET");
@@ -258,6 +277,18 @@ describe("visit entry choice (quote-time preference)", () => {
     expect(r.body["entry_choice"]).toEqual({
       method: "arrange_before", detail: "lockbox", notes: "Park in driveway",
     });
+  });
+
+  it("only accepts explicit, date-bound lock-up requests and clears them for a meeting", async () => {
+    const choice = { action: "save_entry", method: "arrange", secret: "temporary" };
+    expect((await call("POST", choice)).body.lockup_requested).toBe(false);
+    expect((await call("POST", { ...choice, lockup_on: "2027-01-14" })).code).toBe(409);
+    const lockup_on = "2027-01-15";
+    expect((await call("POST", { ...choice, lockup_on })).body.lockup_requested).toBe(true);
+    expect((await call("GET")).body.lockup_requested).toBe(true);
+    expect((await call("POST", { action: "save_entry", method: "home", lockup_on })).code).toBe(409);
+    expect((await call("POST", { action: "save_entry", method: "someone" })).body.lockup_requested).toBe(false);
+    expect(rows[0].lockup_on).toBeNull();
   });
 
   it("save_entry syncs the row method and notes", async () => {

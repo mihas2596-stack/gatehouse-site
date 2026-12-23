@@ -1,7 +1,7 @@
 // MB-04/05/16/27/29/30/31/32/33, LB-19/20/41, live-run #5/#6/#7/#8,
 // K1-UI — cabinets UI + city pages, maximal audit + live run 2026-11-14.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { HelmetProvider } from "react-helmet-async";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import Owner from "@/pages/Owner";
@@ -106,6 +106,42 @@ describe("MB-04: owner polling while a visit card is open", () => {
     installOwnerFetch();
   });
 
+  it("picks up a new card-ready request on an empty queue without opening a card or polling a hidden tab", async () => {
+    listPages = [{ visits: [], next_offset: null }];
+    const timer = vi.spyOn(window, "setInterval");
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    openOwner();
+    await screen.findByText("No action needed in the visits shown.");
+    const tick = timer.mock.calls.find(c => c[1] === 45_000)![0] as () => void;
+    const before = listCalls();
+    listPages[0].visits = [ownerVisit({
+      id: "new-request", client_name: "Morgan Sample", status: "requested",
+      visit_date: "2099-12-22", report_status: "none", card_confirmed: true,
+      cleaner_name: null, cleaner_id: null, visit_confirmed: false, request_approved: false,
+    })];
+    await act(async () => tick());
+    expect(listCalls()).toBe(before);
+    visibility.mockReturnValue("visible");
+    await act(async () => tick());
+    expect(listCalls()).toBe(before + 1);
+    expect(screen.getByRole("button", { name: "Review card-ready request: Morgan Sample" })).toBeVisible();
+    expect(fetchLog.some(url => url.includes("view=detail"))).toBe(false);
+  });
+
+  it("clears the link reminder when the current link opens", async () => {
+    const row = ownerVisit({ visit_date: "2099-12-22", report_status: "none", entry_agreed: true, cleaner_link_opened_at: null });
+    listPages[0].visits = [row];
+    const timer = vi.spyOn(window, "setInterval");
+    openOwner();
+    const title = "Check cleaner link: Test MaxHigh";
+    await screen.findByRole("button", { name: title });
+    const tick = timer.mock.calls.find(c => c[1] === 45_000)![0] as () => void;
+    listPages[0].visits = [{ ...row, cleaner_link_opened_at: "2026-12-15T14:00:00Z" }];
+    await act(async () => tick());
+    expect(screen.queryByRole("button", { name: title })).not.toBeInTheDocument();
+    expect(screen.getByText("No action needed in the visits shown.")).toBeVisible();
+  });
+
   it("refetches the list and the open card every 45s without a tab switch", async () => {
     // The interval itself is 45s — too long to wait for, so capture
     // the callback the page registered and invoke it once.
@@ -133,6 +169,9 @@ describe("MB-04: owner polling while a visit card is open", () => {
     fireEvent.change(await screen.findByLabelText("Search visits"), { target: { value: "Smith" } });
     expect(await screen.findByRole("button", { name: /Smith Family/ }, { timeout: 5000 })).toBeInTheDocument();
     expect(listCalls()).toBeGreaterThanOrEqual(2);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(screen.getByLabelText("Search visits")).toHaveValue("Smith");
+    expect(screen.getByRole("button", { name: /Smith Family/ })).toBeVisible();
   });
 
   it("MB-27: an empty search says so plainly, naming the query", async () => {
@@ -172,7 +211,7 @@ describe("MB-04: owner polling while a visit card is open", () => {
   it("live-run #5: Copy cleaner link only copies — no new tab, confirmation shown", async () => {
     openOwner();
     await openCard();
-    fireEvent.click(screen.getByRole("button", { name: "Copy cleaner link (job + photos)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy cleaner link" }));
     expect(await screen.findByText("Cleaner link copied.")).toBeInTheDocument();
     expect(writeText).toHaveBeenCalledWith(LONG_URL);
     expect(openSpy).not.toHaveBeenCalled();
@@ -442,8 +481,8 @@ describe("MB-29 + K1-UI + MB-31: /visit dates, deadline wording, Refresh", () =>
     expect(await screen.findByRole("button", { name: "Nov 20, 2026" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Nov 21, 2026" })).toBeInTheDocument();
     expect(screen.queryByText("2026-11-20")).not.toBeInTheDocument();
-    expect(screen.getByText(/You asked for/).textContent).toContain("Nov 22, 2026");
-    expect(screen.getByText(/You asked for/).textContent).toContain("Nov 18, 2026");
+    expect(screen.getByText(/Requested change:/).textContent).toContain("Nov 22, 2026");
+    expect(screen.getByText(/Requested change:/).textContent).toContain("Nov 18, 2026");
     expect(screen.queryByText("2026-11-22")).not.toBeInTheDocument();
   });
 

@@ -15,6 +15,12 @@
          definition placed after it races and throws "onTermlyLoaded is not
          defined". Defining first removes the race without touching consent. -->
     <script>
+      // Remove private invitation data before any external script loads.
+      let initialGatehouseInvite = "";
+      if (/^\/quote\/?$/.test(location.pathname) && location.hash.startsWith("#invite=")) {
+        initialGatehouseInvite = location.hash.slice(8);
+        history.replaceState(history.state, "", location.pathname + "#invite");
+      }
       function onTermlyLoaded() {
         function changed() { document.dispatchEvent(new Event("gh-consent")); }
         Termly.on("initialized", changed);
@@ -25,6 +31,7 @@
     <!-- Google Tag Manager (deferred until idle/interaction to reduce TBT) -->
     <script>
       (function(){
+        if (location.hash === "#invite" || location.hash.startsWith("#invite=")) return;
         var loaded=false;
         function loadGTM(){
           if(loaded)return;loaded=true;

@@ -1,3 +1,4 @@
+import { CANCELLATION_POLICY_SUMMARY } from "@/config/cancellation";
 import { RECLEAN_PROMISE } from "@/config/reclean";
 import SEO from "@/components/SEO";
 import { PHOTO_RETENTION_SUMMARY, PHOTO_PUBLICATION_PERMISSION } from "@/config/photo-privacy";
@@ -23,7 +24,7 @@ const Terms = () => {
         <p className="mb-6 font-semibold">
           Effective Date: May 15, 2026
           <br />
-          Last Updated: December 10, 2026
+          Last Updated: December 18, 2026
         </p>
 
         <p className="mb-8">
@@ -152,10 +153,10 @@ const Terms = () => {
         <h2 id="terms-6" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">6. Cancellation and Rescheduling</h2>
         <ul className="list-disc pl-6 mb-8 space-y-2">
           <li>
-            You can cancel a request for free any time before we confirm your visit. If Gatehouse cancels your visit, you pay nothing for it.
+            {CANCELLATION_POLICY_SUMMARY} If Gatehouse cancels your visit, you pay nothing for it.
           </li>
           <li>
-            Once we confirm your visit, cancellation is free until 48 hours before your arrival window starts. If you cancel with less than 48 hours to go, the cancellation fee is $25.
+            Once cleaning starts, contact Gatehouse about any concerns. Earlier bookings keep the cancellation terms that applied when you booked.
           </li>
           <li>
             <strong>Rescheduling:</strong> free at any time.
@@ -167,7 +168,7 @@ const Terms = () => {
 
         <h2 id="terms-7" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">7. Service Concerns</h2>
         <p className="mb-8">
-          Missed something on the checklist? Report it within 24 hours after your photo report is sent: tap &quot;Report an issue&quot; on your report page — that blocks the automatic charge — or email us with a photo. Damage claims by email follow Section 10.2 (48 hours). {RECLEAN_PROMISE} We count Monday through Friday in Atlanta, starting with the first weekday after your report. Bookings made under earlier terms keep their original re-clean deadline.
+          Missed something on the checklist? Report it within 24 hours after your photo report is sent. Open &quot;Report an issue&quot; and submit your message. Once we receive it, automatic payment is blocked for that visit. You can also email us with a photo. Damage claims by email follow Section 10.2 (48 hours). {RECLEAN_PROMISE} We count Monday through Friday in Atlanta, starting with the first weekday after your report. Bookings made under earlier terms keep their original re-clean deadline.
         </p>
 
         <h2 id="terms-8" className="font-heading text-2xl font-bold mb-4 scroll-mt-24">8. Client Responsibilities</h2>

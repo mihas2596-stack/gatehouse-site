@@ -1,5 +1,5 @@
 import { loadQuoNotices } from "./_quo_owner.js";
-import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
+import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
@@ -7,7 +7,7 @@ import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { priceWithFrequency, type BookingFrequency } from "../src/lib/bookingFrequency.js";
-import { customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
+import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
 // Operator actions for a booking: approve | dispute | resolve | charge | status | confirm | send_report.
@@ -42,11 +42,12 @@ import {
   newCleanerToken, hashToken, tokenHashEquals, storageSignDownload,
   storageSignUpload, storageObjectInfo, storageRemove, ALLOWED_PHOTO_TYPES, MAX_PHOTO_BYTES,
 } from "./_db.js";
+import { partnerLinkUrl } from "./_team.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
-import { emailDate, emailArrivalWindow, emailDocument, emailReviewDeadline, reportEmail } from "./_email_copy.js";
+import { emailDate, emailArrivalWindow, emailDocument, emailReviewDeadline, reportEmail, receiptEmail } from "./_email_copy.js";
 import { ownerNotificationEmail, ownerRequestEmailBody } from "./_owner_email.js";
 import { paymentBasis, issueStateFrom, clientApprovedEvent, latestIssueDecision } from "./_payment_basis.js";
 import { activeVisitConfirmation, atlantaArrivalMs, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
@@ -60,6 +61,8 @@ import {
   cleanerLinkUrl, mintCleanerLinkV2, newIssuanceId,
 } from "./_cleaner_link.js";
 // Reuse the client's cancellation policy when the owner records their request.
+import { freeCancellation, CANCELLATION_POLICY_SUMMARY } from "../src/config/cancellation.js";
+import { CLIENT_CALL } from "../src/config/entry.js";
 import { cancellationForVisit } from "./visit.js";
 
 type BookingPayload = {
@@ -150,6 +153,7 @@ const ActionSchema = z.object({
   visit_id: z.string().uuid().optional(),
   sms_notice_key: z.string().min(1).max(100).optional(),
   cancellation_requested_by: z.enum(["gatehouse", "client"]).optional(),
+  entry_unconfirmed: z.boolean().optional(),
   expected_fee_cents: z.number().int().nonnegative().optional(),
   // charge only:
   amount_cents: z.number().int().positive().max(200000).optional(), // sanity cap $2000
@@ -187,6 +191,7 @@ const ActionSchema = z.object({
   // send_report: explicit owner decision to resolve an open customer
   // issue together with the re-send (C3 — never silently).
   resolve_issue: z.boolean().optional(),
+  reviewed_scope: z.boolean().optional(),
   // charge: owner confirms charging a report whose 20h reminder never
   // went out (C16 — the cron's reminder-before-charge guard, applied
   // to the manual charge too). False/absent without a reminder = 409.
@@ -194,6 +199,10 @@ const ActionSchema = z.object({
   cleaner_photo: z.string().max(1000).optional(),
   // assign_confirm / set_cleaner / roster_update: stable roster ID.
   cleaner_id: z.string().max(50).optional(),
+  // Empty removes a partner. Omitting it preserves the same lead's team.
+  partner_id: z.string().trim().max(50).optional(),
+  expected_cleaner_id: z.string().max(50).optional(),
+  expected_partner_id: z.string().max(50).optional(),
   // roster_update: active flag; roster_import: pasted CSV text.
   active: z.boolean().optional(),
   is_test: z.boolean().optional(),
@@ -316,7 +325,7 @@ export async function sendShortClientEmail(opts: {
       to: [email], reply_to: "hello@gatehousehomecleaning.com", subject: opts.subject,
       text: `Hi ${firstName},\n\n${opts.heading}.\n\n${bodyText}\n\n${opts.buttonLabel}:\n${link}\n\n` +
         `Questions? Email hello@gatehousehomecleaning.com.\n\nGatehouse Home Cleaning\n`,
-      html: emailDocument({ firstName, heading: opts.heading, paragraphs: opts.lines, action: { url: link, label: opts.buttonLabel } }),
+      html: emailDocument({ firstName, heading: opts.heading, paragraphs: opts.lines, action: { url: link, label: opts.buttonLabel }, linkNote: !opts.buttonUrl }),
     });
     if (opts.paymentFailureVisitId !== undefined) {
       const sent = await sendPreparedClientEmail({ secretKey: opts.secretKey, providerKey: key,
@@ -408,13 +417,15 @@ export async function sendReceiptEmailOnce(
     // N13: an unreadable DB must fail closed (no send), never degrade
     // to a claim-less send — dbSelect hides errors as "no rows", so
     // the strict variant is the only one that can tell the two apart.
-    const strict = await dbSelectStrict<{ id: string; receipt_email_id?: string | null }>(
+    const strict = await dbSelectStrict<{ id: string; status?: string; receipt_email_id?: string | null }>(
       "gh_visits",
       `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1`,
     );
     if (!strict.ok) return false;
     const row = strict.rows[0];
     if (row) {
+      // A full refund can reach the site before the original confirmation.
+      if (row.status === "refunded" || row.status === "cancelled") return false;
       const current = row.receipt_email_id ?? null;
       if (current && !isClaim(current)) return true;
       let won = false;
@@ -505,12 +516,8 @@ async function sendReceiptAfterClaim(
         to: [custEmail],
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your Gatehouse receipt — $${dollars}`,
-        text:
-          `Hi ${firstName},\n\nThank you — your cleaning is paid.\n\n` +
-          `Amount paid: ${priceWithFrequency(`$${dollars}`, frequency)}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}\n\n` +
-          `Your card on file was charged after your photo report, as agreed. ` +
-          `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
-          `Gatehouse Home Cleaning\n`,
+        ...receiptEmail(firstName, "Your cleaning is paid",
+          `Amount paid: ${priceWithFrequency(`$${dollars}`, frequency)}\nDate: ${dateLine} (Atlanta time)\nBooking: ${bookingId.slice(0, 8)}`, reportLink),
       }),
     });
     if (!sent.ok) return false;
@@ -572,16 +579,14 @@ export async function sendFeeReceiptEmailOnce(
   }
   const firstName = custName.trim().split(/\s+/)[0] || "there";
   const dollars = (amountCents / 100).toFixed(2).replace(/\.00$/, "");
-  // O-004 (C19, same as the cleaning receipt): a reply to this receipt
-  // does not open a dispute — point the client at "Report an issue" on
-  // the report page instead. Same token minting as send_report in this file.
-  const reportToken = encryptBookingPayload(bookingLinkSecret(secretKey), {
+  // A cancelled visit has no cleaning report or report-dispute form.
+  const visitToken = encryptBookingPayload(bookingLinkSecret(secretKey), {
     bid: bookingId,
     email: custEmail,
     name: custName,
     ts: Math.floor(Date.now() / 1000),
   });
-  const reportLink = `${gatehouseSiteOrigin()}/report?bt=${reportToken}`;
+  const visitLink = `${gatehouseSiteOrigin()}/visit?bt=${visitToken}`;
   try {
     const resp = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -591,13 +596,8 @@ export async function sendFeeReceiptEmailOnce(
         to: [custEmail],
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your Gatehouse receipt — late-cancellation fee $${dollars}`,
-        text:
-          `Hi ${firstName},\n\nThank you — your late-cancellation fee is paid.\n\n` +
-          `Amount paid: $${dollars}\nBooking: ${bookingId.slice(0, 8)}\n\n` +
-          `This fee applies because the visit was cancelled within 48 hours, as agreed. ` +
-          `It is separate from the cleaning itself — no cleaning charge was made for this booking.\n\n` +
-          `If anything about the visit isn't right, open your report page and tap "Report an issue" — we'll review it and reply within one business day: ${reportLink}\n\n` +
-          `Gatehouse Home Cleaning\n`,
+        ...receiptEmail(firstName, "Your late-cancellation fee is paid",
+          `Amount paid: $${dollars}\nBooking: ${bookingId.slice(0, 8)}\nYou cancelled less than 48 hours before the visit. We didn’t charge for cleaning.`, visitLink, "cancellation"),
       }),
       signal: AbortSignal.timeout(15000),
     });
@@ -625,6 +625,9 @@ export async function sendFeeReceiptEmailOnce(
 }
 
 type VisitRowLite = {
+  cleaner_id?: string | null;
+  cleaner_profile?: unknown;
+  reclean_status?: string | null;
   id: string;
   status: string;
   report_status: string;
@@ -682,12 +685,7 @@ function mintLegacyLink(visitDate: string | null): IssuedLink {
  *  absent (migration not applied yet) or the DB errors — the caller then
  *  falls back to the legacy path instead of failing the action. */
 async function writeV2Link(visitId: string, issued: IssuedLink): Promise<boolean> {
-  return dbUpdate("gh_visits", `id=eq.${visitId}`, {
-    cleaner_token_hash: hashToken(issued.token),
-    cleaner_token_expires: issued.expires,
-    cleaner_link_version: "v2",
-    cleaner_link_issuance: issued.issuance ?? null,
-  });
+  return dbUpdate("gh_visits", `id=eq.${visitId}`, v2Fields(issued));
 }
 
 /** Best-effort clear of v2 metadata when falling back to a legacy link,
@@ -715,6 +713,10 @@ type LinkRotation =
   | { status: "not_needed" }
   | { status: "rotated"; url: string; expires: string; reusable: boolean }
   | { status: "failed"; reason: string };
+function linkCoversDate(date: string, expires?: string | null) {
+  const needBy = Date.parse(`${date}T23:59:59Z`) + 2 * 24 * 3600 * 1000;
+  return Boolean(expires && Date.parse(expires) >= needBy);
+}
 async function rotateCleanerLinkForDate(
   visitId: string,
   bookingId: string,
@@ -722,9 +724,7 @@ async function rotateCleanerLinkForDate(
   currentExpires: string | null,
   reason: string,
 ): Promise<LinkRotation> {
-  const needByMs = Date.parse(`${newDate}T23:59:59Z`) + 2 * 24 * 3600 * 1000;
-  const currentExpiresMs = currentExpires ? Date.parse(currentExpires) : NaN;
-  if (Number.isFinite(needByMs) && Number.isFinite(currentExpiresMs) && currentExpiresMs >= needByMs) return { status: "not_needed" };
+  if (linkCoversDate(newDate, currentExpires)) return { status: "not_needed" };
   const v2 = mintV2Link(visitId, newDate);
   if (v2 && (await writeV2Link(visitId, v2))) {
     await logEvent(visitId, bookingId, "owner", "cleaner_link_rotated", { reason, expires: v2.expires });
@@ -816,7 +816,7 @@ async function recordReclean(
  * null when the row is not a live v2 link (legacy, missing secret,
  * hash mismatch, or expired — the caller maps null to the right error).
  */
-function recomputeV2Link(row: CleanerRow): { url: string; expires: string } | null {
+function recomputeV2Link(row: CleanerRow): IssuedLink | null {
   if (row.cleaner_link_version !== "v2") return null;
   if (typeof row.cleaner_link_issuance !== "string" || !row.cleaner_link_issuance) return null;
   if (typeof row.cleaner_token_hash !== "string" || !row.cleaner_token_hash) return null;
@@ -827,13 +827,14 @@ function recomputeV2Link(row: CleanerRow): { url: string; expires: string } | nu
   for (const secret of cleanerLinkSecretCandidates()) {
     const token = mintCleanerLinkV2(secret, row.id, row.cleaner_link_issuance);
     if (tokenHashEquals(hashToken(token), row.cleaner_token_hash)) {
-      return { url: cleanerLinkUrl(token), expires: expires ?? "" };
+      return { token, url: cleanerLinkUrl(token), expires: expires ?? "" };
     }
   }
   return null;
 }
 
-export type CleanerProfile = { phone: string | null; photo: string | null };
+type Partner = { id: string; name: string };
+export type CleanerProfile = { phone: string | null; photo: string | null; partner?: Partner; lead_name?: string };
 
 /** MB-18 (DA-32): the owner's scope mirror of api/cleaner.ts
  *  effectiveChecklist — the stored checklist IS the scope; a row
@@ -860,7 +861,11 @@ function parseCleanerProfile(raw: unknown): CleanerProfile {
       obj = null;
     }
   }
+  const partner = obj?.partner as Partial<Partner> | undefined;
   return {
+    ...(typeof partner?.id === "string" && partner.id && typeof partner.name === "string"
+      ? { partner: { id: partner.id, name: partner.name }, lead_name: typeof obj?.lead_name === "string" ? obj.lead_name : "" }
+      : {}),
     phone: typeof obj?.["phone"] === "string" ? (obj["phone"] as string) : null,
     photo: typeof obj?.["photo"] === "string" ? (obj["photo"] as string) : null,
   };
@@ -917,6 +922,9 @@ async function reconcileCard(
 // booking the customer is not currently bound to; before acting on such a
 // booking we hydrate the metadata from its own record.
 type BookingRow = {
+  cleaner_profile?: unknown;
+  cleaner_id?: string | null;
+  job_response?: { answer?: string | null; access?: string | null } | null;
   id: string; booking_id: string; status: string | null; updated_at?: string | null;
   amount_cents: number | null; cleaner_name: string | null;
   checklist?: Checklist | null;
@@ -1019,7 +1027,7 @@ function validateRecleanDate(
 
   let deadline = opened + 72 * 3600 * 1000;
   const version = latestEvent(events, "visit_created")?.detail?.["terms_version"];
-  if (version === RECLEAN_TERMS_VERSION) {
+  if (RECLEAN_TERMS_VERSIONS.some((revision) => version === revision)) {
     // Use a UTC calendar to count Atlanta dates across weekends and DST changes.
     const day = new Date(todayInNewYork(opened) + "T00:00:00Z");
     let remaining = 3;
@@ -1245,11 +1253,13 @@ function parseRosterCsv(csv: string): {
 async function sendConfirmationEmail(args: {
   to: string; firstName: string; date: string; win: string;
   service: string; cleaner: string; cents: number | null; visitLink: string;
+  freeCancellation: boolean;
+  emailOnly?: boolean;
   entryMethod?: string | null;
   frequency?: BookingFrequency | null;
-}): Promise<boolean> {
+}): Promise<string | null> {
   const RESEND_API_KEY = process.env["RESEND_API_KEY"];
-  if (!RESEND_API_KEY) return false;
+  if (!RESEND_API_KEY) return null;
   const details = [
     `Date: ${emailDate(args.date)}`,
     `Arrival window: ${emailArrivalWindow(args.win)}`,
@@ -1267,10 +1277,11 @@ async function sendConfirmationEmail(args: {
   const paragraphs = [
     details,
     entry,
-    "Change or cancel on Your visit. Cancel free at least 48 hours ahead; later cancellations cost $25.",
+    args.emailOnly ? "Please confirm entry by email with Gatehouse on the day of your visit. Your cleaning team will wait for your confirmation before leaving." : CLIENT_CALL,
+    args.freeCancellation ? CANCELLATION_POLICY_SUMMARY : "Cancel for free at least 48 hours before your visit. Later cancellations cost $25.",
   ];
   const renderedConfirmation = {
-    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\nhello@gatehousehomecleaning.com\n`,
+    text: `Hi ${args.firstName},\n\nYour cleaning is confirmed.\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${args.visitLink}\n\nGatehouse Home Cleaning\n`,
     html: emailDocument({ firstName: args.firstName, heading: "Your cleaning is confirmed", paragraphs, action: { url: args.visitLink, label: "View your visit" } }),
   };
   try {
@@ -1285,15 +1296,114 @@ async function sendConfirmationEmail(args: {
         to: [args.to],
         reply_to: "hello@gatehousehomecleaning.com",
         subject: `Your cleaning is confirmed — ${emailDate(args.date)}`,
+        tags: [{ name: "gh_confirmation", value: "1" }],
         text: renderedConfirmation.text,
         html: renderedConfirmation.html,
       }),
       signal: AbortSignal.timeout(15000),
     });
-    return resp.ok;
+    if (!resp.ok) return null;
+    const sent = await resp.json() as { id?: string };
+    return typeof sent.id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(sent.id) ? sent.id : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+// Drop the previous link in the assignment write itself. A failed or
+// delayed replacement link must not leave the previous cleaner signed in.
+function clearPriorLink(row: BookingRow) {
+  // The hash authenticates both link formats. Older installations do
+  // not have the optional V2 columns, so only clear populated metadata.
+  const hasV2 = ("cleaner_link_issuance" in row && row.cleaner_link_issuance) ||
+    ("cleaner_link_version" in row && row.cleaner_link_version);
+  return {
+    cleaner_token_hash: null, cleaner_token_expires: null,
+    ...(hasV2 ? { cleaner_link_version: null, cleaner_link_issuance: null } : {}),
+  };
+}
+
+// The existing primary roster ID remains authoritative for calls and entry.
+// A partner gets a dedicated link bound to this issuance and their roster ID.
+function activePartner(visit: VisitRowLite | BookingRow) {
+  // Returned reports and re-cleans are handled by one cleaner. This mirrors
+  // the role check in cleaner.ts, including the resubmission phase.
+  if (visit.reclean_status?.match(/^(scheduled|submitted|completed)$/) ||
+      visit.report_status === "returned" || visit.checklist?.previous_report) return undefined;
+  return parseCleanerProfile(visit.cleaner_profile).partner;
+}
+
+function partnerFields(link: IssuedLink, partner?: Partner) {
+  return partner ? { partner_url: partnerLinkUrl(link.token, partner.id) } : {};
+}
+
+function v2Fields(link: IssuedLink) {
+  return {
+    cleaner_token_hash: hashToken(link.token), cleaner_token_expires: link.expires,
+    cleaner_link_version: "v2", cleaner_link_issuance: link.issuance ?? null,
+  };
+}
+
+function assignmentChanged(
+  row: { cleaner_id?: string | null; cleaner_profile?: unknown } | null,
+  request: { expected_cleaner_id?: string; expected_partner_id?: string },
+) {
+  return (request.expected_cleaner_id !== undefined && request.expected_cleaner_id !== (row?.cleaner_id ?? "")) ||
+    (request.expected_partner_id !== undefined && request.expected_partner_id !== (parseCleanerProfile(row?.cleaner_profile).partner?.id ?? ""));
+}
+
+async function teamAssignment(row: BookingRow | null, lead: string, requested?: string) {
+  const previous = parseCleanerProfile(row?.cleaner_profile).partner;
+  const partnerId = requested ?? (lead === row?.cleaner_id ? previous?.id ?? "" : "");
+  const changed = (previous?.id ?? "") !== partnerId || Boolean(previous && row?.cleaner_id !== lead);
+  if (!row && partnerId) return { error: "visit_not_found", status: 404 } as const;
+  if (row && changed) {
+    if (cleaningStarted(row)) return { error: "cleaning_started", status: 409 } as const;
+    if (row.report_sent_at || reportSubmitted(row) || (row.report_status && row.report_status !== "none") ||
+        row.reclean_status?.match(/^(scheduled|submitted|completed)$/) || row.checklist?.previous_report) {
+      return { error: "report_locked", status: 409 } as const;
+    }
+  }
+  if (!partnerId) return { changed, partner: undefined } as const;
+  if (!lead) return { error: "cleaner_id_required", status: 400 } as const;
+  if (lead.toLowerCase() === partnerId.toLowerCase()) return { error: "duplicate_cleaner", status: 400 } as const;
+  if (row && new Set(ownerScopeRooms(row)).size < 2) return { error: "team_scope_too_small", status: 409 } as const;
+  const partner = await findRosterCleaner(partnerId);
+  if (!partner) return { error: "cleaner_not_found", status: 404 } as const;
+  if (!partner.active) return { error: "cleaner_inactive", status: 409 } as const;
+  if (partner.id === lead) return { error: "duplicate_cleaner", status: 400 } as const;
+  return { changed, partner: { id: partner.id, name: partner.name } } as const;
+}
+
+function teamName(lead: string, partner?: Partner) {
+  return partner ? [lead, partner.name].map(name => name.slice(0, 38).trim()).join(" & ") : lead;
+}
+
+// Recheck the full date at the point of assignment. The owner may have
+// loaded only the first page of visits. No entry or customer data needed.
+async function assignmentProblem(row: BookingRow, cleaner: string | null | undefined, date: string, win: string, partner?: Partner) {
+  if (!cleaner || (!("job_response" in row) && !partner && !parseCleanerProfile(row.cleaner_profile).partner)) return null;
+  if (row.job_response?.access === "cancel_requested" ||
+      (row.cleaner_id === cleaner && row.job_response?.answer === "declined")) return "visit_state_changed";
+  const range = parseArrivalWindow(win);
+  if (!range) return null;
+  // Filter by verified roster identifiers only. A lead on one job may be
+  // the second person on another, even outside the owner's current page.
+  const ids = partner ? [cleaner, partner.id] : [cleaner];
+  if (!ids.every(id => /^[a-zA-Z0-9_-]+$/.test(id))) return "cleaner_not_found";
+  const filters = ids.flatMap(id => ["cleaner_id.eq." + id, "cleaner_profile->partner->>id.eq." + id]);
+  const found = await dbSelectStrict<Pick<BookingRow, "id" | "window" | "status" | "job_response" | "is_test">>(
+    "gh_visits", "or=(" + filters.join(",") + ")&visit_date=eq." + encodeURIComponent(date)
+      + "&status=in.(confirmed,scheduled,requested)&report_status=in.(none,draft)&select=id,window,status,job_response,is_test",
+  );
+  if (!found.ok) return "db_error";
+  for (const other of found.rows) {
+    if (row.id === other.id || Boolean(row.is_test) !== Boolean(other.is_test) || other.job_response?.answer === "declined" ||
+        (other.status !== "confirmed" && other.job_response?.answer !== "accepted")) continue;
+    const booked = parseArrivalWindow(other.window);
+    if (booked && booked.start < range.end && range.start < booked.end) return "schedule_conflict";
+  }
+  return null;
 }
 
 function validArrivalWindow(date: string, value: string): boolean {
@@ -1465,7 +1575,7 @@ export default async function handler(req: Req, res: Res) {
       if (!journal.ok) return json(503, { ok: false, error: "status_unavailable" });
       const prior = journal.events.find((event) => event.event === "next_visit_invitation_sent");
       if (prior && Date.now() - Date.parse(prior.created_at) < 24 * 3600 * 1000) return json(200, { ok: true, email_sent: true, already_sent: true });
-      const sent = await sendShortClientEmail({ secretKey: STRIPE_SECRET_KEY, bookingId, customer: { email: visit.client_email ?? "", name: visit.client_name ?? "" }, subject: "Ready for your next clean? — Gatehouse Home Cleaning", heading: "Arrange your next visit", lines: ["Review your current price and request a date that works for you. We confirm each date, arrival window and cleaner by email.", "Sending a request does not charge your card. You review the current price, card choice and terms before the next visit is confirmed."], buttonLabel: "See price & request my next visit", buttonUrl: `${gatehouseSiteOrigin()}/quote?service=standard&frequency=every2weeks` });
+      const sent = await sendShortClientEmail({ secretKey: STRIPE_SECRET_KEY, bookingId, customer: { email: visit.client_email ?? "", name: visit.client_name ?? "" }, subject: "Ready for your next clean? — Gatehouse Home Cleaning", heading: "Arrange your next visit", lines: ["Check the price and choose a date. There’s no charge to request a visit.", "We’ll confirm your date, arrival window and cleaner by email."], buttonLabel: "Check price & dates", buttonUrl: `${gatehouseSiteOrigin()}/quote?service=standard&frequency=every2weeks` });
       if (sent) await logEvent(visit.id, bookingId, "owner", "next_visit_invitation_sent");
       else await logEvent(visit.id, bookingId, "owner", "notification_email_failed", { kind: "next_visit_invitation" });
       return json(200, { ok: true, email_sent: sent });
@@ -1574,6 +1684,7 @@ export default async function handler(req: Req, res: Res) {
       const result = await latestBookingRowStrict(bookingId);
       if (!result.ok) return json(502, { ok: false, error: "db_unreadable" });
       if (!result.row) return json(404, { ok: false, error: "booking_not_found" });
+      if (result.row.checklist?.email_only) return json(409, { ok: false, error: "email_only" });
       const saved = await dbInsert("gh_events", { visit_id: result.row.id, booking_id: bookingId, actor: "owner", event: "client_contact", detail: { phone } });
       if (!saved) return json(503, { ok: false, error: "contact_save_failed" });
       return json(200, { ok: true });
@@ -1590,13 +1701,17 @@ export default async function handler(req: Req, res: Res) {
       if (rowStatus === "cancelled") return json(409, { ok: false, error: "already_cancelled" });
       if (rowStatus === "paid") return json(409, { ok: false, error: "already_paid" });
       if (rowStatus === "refunded") return json(409, { ok: false, error: "already_refunded" });
+      if (reportSubmitted(visit)) return json(409, { ok: false, error: "report_locked" });
       if (visit.report_status === "sent" || visit.report_sent_at) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
+      if (cleaningStarted(visit)) return json(409, { ok: false, error: "cleaning_started" });
       const schedule = await loadCancellationJournal(visit.id);
       if (!schedule.ok) return json(503, { ok: false, error: "db_unreadable" });
       const requestedBy = parsed.data.cancellation_requested_by ?? "unspecified";
-      const { confirmed, feeCents: clientFee, review } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now());
+      const noEntry = parsed.data.entry_unconfirmed === true;
+      if (noEntry && requestedBy !== "gatehouse") return json(409, { ok: false, error: "invalid_transition" });
+      const { confirmed, feeCents: clientFee, review } = cancellationForVisit(activeVisitConfirmation(schedule.rows), visit, Date.now(), freeCancellation(visit.checklist, schedule.rows, visit.id));
       const fee = requestedBy === "client" ? clientFee : 0;
       const expected = parsed.data.expected_fee_cents;
       if (fee > (expected ?? 0)) {
@@ -1636,7 +1751,7 @@ export default async function handler(req: Req, res: Res) {
         if (changed === 0 && (rowStatus !== currentStatus || visit.updated_at !== current.updated_at)) {
           const history = await loadCancellationJournal(current.id);
           if (!history.ok) return json(503, { ok: false, error: "db_unreadable" });
-          const fresh = cancellationForVisit(activeVisitConfirmation(history.rows), current, Date.now());
+          const fresh = cancellationForVisit(activeVisitConfirmation(history.rows), current, Date.now(), freeCancellation(current.checklist, history.rows, current.id));
           if (requestedBy === "client" && fresh.feeCents > (expected ?? 0)) {
             return json(409, { ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
           }
@@ -1644,7 +1759,7 @@ export default async function handler(req: Req, res: Res) {
         }
         return json(503, { ok: false, error: "cancellation_not_saved" });
       }
-      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
+      const journaled = await logEventStrict(visit.id, bookingId, "owner", "visit_cancelled", { scope: "once", requested_by: requestedBy, ...(noEntry ? { entry_unconfirmed: true } : {}), fee_cents: fee, ...(review && requestedBy === "client" ? { review_arrival_window: true } : {}), confirmed_at_cancellation: confirmed });
       if (!journaled) {
         await dbUpdateCount("gh_visits", `id=eq.${visit.id}&status=eq.cancelled`, { status: rowStatus });
         return json(503, { ok: false, error: "cancellation_not_saved" });
@@ -1673,7 +1788,8 @@ export default async function handler(req: Req, res: Res) {
             subject: "Your visit is cancelled — Gatehouse Home Cleaning",
             heading: "Your visit is cancelled",
             lines: [
-              requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
+              noEntry ? "Gatehouse cancelled this visit because we couldn’t confirm entry before your cleaner needed to leave. The cleaner did not travel to your home."
+                : requestedBy === "gatehouse" ? "Gatehouse cancelled this visit."
                 : requestedBy === "client" ? "We cancelled this visit at your request." : "This visit has been cancelled.",
               fee > 0
                 ? "The $25 late-cancellation fee applies because you cancelled less than 48 hours before your confirmed arrival window."
@@ -1701,6 +1817,7 @@ export default async function handler(req: Req, res: Res) {
       const existing = await latestBookingRowStrict<VisitRowLite>(bookingId);
       if (!existing.ok) return json(502, { ok: false, error: "db_unreadable" });
       let visit = existing.row;
+      if (assignmentChanged(visit, parsed.data)) return json(409, { ok: false, error: "visit_state_changed" });
       // MB-24 (DA-41): a row created here has a PROVISIONAL scope.
       // The real dimensions (bedrooms / full baths / half baths /
       // extra zones) are not stored anywhere for a Stripe-only
@@ -1775,6 +1892,16 @@ export default async function handler(req: Req, res: Res) {
         });
       }
       const v2 = mintV2Link(visit.id, visit.visit_date);
+      const partner = activePartner(visit);
+      if (partner || parsed.data.expected_cleaner_id !== undefined) {
+        if (!v2) return json(503, { ok: false, error: "reusable_unavailable" });
+        const written = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(visit), v2Fields(v2));
+        if (written !== 1) return json(written < 0 ? 502 : 409, { ok: false, error: written < 0 ? "db_error" : "visit_state_changed" });
+        await logEvent(visit.id, bookingId, "owner", "cleaner_link_issued", { expires: v2.expires, version: "v2" });
+        return json(200, { ok: true, url: v2.url, expires: v2.expires, reusable: true,
+          ...partnerFields(v2, partner),
+          ...(scopeProvisional ? { scope_provisional: true } : {}) });
+      }
       if (v2 && (await writeV2Link(visit.id, v2))) {
         await logEvent(visit.id, bookingId, "owner", "cleaner_link_issued", { expires: v2.expires, version: "v2" });
         log("cleaner_link", { booking: bookingId, expires: v2.expires, version: "v2" });
@@ -1806,6 +1933,7 @@ export default async function handler(req: Req, res: Res) {
       if (!existing.ok) return json(502, { ok: false, error: "db_unreadable" });
       const visit = existing.row;
       if (!visit) return json(404, { ok: false, error: "visit_not_found" });
+      if (assignmentChanged(visit, parsed.data)) return json(409, { ok: false, error: "visit_state_changed" });
       if (
         visit.cleaner_link_version !== "v2" ||
         typeof visit.cleaner_link_issuance !== "string" ||
@@ -1831,7 +1959,9 @@ export default async function handler(req: Req, res: Res) {
       }
       res.setHeader("Cache-Control", "no-store");
       log("get_cleaner_link", { booking: bookingId });
-      return json(200, { ok: true, url: recomputed.url, expires: recomputed.expires, reusable: true });
+      const partner = activePartner(visit);
+      return json(200, { ok: true, url: recomputed.url, expires: recomputed.expires, reusable: true,
+        ...partnerFields(recomputed, partner) });
     }
 
     // C12: revoke the cleaner's link WITHOUT rotating it. Revoke is
@@ -1848,13 +1978,15 @@ export default async function handler(req: Req, res: Res) {
       }
       const visit = (await latestVisit(bookingId)) as CleanerRow | null;
       if (!visit) return json(404, { ok: false, error: "visit_not_found" });
+      if (assignmentChanged(visit, parsed.data)) return json(409, { ok: false, error: "visit_state_changed" });
       const hadLink = Boolean(visit.cleaner_token_hash ?? visit.cleaner_link_issuance);
-      const cleared = await dbUpdateCount("gh_visits", `id=eq.${visit.id}`, {
+      const cleared = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(visit), {
         cleaner_token_hash: null,
         cleaner_token_expires: null,
         cleaner_link_version: null,
         cleaner_link_issuance: null,
       });
+      if (cleared === 0) return json(409, { ok: false, error: "visit_state_changed" });
       if (cleared !== 1) return json(502, { ok: false, error: "db_error" });
       await logEvent(visit.id, bookingId, "owner", "cleaner_link_revoked", { had_link: hadLink });
       log("revoke_cleaner_link", { booking: bookingId, had_link: hadLink });
@@ -2022,6 +2154,9 @@ export default async function handler(req: Req, res: Res) {
       return json(502, { ok: false, error: "db_unreadable" });
     }
     const row = rowRes.row;
+    if (["assign_confirm", "set_cleaner", "confirm"].includes(action) && assignmentChanged(row, parsed.data)) {
+      return json(409, { ok: false, error: "visit_state_changed" });
+    }
     let events: BookingEvent[] = [];
     if (row) {
       const evRes = await bookingEventsStrict(bookingId);
@@ -2030,6 +2165,18 @@ export default async function handler(req: Req, res: Res) {
         return json(502, { ok: false, error: "db_unreadable" });
       }
       events = evRes.events;
+      if (events.length >= 60 && ["confirm", "assign_confirm", "resend_confirmation"].includes(action) && !freeCancellation(row.checklist, events, row.id)) {
+        const journal = await loadCancellationJournal(row.id);
+        if (!journal.ok) return json(502, { ok: false, error: "db_unreadable" });
+        events.push(...journal.rows.filter(e => e.event === "visit_created"));
+      }
+      if (action === "status" && events.length >= 60) {
+        // The activity feed can push a card change or payment outside its window.
+        const history = await dbSelectStrict<BookingEvent>("gh_events",
+          `booking_id=eq.${encodeURIComponent(bookingId)}&event=in.(card_confirmed,payment_failed,payment_requires_action,payment_unknown,payment_succeeded,payment_processing)&order=created_at.desc,id.desc`);
+        if (!history.ok) return json(502, { ok: false, error: "db_unreadable" });
+        events = [...history.rows, ...events].sort((a, b) => b.created_at.localeCompare(a.created_at));
+      }
       if (parsed.data.reclean_date && (action === "resolve" || action === "issue_arrange_reclean") && events.length >= 60) {
         // The general timeline is capped. Retrieve missing policy anchors directly on long bookings.
         for (const event of ["visit_created", "issue_opened"]) {
@@ -2130,9 +2277,16 @@ export default async function handler(req: Req, res: Res) {
     // C9: keep the reconciled payment-method id — the status branch
     // resolves its brand/last4 from Stripe (or, for a paid booking
     // whose card is gone, from this booking's card_confirmed event).
+    const confirmedPm = confirmedPaymentMethodId(events);
     let reconciledPm = "";
     try {
-      reconciledPm = await reconcileCard(STRIPE_SECRET_KEY, customer, confirmedPaymentMethodId(events));
+      if (action === "status" && confirmedPm) {
+        // Read only. Never silently substitute another attached card for this booking.
+        const cards = await listCustomerCards(STRIPE_SECRET_KEY, customer.id);
+        if (cards.some(card => card.id === confirmedPm)) reconciledPm = confirmedPm;
+      } else {
+        reconciledPm = await reconcileCard(STRIPE_SECRET_KEY, customer, confirmedPm);
+      }
     } catch {
       /* cached metadata still applies */
     }
@@ -2141,6 +2295,16 @@ export default async function handler(req: Req, res: Res) {
     const issueOpen = meta["gh_issue_open"] === "1";
 
     if (action === "status") {
+      // Approval is consent, not the result of a bank attempt. Never persist
+      // display-only states to the shared customer or use them to charge.
+      let displayState = state;
+      if (row && !["paid", "refunded", "cancelled", "issue_open"].includes(state)) {
+        const attempt = events.find(e => ["payment_failed", "payment_requires_action", "payment_processing",
+          "payment_succeeded", "payment_unknown"].includes(e.event)
+          && (!row.report_sent_at || Date.parse(e.created_at) >= Date.parse(row.report_sent_at)));
+        if (row.status === "payment_pending" || attempt?.event === "payment_processing") displayState = "payment_pending";
+        else if (attempt && attempt.event !== "payment_succeeded") displayState = attempt.event;
+      }
       // C9: the saved-card flag alone lies for paid bookings (the card
       // may have been detached after payment, so gh_payment_method is
       // empty while a card DID pay). Brand/last4 come from the live
@@ -2179,7 +2343,7 @@ export default async function handler(req: Req, res: Res) {
       return json(200, {
         ok: true,
         booking_id: bookingId,
-        state,
+        state: displayState,
         issue_open: issueOpen,
         payment_method: paymentMethod,
         card_brand: cardBrand,
@@ -2221,7 +2385,6 @@ export default async function handler(req: Req, res: Res) {
       // success, the email only decides the notification status.
       const date = (parsed.data.confirmed_date ?? "").trim();
       const win = (parsed.data.confirmed_window ?? "").trim();
-      const repair = parsed.data.repair === true;
       if (!date) {
         return json(400, { ok: false, error: "confirmed_date_required" });
       }
@@ -2256,6 +2419,7 @@ export default async function handler(req: Req, res: Res) {
         : meta["gh_booking_confirmed"] === "1";
       const reportStatus = row?.report_status ?? "";
       const needsRepair = !wasConfirmed && (reportStatus === "submitted" || reportStatus === "sent");
+      const repair = needsRepair && parsed.data.repair === true;
       if (needsRepair && !repair) {
         return json(409, { ok: false, error: "needs_review" });
       }
@@ -2277,6 +2441,8 @@ export default async function handler(req: Req, res: Res) {
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current; neither send_report nor a
       // re-submission can fix it). An exact repeat stays a no-op.
+      if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned")) return json(409, { ok: false, error: "cleaning_started" });
+      if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -2291,6 +2457,14 @@ export default async function handler(req: Req, res: Res) {
       // a visit that already happened.
       if (!repair && !already && date < todayInNewYork(Date.now())) {
         return json(400, { ok: false, error: "confirmed_date_in_past", confirmed_date: date });
+      }
+      if (row && !repair && !already) {
+        const partner = parseCleanerProfile(row.cleaner_profile).partner;
+        if (partner && (!row.cleaner_id || !(await findRosterCleaner(row.cleaner_id))?.active || !(await findRosterCleaner(partner.id))?.active)) {
+          return json(409, { ok: false, error: "cleaner_inactive" });
+        }
+        const problem = await assignmentProblem(row, row.cleaner_id, date, win, partner);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
       }
       // Metadata refresh (idempotent): the client page reads confirmation
       // from metadata, and the shared customer record may currently carry
@@ -2324,7 +2498,14 @@ export default async function handler(req: Req, res: Res) {
       // the success return below can carry it.
       let linkRotationFailed = false;
       if (row) {
+        const linkExpires = (row as unknown as CleanerRow).cleaner_token_expires ?? null;
+        // A legacy fallback cannot authorize the second cleaner. When a
+        // pair needs a longer lifetime, move both links with the date.
+        const renewPair = linkExpires && activePartner(row) && !linkCoversDate(date, linkExpires);
+        const teamLink = renewPair ? mintV2Link(row.id, date) : null;
+        if (renewPair && !teamLink) return json(503, { ok: false, error: "reusable_unavailable" });
         const saved = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
+          ...(teamLink ? v2Fields(teamLink) : {}),
           status: "confirmed",
           visit_date: date,
           window: win,
@@ -2340,8 +2521,9 @@ export default async function handler(req: Req, res: Res) {
         // MB-12 (DA-39): a failed rotation is surfaced, not swallowed —
         // the confirmation stands (the date was saved), but the owner
         // must know the cleaner link did not survive the move.
-        const linkExpires = (row as unknown as CleanerRow).cleaner_token_expires ?? null;
-        if (linkExpires) {
+        if (teamLink) {
+          await logEvent(row.id, bookingId, "owner", "cleaner_link_rotated", { reason: "visit_rescheduled", expires: teamLink.expires });
+        } else if (linkExpires) {
           const rotated = await rotateCleanerLinkForDate(row.id, bookingId, date, linkExpires, "visit_rescheduled");
           if (rotated.status === "failed") {
             linkRotationFailed = true;
@@ -2353,7 +2535,7 @@ export default async function handler(req: Req, res: Res) {
       // as notification status, never as a rolled-back confirmation.
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
       await syncConfirmation();
-      let emailSent = false;
+      let confirmationId: string | null = null;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
         const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
@@ -2367,8 +2549,10 @@ export default async function handler(req: Req, res: Res) {
             name: custName,
             ts: Math.floor(Date.now() / 1000),
           });
-          const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
-          emailSent = await sendConfirmationEmail({
+          const cents = row?.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
+          confirmationId = await sendConfirmationEmail({
+          emailOnly: !!row?.checklist?.email_only,
+          freeCancellation: freeCancellation(row?.checklist, events, row?.id),
             to: custEmail,
             firstName,
             date,
@@ -2382,9 +2566,11 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
+      const emailSent = confirmationId !== null;
       if (row) {
         await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, ...arrivalWindowDetail(win), ...(repair ? { repair: true } : {}) });
-        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
+        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed",
+          confirmationId ? { email_id: confirmationId } : {});
       }
       log("confirm", { booking: bookingId, emailSent, already: false });
       return json(200, {
@@ -2409,7 +2595,6 @@ export default async function handler(req: Req, res: Res) {
       if (!cleanerId) return json(400, { ok: false, error: "cleaner_id_required" });
       const date = (parsed.data.confirmed_date ?? "").trim();
       const win = (parsed.data.confirmed_window ?? "").trim();
-      const repair = parsed.data.repair === true;
       if (!date) return json(400, { ok: false, error: "confirmed_date_required" });
       if (!win) return json(400, { ok: false, error: "confirmed_window_required" });
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(400, { ok: false, error: "invalid_date" });
@@ -2421,7 +2606,10 @@ export default async function handler(req: Req, res: Res) {
       const roster = await findRosterCleaner(cleanerId);
       if (!roster) return json(404, { ok: false, error: "cleaner_not_found" });
       if (!roster.active) return json(409, { ok: false, error: "cleaner_inactive" });
-      const name = roster.name;
+      const team = await teamAssignment(row, cleanerId, parsed.data.partner_id);
+      if ("error" in team) return json(team.status, { ok: false, error: team.error });
+      const { partner } = team;
+      const name = teamName(roster.name, partner);
       const rowStatus = row.status ?? "";
       if (rowStatus === "cancelled" || rowStatus === "paid" || rowStatus === "refunded") {
         return json(409, { ok: false, error: "invalid_transition", status: rowStatus });
@@ -2429,6 +2617,7 @@ export default async function handler(req: Req, res: Res) {
       const wasConfirmed = await hasVisitConfirmed(row.id);
       const reportStatus = row.report_status ?? "";
       const needsRepair = !wasConfirmed && (reportStatus === "submitted" || reportStatus === "sent");
+      const repair = needsRepair && parsed.data.repair === true;
       if (needsRepair && !repair) {
         return json(409, { ok: false, error: "needs_review" });
       }
@@ -2438,10 +2627,10 @@ export default async function handler(req: Req, res: Res) {
       // the name — two roster cleaners can share a name, and the second
       // one must still revoke the first one's link. Rows minted before
       // cleaner_id existed fall back to the name comparison.
-      const changed = Boolean(prevCleaner) && (rowCleanerId ? rowCleanerId !== cleanerId : prevCleaner !== name);
+      const changed = Boolean(prevCleaner) && (team.changed || (rowCleanerId ? rowCleanerId !== cleanerId : prevCleaner !== name));
       const firstAssignment = !prevCleaner;
       const already =
-        rowStatus === "confirmed" &&
+        !team.changed && rowStatus === "confirmed" &&
         row.visit_date === date &&
         (row.window ?? "") === win &&
         (rowCleanerId === cleanerId || (!rowCleanerId && prevCleaner === name));
@@ -2449,6 +2638,8 @@ export default async function handler(req: Req, res: Res) {
       // re-confirmed to a new date — the sent report would be orphaned
       // (status confirmed, report_status sent → chargeVisit blocks
       // forever with report_not_current). An exact repeat stays a no-op.
+      if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned")) return json(409, { ok: false, error: "cleaning_started" });
+      if (wasConfirmed && reportSubmitted(row)) return json(409, { ok: false, error: "report_locked" });
       if (wasConfirmed && reportStatus === "sent" && !already) {
         return json(409, { ok: false, error: "report_already_sent" });
       }
@@ -2459,6 +2650,10 @@ export default async function handler(req: Req, res: Res) {
       // the same reasons as in confirm.
       if (!repair && !already && date < todayInNewYork(Date.now())) {
         return json(400, { ok: false, error: "confirmed_date_in_past", confirmed_date: date });
+      }
+      if (!repair && !already) {
+        const problem = await assignmentProblem(row, cleanerId, date, win, partner);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
       }
       // Metadata refresh (idempotent): the client page reads
       // confirmation from metadata, and the shared customer record may
@@ -2483,6 +2678,11 @@ export default async function handler(req: Req, res: Res) {
           already_confirmed: true,
         });
       }
+      // The link and both identities must change together. A delayed link
+      // write must never turn a replaced cleaner's URL into a valid one.
+      const renewPair = team.changed || (partner && !linkCoversDate(date, (row as unknown as CleanerRow).cleaner_token_expires));
+      const teamLink = renewPair ? mintV2Link(row.id, date) : null;
+      if (renewPair && !teamLink) return json(503, { ok: false, error: "reusable_unavailable" });
       // N09: revoke BEFORE the assignment lands, verified. The old
       // order (assign first, revoke best-effort after) let an A→B
       // change with a failed revoke keep the old secret bound to A —
@@ -2500,8 +2700,11 @@ export default async function handler(req: Req, res: Res) {
       // untouched: a repair keeps a submitted report in review.
       const saved = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
         cleaner_id: cleanerId,
+        ...(teamLink ? v2Fields(teamLink) : changed || firstAssignment ? clearPriorLink(row) : {}),
+        ...(team.changed && "job_response" in row ? { job_response: null } : {}),
         cleaner_name: name.slice(0, 80),
-        cleaner_profile: { phone: roster.phone, photo: roster.photo_url },
+        cleaner_profile: { phone: roster.phone, photo: roster.photo_url,
+          ...(partner ? { lead_name: roster.name, partner } : {}) },
         status: "confirmed",
         visit_date: date,
         window: win,
@@ -2532,7 +2735,10 @@ export default async function handler(req: Req, res: Res) {
       // link, and never by showing the OLD (expiring) link as live.
       let linkOut: { url: string; expires: string; reusable: boolean } | null = null;
       let linkRotationFailed = false;
-      if (changed || firstAssignment) {
+      if (teamLink) {
+        linkOut = { url: teamLink.url, expires: teamLink.expires, reusable: true };
+        await logEvent(row.id, bookingId, "owner", "cleaner_link_rotated", { reason: team.changed ? "team_changed" : "visit_rescheduled", expires: teamLink.expires });
+      } else if (changed || firstAssignment) {
         // H2: mint from the NEW confirmed date, not the row snapshot
         // taken before the update — a link minted from the old date can
         // expire before a rescheduled visit.
@@ -2589,7 +2795,7 @@ export default async function handler(req: Req, res: Res) {
       // Email second: a failed send keeps the assignment + confirmation
       // and surfaces as notification status, never as a rollback.
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
-      let emailSent = false;
+      let confirmationId: string | null = null;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
         const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
@@ -2603,8 +2809,10 @@ export default async function handler(req: Req, res: Res) {
             name: custName,
             ts: Math.floor(Date.now() / 1000),
           });
-          const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
-          emailSent = await sendConfirmationEmail({
+          const cents = row?.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
+          confirmationId = await sendConfirmationEmail({
+          emailOnly: !!row?.checklist?.email_only,
+          freeCancellation: freeCancellation(row?.checklist, events, row?.id),
             to: custEmail,
             firstName,
             date,
@@ -2618,9 +2826,11 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
+      const emailSent = confirmationId !== null;
       await logEvent(row.id, bookingId, "owner", "visit_confirmed", { date, ...arrivalWindowDetail(win), ...(repair ? { repair: true } : {}) });
-      await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
-      log("assign_confirm", { booking: bookingId, cleaner: name, emailSent, already: false });
+      await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed",
+        confirmationId ? { email_id: confirmationId } : {});
+      log("assign_confirm", { booking: bookingId, emailSent, already: false });
       return json(200, {
         ok: true,
         booking_confirmed: true,
@@ -2631,6 +2841,7 @@ export default async function handler(req: Req, res: Res) {
         email_sent: emailSent,
         already_confirmed: false,
         ...(linkOut ? { url: linkOut.url, expires: linkOut.expires, reusable: linkOut.reusable } : {}),
+        ...(teamLink ? partnerFields(teamLink, partner) : {}),
         ...(linkRotationFailed ? { cleaner_link_rotation_failed: true } : {}),
       });
     }
@@ -2646,7 +2857,7 @@ export default async function handler(req: Req, res: Res) {
         return json(409, { ok: false, error: "not_confirmed" });
       }
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
-      let emailSent = false;
+      let confirmationId: string | null = null;
       if (RESEND_API_KEY) {
         const custRes = await stripeGet(STRIPE_SECRET_KEY, `/customers/${customer.id}`);
         const contact = await bookingEmailContact(bookingId, typeof custRes.data["email"] === "string" ? (custRes.data["email"] as string) : "", typeof custRes.data["name"] === "string" ? (custRes.data["name"] as string) : "");
@@ -2660,8 +2871,10 @@ export default async function handler(req: Req, res: Res) {
             name: custName,
             ts: Math.floor(Date.now() / 1000),
           });
-          const cents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
-          emailSent = await sendConfirmationEmail({
+          const cents = row?.amount_cents ?? parseInt(meta["gh_first_price_cents"] ?? "", 10);
+          confirmationId = await sendConfirmationEmail({
+          emailOnly: !!row?.checklist?.email_only,
+          freeCancellation: freeCancellation(row?.checklist, events, row?.id),
             to: custEmail,
             firstName,
             date: row?.visit_date ?? meta["gh_confirmed_date"] ?? "",
@@ -2675,8 +2888,10 @@ export default async function handler(req: Req, res: Res) {
           });
         }
       }
+      const emailSent = confirmationId !== null;
       if (row) {
-        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed", {});
+        await logEvent(row.id, bookingId, "system", emailSent ? "confirmation_email_sent" : "confirmation_email_failed",
+          confirmationId ? { email_id: confirmationId } : {});
       }
       log("resend_confirmation", { booking: bookingId, emailSent });
       return json(200, { ok: true, email_sent: emailSent });
@@ -3274,6 +3489,7 @@ export default async function handler(req: Req, res: Res) {
       // returned report cannot be sent to the client from here.
       let finalPhotos = photos;
       const visitRow = await latestVisit(bookingId);
+      if (row && (!visitRow || visitRow.id !== row.id)) return json(409, { ok: false, error: "visit_state_changed" });
       // The stable storage paths of the rebuilt photo set, for the
       // double-send guard below. The guard must hash the SAME input
       // the cleaner's auto-publish hashes (raw storage paths) —
@@ -3309,6 +3525,10 @@ export default async function handler(req: Req, res: Res) {
         // happens. Same 409 shape as confirm/assign_confirm.
         if (visitRow.status === "cancelled") {
           return json(409, { ok: false, error: "visit_cancelled", status: visitRow.status });
+        }
+        if (allRoomsSkipped(visitRow.checklist?.rooms)) return json(409, { ok: false, error: "no_work_completed" });
+        if (visitRow.report_status === "submitted" && scopeReviewRooms(visitRow.checklist?.rooms).length && !parsed.data.reviewed_scope) {
+          return json(409, { ok: false, error: "scope_review_required" });
         }
         if (visitRow.checklist?.concerns?.some((c) => !c.decision)) return json(409, { ok: false, error: "owner_decision_required" });
         if (visitRow.report_status !== "submitted" && visitRow.report_status !== "sent") {
@@ -3441,7 +3661,7 @@ export default async function handler(req: Req, res: Res) {
             photoDownloadTtl(p.created_at, photoPublicationSentAt(p.created_at, p.kind, visitRow.report_sent_at, publications.publications, p.id), 1) > 0);
           const rooms = visitRow.checklist?.rooms ?? [];
           const modern = rooms.some((r) => r.result);
-          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
+          if (modern && rooms.some((r) => roomNeeds(r, dbPhotos, visitRow.no_photo_zones, rooms.map(room => room.name)) || skipNeedsOwner(r, visitRow.checklist?.concerns))) {
             return json(409, { ok: false, error: "rooms_incomplete" });
           }
           if (!modern && dbPhotos.length === 0) {
@@ -3679,6 +3899,7 @@ export default async function handler(req: Req, res: Res) {
           const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
           const renderedReportEmail = reportEmail({
             firstName, link,
+            lockedUp: Boolean(visitRow?.checklist?.locked_on),
             frequency: await loadBookingFrequency(bookingId, { events }),
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
             deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
@@ -3844,6 +4065,7 @@ export default async function handler(req: Req, res: Res) {
         const journaled = await logEventStrict(visitRow.id, bookingId, "owner", "report_sent", {
           version, report_sent_at: sentAt, ...photoPublication,
           email_sent: true, photos: reportPhotoCount, reminders_rearmed: true,
+            ...(parsed.data.reviewed_scope ? { reviewed_scope: true } : {}),
         });
         if (!journaled) {
           logErr("send_report", "email sent but report_sent journal failed — retry repairs it");
@@ -3945,6 +4167,12 @@ export default async function handler(req: Req, res: Res) {
           });
           const firstName = custName.trim().split(/\s+/)[0] || "there";
           try {
+            const link = `${gatehouseSiteOrigin()}/visit?bt=${token}`;
+            const paragraphs = [
+              "Your requested date is unavailable.",
+              alts.length ? `Available dates: ${alts.map(emailDate).join(", ")}.` : "",
+              "Choose another date or cancel for free. Your card stays on file. You haven’t been charged.",
+            ].filter(Boolean);
             const resp = await fetch("https://api.resend.com/emails", {
               method: "POST",
               headers: {
@@ -3956,11 +4184,8 @@ export default async function handler(req: Req, res: Res) {
                 to: [custEmail],
                 reply_to: "hello@gatehousehomecleaning.com",
                 subject: "About your requested date",
-                text:
-                  `Hi ${firstName},\n\nThanks for your request. The date you picked doesn't work on our side` +
-                  (alts.length ? ` — here are the closest dates we can do: ${alts.join(", ")}.` : ".") +
-                  `\n\nPick one of these, suggest another date, or cancel the request — all from your visit page (nothing to fill in again):\n\n${gatehouseSiteOrigin()}/visit?bt=${token}\n\n` +
-                  `Your card stays on file, and nothing is charged. If none of the dates work and you cancel, there is no fee for cancelling now.\n\nGatehouse Home Cleaning\n`,
+                text: `Hi ${firstName},\n\n${paragraphs.join("\n\n")}\n\nView your visit:\n${link}\n\nGatehouse Home Cleaning\n`,
+                html: emailDocument({ firstName, heading: "Please choose another date", paragraphs, action: { url: link, label: "View your visit" } }),
               }),
               signal: AbortSignal.timeout(15000),
             });
@@ -3995,11 +4220,21 @@ export default async function handler(req: Req, res: Res) {
       let name = (parsed.data.cleaner_name ?? "").trim();
       let photo = (parsed.data.cleaner_photo ?? "").trim();
       let rosterPhone: string | null | undefined;
+      const oldProfile = parseCleanerProfile(row?.cleaner_profile);
+      // A phone/photo-only edit is not a team change. Only roster picks may
+      // select or remove the second cleaner.
+      if (!rosterId && parsed.data.partner_id !== undefined) return json(400, { ok: false, error: "cleaner_id_required" });
+      const team = rosterId ? await teamAssignment(row, rosterId, parsed.data.partner_id)
+        : { partner: oldProfile.partner, changed: false };
+      if ("error" in team) return json(team.status, { ok: false, error: team.error });
+      const { partner } = team;
+      let leadName = oldProfile.lead_name;
       if (rosterId) {
         const roster = await findRosterCleaner(rosterId);
         if (!roster) return json(404, { ok: false, error: "cleaner_not_found" });
         if (!roster.active) return json(409, { ok: false, error: "cleaner_inactive" });
-        name = roster.name;
+        leadName = roster.name;
+        name = teamName(roster.name, partner);
         photo = roster.photo_url ?? "";
         rosterPhone = roster.phone;
       } else if (prevCleaner && name && prevCleaner !== name) {
@@ -4027,8 +4262,14 @@ export default async function handler(req: Req, res: Res) {
       // a change of person; the name is only the fallback for rows
       // minted before cleaner_id existed.
       const rowCleanerId = (row as unknown as { cleaner_id?: string | null } | null)?.cleaner_id ?? null;
-      const changed = Boolean(prevCleaner) && (rosterId && rowCleanerId ? rowCleanerId !== rosterId : prevCleaner !== name);
+      const changed = Boolean(prevCleaner) && (team.changed || (rosterId && rowCleanerId ? rowCleanerId !== rosterId : prevCleaner !== name));
       const firstAssignment = !prevCleaner;
+      if (row && rosterId && (changed || firstAssignment) && row.visit_date && row.window) {
+        const problem = await assignmentProblem(row, rosterId, row.visit_date, row.window, partner);
+        if (problem) return json(problem === "db_error" ? 502 : 409, { ok: false, error: problem });
+      }
+      const teamLink = row && team.changed ? mintV2Link(row.id, row.visit_date) : null;
+      if (team.changed && !teamLink) return json(503, { ok: false, error: "reusable_unavailable" });
       // N09: revoke BEFORE any cleaner change lands (profile, name,
       // link). A failed revoke aborts the whole assignment, so a
       // failed A→B change can never leave A's secret re-exposable.
@@ -4054,6 +4295,7 @@ export default async function handler(req: Req, res: Res) {
       // same-person edit an absent key leaves the value untouched — but
       // a CHANGE of person always resets the profile, so the new cleaner
       // never silently inherits the previous person's phone or photo.
+      const atomic = Boolean(teamLink || partner || (row && "job_response" in row));
       let nextProfile: CleanerProfile | null = null;
       let profileSaved = true;
       if (row && (changed || rosterId || parsed.data.cleaner_phone !== undefined || parsed.data.cleaner_photo !== undefined)) {
@@ -4064,21 +4306,28 @@ export default async function handler(req: Req, res: Res) {
               phone: parsed.data.cleaner_phone !== undefined ? (phoneRaw && phoneRaw.length > 0 ? phoneRaw : null) : base.phone,
               photo: parsed.data.cleaner_photo !== undefined ? (photo ? photo : null) : base.photo,
             };
-        // Separate PATCH on purpose: if the profile columns are absent
-        // (migration not applied), this fails alone and must not take
-        // the name assignment or the link down with it.
-        profileSaved = await dbUpdate("gh_visits", `id=eq.${row.id}`, { cleaner_profile: nextProfile });
+        if (partner) Object.assign(nextProfile, { partner, lead_name: leadName });
+        // Only legacy installations may lack the profile columns. For teams
+        // the profile is the assignment and must be saved in the same CAS.
+        if (!atomic) profileSaved = await dbUpdate("gh_visits", `id=eq.${row.id}`, { cleaner_profile: nextProfile });
       }
       let linkOut: { url: string; expires: string; reusable: boolean } | null = null;
       if (row) {
         // MB-11 (DA-38): the cleaner_name write is checked — the old
         // code awaited it without looking, so a failed write still
         // returned 200 with a link for a cleaner the row never got.
-        const nameSaved = await dbUpdate("gh_visits", `id=eq.${row.id}`, {
+        const patch = {
           cleaner_name: name.slice(0, 80),
           ...(rosterId ? { cleaner_id: rosterId } : {}),
-        });
-        if (!nameSaved) {
+          ...(atomic && nextProfile ? { cleaner_profile: nextProfile } : {}),
+          ...(team.changed && "job_response" in row ? { job_response: null } : {}),
+          ...(teamLink ? v2Fields(teamLink) : changed || firstAssignment ? clearPriorLink(row) : {}),
+        };
+        const nameSaved = atomic
+          ? await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), patch)
+          : (await dbUpdate("gh_visits", `id=eq.${row.id}`, patch) ? 1 : -1);
+        if (nameSaved === 0) return json(409, { ok: false, error: "visit_state_changed" });
+        if (nameSaved !== 1) {
           logErr("set_cleaner", "visit row update failed");
           return json(502, { ok: false, error: "db_error" });
         }
@@ -4093,7 +4342,10 @@ export default async function handler(req: Req, res: Res) {
           });
         }
         const visitRow = row as unknown as CleanerRow;
-        if (changed || firstAssignment) {
+        if (teamLink) {
+          linkOut = { url: teamLink.url, expires: teamLink.expires, reusable: true };
+          await logEvent(row.id, bookingId, "owner", "cleaner_link_rotated", { reason: "team_changed", expires: teamLink.expires });
+        } else if (changed || firstAssignment) {
           // A different person (or the first assignment) revokes the
           // previous access: issue a fresh link and return it at once.
           const v2 = mintV2Link(row.id, row.visit_date);
@@ -4168,6 +4420,7 @@ export default async function handler(req: Req, res: Res) {
         cleaner_email_sent: cleanerEmailSent,
         cleaner_profile: nextProfile,
         cleaner_profile_saved: profileSaved,
+        ...(teamLink ? partnerFields(teamLink, partner) : {}),
         ...(linkOut ? { url: linkOut.url, expires: linkOut.expires, reusable: linkOut.reusable } : { reusable: false }),
       });
     }
@@ -4265,6 +4518,7 @@ export default async function handler(req: Req, res: Res) {
       }
       const journal = await loadCancellationJournal(row.id);
       if (!journal.ok) return json(502, { ok: false, error: "db_unreadable" });
+      if (freeCancellation(row.checklist, journal.rows, row.id)) return json(409, { ok: false, error: "no_fee_due" });
       const cancelEv = latestEvent(journal.rows, "visit_cancelled");
       const feeCents = typeof cancelEv?.detail?.["fee_cents"] === "number"
         ? (cancelEv.detail["fee_cents"] as number)

@@ -98,7 +98,7 @@ export function scheduleSnapshotMatch(row: { id: string; status: string | null; 
 export function loadCancellationJournal(visitId: string) {
   return dbSelectStrict<{ event: string; detail: Record<string, unknown> | null; created_at: string }>(
     "gh_events",
-    `visit_id=eq.${encodeURIComponent(visitId)}&or=(event.in.(visit_confirmed,visit_cancelled,fee_charged,cancellation_fee_paid),and(event.eq.date_proposed,detail->>alt_dates.not.is.null))&order=created_at.desc,id.desc`,
+    `visit_id=eq.${encodeURIComponent(visitId)}&or=(event.in.(visit_confirmed,visit_cancelled,fee_charged,cancellation_fee_paid,visit_created),and(event.eq.date_proposed,detail->>alt_dates.not.is.null))&order=created_at.desc,id.desc`,
   );
 }
 
@@ -175,6 +175,23 @@ export async function dbUpdateCount(
 ): Promise<number> {
   const rows = await dbUpdateReturning(table, match, patch);
   return rows?.length ?? -1;
+}
+
+// A dispute may be recorded while the payment is still pending. Every
+// writer that settles it must check the same visit and intent. A later
+// resolution wins, including when Stripe retries an old confirmation.
+export async function applyEarlierDispute(visitId: string, intentId: string): Promise<boolean> {
+  const history = await dbSelectStrict<{ event: string; detail: Record<string, unknown> | null }>(
+    "gh_events", `visit_id=eq.${encodeURIComponent(visitId)}&event=in.(payment_disputed,issue_resolved)&order=created_at.desc,id.desc`,
+  );
+  if (!history.ok) return false;
+  const last = history.rows.find(e => e.event === "issue_resolved" || (e.event === "payment_disputed"
+    && (e.detail?.payment_intent === intentId || e.detail?.payment_intent_id === intentId)));
+  if (last?.event !== "payment_disputed") return true;
+  const n = await dbUpdateCount("gh_visits",
+    `id=eq.${encodeURIComponent(visitId)}&status=eq.paid&payment_intent_id=eq.${encodeURIComponent(intentId)}`,
+    { issue_open: true, issue_ever: true });
+  return n === 1;
 }
 
 /** Upsert on a unique constraint (e.g. booking_id,visit_no). */

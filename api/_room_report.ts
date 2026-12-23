@@ -1,3 +1,4 @@
+import type { VisitPriority } from "./_visit_priority.js";
 import { photoBlocked } from "./_photo_policy.js";
 
 export const roomResults = { complete: "Complete", partial: "Partially complete", skipped: "Skipped" } as const;
@@ -12,19 +13,29 @@ export type ChecklistRoom = {
 };
 export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_skipped"; note: string; decision?: string };
 export type Checklist = {
+  partner_done?: string;
+  partner_note?: string;
+  team_revisions?: { lead?: string; partner?: string };
+  email_only?: boolean;
+  email_access?: string;
+  visit_priority?: VisitPriority;
+  priority_reviewed?: boolean;
   rooms: ChecklistRoom[];
   problem_note?: string;
+  free_cancellation?: boolean; // Set by the server only on new requests.
+  started_at?: string;
   submitted_at?: string;
+  locked_on?: string; // Server-recorded cleaner confirmation for this service date.
   concerns?: CleanerConcern[];
   correction?: { room: string; task: string };
   delivery?: { at: string; sealed: string; first_at?: string; photo_ids?: string[] };
   previous_report?: { rooms: ChecklistRoom[]; paths: string[] };
 };
 
-export function roomNeeds(room: ChecklistRoom, photos: { room: string; kind: string }[], zones?: string | null): string | null {
+export function roomNeeds(room: ChecklistRoom, photos: { room: string; kind: string }[], zones?: string | null, names?: string[]): string | null {
   if (!room.result) return "Choose a room result.";
   if (room.result !== "complete" && !room.skip_reason?.trim()) return "Add what you skipped and why.";
-  if (room.result !== "skipped" && !room.no_photos && !photoBlocked(zones, room.name) &&
+  if (room.result !== "skipped" && !room.no_photos && !photoBlocked(zones, room.name, names) &&
       !photos.some((p) => p.room === room.name && p.kind === "after")) return "Add one after photo.";
   return null;
 }
@@ -35,7 +46,7 @@ export function skipNeedsOwner(room: ChecklistRoom, concerns: CleanerConcern[] =
 }
 
 export function roomPhotosBlocked(checklist: Pick<Checklist, "rooms"> | null | undefined, zones: string | null | undefined, room: string): boolean {
-  return photoBlocked(zones, room) || checklist?.rooms?.some((r) => r.name === room && r.no_photos) === true;
+  return photoBlocked(zones, room, checklist?.rooms?.map(r => r.name)) || checklist?.rooms?.some((r) => r.name === room && r.no_photos) === true;
 }
 
 export function customerRooms(rooms: ChecklistRoom[]): ChecklistRoom[] {
@@ -44,4 +55,27 @@ export function customerRooms(rooms: ChecklistRoom[]): ChecklistRoom[] {
     ...(r.result ? { result: r.result } : {}), ...(r.skip_reason ? { skip_reason: r.skip_reason } : {}),
     ...(r.no_photos ? { no_photos: true } : {}),
   }));
+}
+
+// An explicit no-work report is never billable, even when all skips were agreed.
+// A completed room with a photo opt-out still counts as work.
+export function allRoomsSkipped(rooms?: ChecklistRoom[] | null): boolean {
+  return Array.isArray(rooms) && rooms.length > 0 && rooms.every(r => r.result === "skipped");
+}
+
+// The cleaner marks results per room. Use server-owned scope labels, not a
+// guess about which item the free-text note describes.
+export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[] {
+  return (Array.isArray(rooms) ? rooms : []).filter(r => (r.result === "partial" || r.result === "skipped") &&
+    (["Additional agreed work", "Garage", "Finished basement", "Laundry room"].includes(r.name) || (r.items ?? []).some(it =>
+      /^Inside (oven|fridge|cabinets)\b/i.test(it.label))));
+}
+
+export function reportSubmitted(row?: { report_status?: string | null; status?: string | null } | null): boolean {
+  return row?.report_status === "submitted" || row?.status === "report_submitted";
+}
+
+export function cleaningStarted(row?: { checklist?: unknown } | null): boolean {
+  const c = row?.checklist;
+  return !!c && typeof c === "object" && "started_at" in c && typeof c.started_at === "string" && !!c.started_at;
 }

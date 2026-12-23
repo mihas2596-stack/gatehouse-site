@@ -391,6 +391,7 @@ describe("issue decision actions", () => {
     expect(rows[0]["issue_ever"]).toBe(true);
     const clientMail = resendCalls.find((c) => c.to.includes("client@example.com"));
     expect(clientMail?.subject).toBe("We received your cleaning concern");
+    expect(clientMail?.text).not.toContain("Streaks on the floor");
     expect(clientMail?.text).toContain("We've received your message and paused payment for this visit.");
     expect(clientMail?.text).toContain("We aim to provide a decision within 72 hours.");
     expect(clientMail?.text).toContain("Your card won't be charged unless you approve the report.");

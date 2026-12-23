@@ -63,12 +63,13 @@ describe("fix9 — mobile walkthrough fixes", () => {
     );
 
     const footer = screen.getByRole("contentinfo");
-    const spacer = footer.querySelector("div.h-20");
+    const spacer = footer.querySelector(".mobile-cta-space");
     expect(spacer).not.toBeNull();
+    expect(spacer).toHaveClass("h-16", "box-content", "md:hidden");
     expect(spacer).toHaveAttribute("aria-hidden", "true");
     // The old dead band: a spacer as a direct child of the page shell,
     // after the footer, on the page background.
-    expect(document.querySelector("div.min-h-screen > div.h-20")).toBeNull();
+    expect(document.querySelector("div.min-h-screen > .mobile-cta-space")).toBeNull();
   });
 
   it("sample-report badge is short and keeps the demo meaning", () => {

@@ -1,11 +1,13 @@
 import { Helmet } from "react-helmet-async";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { FAQS, FAQ_GROUPS } from "@/config/faqs";
 
-const FAQ = () => (
+const FAQ = () => {
+  const { hash } = useLocation();
+  return (
   <div className="page-shell">
     <SEO
       title="House Cleaning FAQ | Gatehouse Home Cleaning"
@@ -52,16 +54,17 @@ const FAQ = () => (
         {FAQ_GROUPS.map((g) => {
           const items = FAQS.filter((f) => f.group === g);
           if (items.length === 0) return null;
+          const target = items.find(item => item.anchor && hash === `#${item.anchor}`);
           return (
             <section key={g} id={`faq-${g.toLowerCase()}`} className="mb-10 scroll-mt-24">
               <h2 className="font-heading text-2xl font-bold mb-4">{g}</h2>
-              <Accordion type="single" collapsible className="rounded-2xl border border-border bg-card px-5">
+              <Accordion key={target?.anchor ?? g} type="single" collapsible defaultValue={target?.anchor} className="rounded-2xl border border-border bg-card px-5">
                 {items.map((faq, index) => (
-                  <AccordionItem key={faq.q} value={`item-${index}`}>
+                  <AccordionItem key={faq.q} value={faq.anchor ?? `item-${index}`} id={faq.anchor} className="scroll-mt-24">
                     <AccordionTrigger className="text-left font-heading text-base font-semibold text-sage-foreground hover:no-underline md:text-lg">
                       {faq.q}
                     </AccordionTrigger>
-                    <AccordionContent className="text-base leading-relaxed text-muted-foreground">
+                    <AccordionContent className="text-base leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                       {faq.a}
                       {faq.link && (
                         <>
@@ -87,6 +90,7 @@ const FAQ = () => (
       </div>
     </section>
   </div>
-);
+  );
+};
 
 export default FAQ;

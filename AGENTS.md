@@ -13,3 +13,7 @@
 ## December 5, 2026 owner decision on photo retention
 
 Gatehouse keeps report photos for 90 days after the report is sent. For unpublished photos and photos attached to a complaint, count from upload. The same deadline applies to every visit, including unpaid, refunded, cancelled and disputed visits. The owner chose a single deadline so clients know when photos of their homes leave the platform. A complaint still blocks automatic payment.
+
+## December 14, 2026 owner decision on simplicity
+
+For every screen and message, make the current status and one next action obvious on a phone. Say when no action is needed. Keep essential prices, deadlines, payment effects and the option to report a problem visible. Remove repeated instructions, internal details and unrelated choices. Keep private job details on the appropriate role's page.

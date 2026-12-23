@@ -518,15 +518,15 @@ async function maybeSendCardSavedEmail(
   const explainer = ownRow?.issue_ever || ownRow?.issue_open ? "Automatic payment stays off for this visit. You choose when to approve the report and pay." : "";
   const requestSummary = `Service: ${service}${price ? `\nFirst visit: ${priceWithFrequency(price, frequency)}` : ""}${date ? `\nRequested date: ${emailDate(date)}` : ""}`;
   const confirmed = ownRow?.status !== "cancelled" && ownEvents.some((e) => e.event === "visit_confirmed");
-  const nextStep = ownRow?.report_sent_at ? "Your report and payment status are on Your visit." : confirmed ? "Your cleaning is confirmed. Details are on Your visit." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
+  const nextStep = ownRow?.report_sent_at ? "Open your visit to see your report and payment status." : confirmed ? "Your cleaning is confirmed." : `No action needed right now. Your visit isn’t confirmed yet. ${pendingVisitUpdate(deadline)}`;
   const hasVisit = hasCleaningRequest(ownRow, payload, customer.metadata);
   const paragraphs = hasVisit ? [nextStep, requestSummary, explainer] : ["You haven’t requested a cleaning yet. Get a price and choose a date when you’re ready."];
-  const action = hasVisit ? { url: visitUrl, label: "Your visit" } : { url: `${siteOrigin}/quote`, label: "Get a cleaning price" };
+  const action = hasVisit ? { url: visitUrl, label: "View my visit" } : { url: `${siteOrigin}/quote`, label: "Get a cleaning price" };
   const text = `Hi ${firstName},\n\nYour card is saved. $0 was charged today.\n\n${paragraphs.filter(Boolean).join("\n\n")}\n\n${action.label}:\n${action.url}\n\nGatehouse Home Cleaning\n`;
   const html = emailDocument({
     firstName, heading: "Card saved — $0 charged today",
     paragraphs,
-    action,
+    action, linkNote: hasVisit,
   });
   try {
     const resp = await fetch("https://api.resend.com/emails", {

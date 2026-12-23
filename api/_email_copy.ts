@@ -1,3 +1,4 @@
+import { ISSUE_CONFIRMATION, ISSUE_STEPS } from "../src/config/reclean.js";
 import { bookingFrequencyLabel } from "../src/lib/bookingFrequency.js";
 
 // Presentation only. Prices, recipients, deadlines and send/idempotency
@@ -20,9 +21,11 @@ export function emailArrivalWindow(value: string): string {
   return labels[value] ?? (value ? `${value}${/ET|Atlanta|Eastern/i.test(value) ? "" : " (Atlanta time)"}` : "To be confirmed");
 }
 
+export const paymentReviewCopy = `You have 24 hours after we send your photo report to approve payment or report an issue. If you do neither, we’ll charge your card at the next scheduled billing time after that window.\n\n${ISSUE_STEPS} ${ISSUE_CONFIRMATION} Only your new approval can authorize payment (closing the issue does not restart it).`;
+
 export function paymentEmailCopy(amount: string): string {
   const charge = amount && amount !== "—" ? amount : "the agreed visit amount";
-  return `Due today: $0.\n\nReview & pay: approving your photo report charges your card ${charge} immediately.\n\nAutomatic payment: if you don't approve or report an issue within 24 hours, we'll charge your card at the next scheduled billing time after that window.\n\nNeed help? Choose "Report an issue" on your visit page within 24 hours. This blocks automatic charging for this visit; closing the issue does not restart it.`;
+  return `Due today: $0.\n\nReview & pay: approving your photo report charges your card ${charge} immediately.\n\n${paymentReviewCopy}`;
 }
 
 export function emailDocument(options: {
@@ -30,35 +33,53 @@ export function emailDocument(options: {
   action?: { url: string; label: string };
   linkNote?: boolean;
   supportNote?: boolean;
+  actionAfter?: number;
 }): string {
   const paragraphs = options.paragraphs.flatMap((p) => p.split("\n\n")).filter(Boolean);
-  const paragraph = (p: string) => `<p style="margin:18px 0;">${esc(p).replace(/\n/g, "<br>")}</p>`;
-  const action = options.action ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0;"><tr><td style="background:#99532f;border-radius:8px;"><a href="${esc(options.action.url)}" style="display:inline-block;padding:16px 24px;color:#fff;font-size:18px;font-weight:bold;text-decoration:none;">${esc(options.action.label)}</a></td></tr></table>` : "";
-  return `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;color:#292725;font-size:18px;line-height:1.6;">` +
-    `<p style="font-size:16px;font-weight:bold;color:#35563d;">GATEHOUSE HOME CLEANING</p><p>Hi ${esc(options.firstName)},</p><h1 style="font-size:28px;line-height:1.25;margin:18px 0;">${esc(options.heading)}</h1>` +
-    paragraphs.slice(0, 2).map(paragraph).join("") + action + paragraphs.slice(2).map(paragraph).join("") +
-    (options.supportNote !== false ? `<p style="border-top:1px solid #e6d8c9;padding-top:20px;font-size:16px;">Questions? Reply to this email or contact <a href="mailto:hello@gatehousehomecleaning.com">hello@gatehousehomecleaning.com</a>.</p>` : "") +
-    (options.action && options.linkNote !== false ? `<p style="font-size:16px;color:#4c4945;">Keep this email — its private link is for this visit.</p>` : "") + `<p>Gatehouse Home Cleaning</p></div>`;
+  const paragraph = (p: string) => `<p style="margin:14px 0;">${esc(p).replace(/\n/g, "<br>")}</p>`;
+  const position = options.actionAfter ?? 2;
+  const action = options.action ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:18px 0;max-width:100%;"><tr><td style="background:#904b29;border-radius:8px;text-align:center;"><a href="${esc(options.action.url)}" style="display:block;padding:14px 20px;color:#fff;font-size:18px;line-height:1.35;font-weight:bold;text-decoration:none;">${esc(options.action.label)}</a></td></tr></table>` : "";
+  const notes = [
+    options.action && options.linkNote !== false && "Keep this link private.",
+    options.supportNote !== false && "Questions? Reply to this email.",
+  ].filter(Boolean).join(" ");
+  return `<div lang="en" style="font-family:Arial,sans-serif;max-width:540px;margin:0 auto;padding:16px;color:#292725;font-size:18px;line-height:1.5;overflow-wrap:anywhere;word-break:break-word;">` +
+    `<p style="margin:0 0 12px;font-size:16px;font-weight:bold;color:#35563d;">Gatehouse Home Cleaning</p>` +
+    `<h1 style="font-size:26px;line-height:1.2;margin:0 0 12px;">${esc(options.heading)}</h1>` +
+    (options.firstName && !["there", "Gatehouse"].includes(options.firstName) ? `<p style="margin:0;">Hi ${esc(options.firstName)},</p>` : "") +
+    paragraphs.slice(0, position).map(paragraph).join("") + action + paragraphs.slice(position).map(paragraph).join("") +
+    (notes ? `<p style="border-top:1px solid #e6d8c9;padding-top:12px;font-size:16px;color:#4c4945;">${notes}</p>` : "") + "</div>";
+}
+
+function reviewMessage(firstName: string, link: string, heading: string, paragraphs: string[]) {
+  const label = "View report";
+  return {
+    text: [`Hi ${firstName},`, heading, paragraphs[0], `${label}:\n${link}`, ...paragraphs.slice(1),
+      "Keep this link private.", "Gatehouse Home Cleaning"].join("\n\n") + "\n",
+    html: emailDocument({ firstName, heading, paragraphs, action: { url: link, label }, actionAfter: 1, supportNote: false }),
+  };
 }
 
 export function reportEmail(options: {
   firstName: string; link: string; amount: string; deadline: string; autoChargeBlocked: boolean;
   frequency?: string | null;
+  lockedUp?: boolean;
 }): { text: string; html: string } {
   const amount = options.amount || "the visit amount shown on your report";
   const frequency = bookingFrequencyLabel(options.frequency);
-  const paragraphs = [
-    `If everything looks good, choose "Approve & pay". This charges your card ${amount}${frequency ? ` (${frequency})` : ""} immediately.`,
-    options.autoChargeBlocked
-      ? "Automatic charging is blocked for this visit. It won’t restart on its own."
-      : `You have 24 hours to review. If you don’t approve or report an issue, we’ll charge at the next scheduled billing time after that window.${options.deadline ? ` Review by ${options.deadline} (Atlanta time).` : ""}`,
-    'Something missed? Choose "Report an issue" on Your visit within the review window. This blocks automatic charging; it does not resume on its own.',
+  const approval = `“Approve & pay” charges your card ${amount}${frequency ? ` (${frequency})` : ""} immediately.`;
+  const paragraphs = options.autoChargeBlocked ? [
+    "Automatic charging is blocked for this visit. Only you can approve payment.",
+    approval,
+    `Something still wrong? ${ISSUE_STEPS}`,
+  ] : [
+    options.deadline ? `Review by ${options.deadline} (Atlanta time).` : "Please review your report within 24 hours.",
+    approval,
+    `Something wrong? ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} It won’t restart on its own.`,
+    "If you do neither within 24 hours after we send your report, we’ll charge your card at the next scheduled billing time.",
   ];
-  const heading = "Your cleaning report is ready";
-  return {
-    text: `Hi ${options.firstName},\n\n${heading}.\n\n${paragraphs.join("\n\n")}\n\nYour visit: ${options.link}\n\nGatehouse Home Cleaning\n`,
-    html: emailDocument({ firstName: options.firstName, heading, paragraphs, action: { url: options.link, label: "Your visit" }, supportNote: false }),
-  };
+  if (options.lockedUp) paragraphs.unshift("Your cleaner confirmed they locked up and left your home.");
+  return reviewMessage(options.firstName, options.link, "Your cleaning report is ready", paragraphs);
 }
 
 export function emailReviewDeadline(deadlineMs: number): string {
@@ -74,15 +95,24 @@ export function reportReminderEmail(options: {
   const deadline = emailReviewDeadline(options.issueDeadlineMs);
   const heading = "Your cleaning report is waiting";
   const remaining = options.nowMs < options.issueDeadlineMs;
-  const paragraphs = [
-    'Open Your visit. Choose "Approve & pay" to charge the agreed amount.',
-    remaining
-      ? `Review by ${deadline} (Atlanta time). Choose "Report an issue" in time to stop automatic payment; it won’t restart on its own.`
-      : 'The 24-hour review period has ended. If something is wrong, open Your visit for available options.',
-    "If you didn’t approve or report an issue within 24 hours, automatic payment can run at the next scheduled billing time after the review period.",
+  const paragraphs = remaining ? [
+    `Review by ${deadline} (Atlanta time).`,
+    `Choose “Approve & pay” to pay now. Something wrong? ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} It won’t restart on its own.`,
+    "If you do neither within 24 hours after we sent your report, we’ll charge your card at the next scheduled billing time.",
+  ] : [
+    "The 24-hour review period has ended. Check your payment status on your visit page.",
+    "If you didn’t approve or report an issue, your card may be charged at the next scheduled billing time.",
   ];
+  return reviewMessage(options.firstName, options.link, heading, paragraphs);
+}
+
+export function receiptEmail(firstName: string, heading: string, details: string, link: string, kind: "cleaning" | "cancellation" = "cleaning") {
+  const help = kind === "cancellation"
+    ? "Questions about this fee? Call Gatehouse at (770) 525-8599 with the booking number above."
+    : `Something wrong? ${ISSUE_STEPS} We’ll reply within one business day.`;
   return {
-    text: `Hi ${options.firstName},\n\n${heading}.\n\n${paragraphs.join("\n\n")}\n\nYour visit: ${options.link}\n\nGatehouse Home Cleaning\n`,
-    html: emailDocument({ firstName: options.firstName, heading, paragraphs, action: { url: options.link, label: "Your visit" }, supportNote: false }),
+    text: [`Hi ${firstName},`, heading, details, help, link, "Gatehouse Home Cleaning"].join("\n\n") + "\n",
+    html: emailDocument({ firstName, heading, paragraphs: [details, help], supportNote: false,
+      action: { url: link, label: kind === "cancellation" ? "View my visit" : "View report" } }),
   };
 }

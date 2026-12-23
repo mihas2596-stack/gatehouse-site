@@ -1,3 +1,4 @@
+import { readPriority } from "./_visit_priority.js";
 import { authorizeSmsVisitScope, bookingReadToken, type SmsVisitScope } from "./_booking_links.js";
 import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // /api/report — client-facing photo-report portal endpoint.
@@ -45,6 +46,8 @@ export { isFutureVisitDate };
 // (pinned at submission) and gh_events (per-booking journal) win for any
 // booking the customer is not currently bound to.
 type BookingRow = {
+  is_test?: boolean;
+  service?: string | null;
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; report_sent_at: string | null;
   report_status: string | null; receipt_email_id?: string | null;
@@ -643,6 +646,7 @@ export default async function handler(req: Req, res: Res) {
     let reason = "";
     let room = "";
     let photoB64 = "";
+    let photoSupplied = false;
     let seenPublicationId = "";
     let visitIdForRequest = "";
     let resolveIssue = false;
@@ -667,6 +671,7 @@ export default async function handler(req: Req, res: Res) {
       }
       // Optional photo from the client (data URL or raw base64, ~1MB cap).
       // A failed or oversized photo NEVER blocks the issue itself.
+      photoSupplied = typeof body["photo"] === "string" && body["photo"].length > 0;
       if (typeof body["photo"] === "string" && body["photo"].length <= 1_400_000) {
         photoB64 = body["photo"].replace(/^data:image\/[a-zA-Z]+;base64,/, "");
         if (!/^[A-Za-z0-9+/=\s]+$/.test(photoB64)) photoB64 = "";
@@ -840,7 +845,7 @@ export default async function handler(req: Req, res: Res) {
     // report as if the cleaning had no photos.
     let dbPhotosFailed = false;
     let photosExpired = false;
-    let photoSaveFailed = Boolean(photoB64 && !row);
+    let photoSaveFailed = photoSupplied && (!photoB64 || !row);
     const zones = row?.no_photo_zones ?? meta["gh_no_photo_zones"] ?? "";
     const previous = row?.report_status !== "sent" && row?.report_sent_at ? row.checklist?.previous_report : null;
     const canReadReport = payload.preview === true || Boolean(meta["gh_report_sent_at"]);
@@ -936,6 +941,7 @@ export default async function handler(req: Req, res: Res) {
       }
     }
     const booking: Record<string, string> = { ...payloadBooking };
+    if (!booking.service && row?.service) booking.service = row.service;
     const firstPrice = money(meta["gh_first_price_cents"]);
     if (firstPrice) booking.first = firstPrice;
     if (meta["gh_confirmed_date"]) booking.date = meta["gh_confirmed_date"];
@@ -968,7 +974,12 @@ export default async function handler(req: Req, res: Res) {
       const deadlineMs = sentAt && !timerBounced
         ? autoChargeDeadlineMs(sentAt, meta["gh_confirmed_date"] || row?.visit_date || "")
         : null;
-      const issueDeadlineMs = timerBounced ? null : reportIssueWindowEnds(row?.report_sent_at ?? sentAt);
+      // Mirror both POST windows without using the customer's device clock.
+      const published = row?.report_sent_at ?? sentAt;
+      const reportEnd = reportIssueWindowEnds(published);
+      const damageEnd = damageClaimWindowEnds(row, published);
+      const issueDeadlineMs = timerBounced ? null : reportEnd;
+      const now = Date.now();
       const deadline = deadlineMs !== null ? new Date(deadlineMs).toISOString() : null;
       // Never fall back to metadata URLs after a failed database/history read.
       // Legacy URL reports have no upload timestamps: their first known
@@ -995,6 +1006,7 @@ export default async function handler(req: Req, res: Res) {
         // "waived", never an Approve button.
         state: row?.charge_waived === true || everWaivedDecision(events) ? "waived" as ReportState : deriveState(meta),
         booking,
+        is_test: row?.is_test === true,
         approval_date_block: approvalDateBlock(row, events, meta),
         // The cleaner who did the visit — /visit names them, /report
         // must too, so the two pages of one report agree.
@@ -1024,6 +1036,9 @@ export default async function handler(req: Req, res: Res) {
         amount: Number.isFinite(amountCents) && amountCents > 0 ? money(String(amountCents)) : null,
         amount_cents: Number.isFinite(amountCents) && amountCents > 0 ? amountCents : null,
         report_sent_at: sentAt,
+        issue_window_closed: (reportEnd !== null || damageEnd !== null) &&
+          now > Math.max(reportEnd ?? 0, damageEnd ?? 0),
+        review_elapsed: issueDeadlineMs !== null && now > issueDeadlineMs,
         report_window_ends: issueDeadlineMs !== null ? new Date(issueDeadlineMs).toISOString() : null,
         deadline,
         delivery_failed: meta["gh_report_bounced"] === "1",
@@ -1078,7 +1093,11 @@ export default async function handler(req: Req, res: Res) {
         issue_decision: issueDecision,
         // §10/§11: the cleaner's completed checklist travels with the
         // report — the client sees what was actually done, room by room.
-        checklist: canReadReport && visibleRooms.length ? { rooms: customerRooms(visibleRooms) } : null,
+        checklist: canReadReport && visibleRooms.length ? {
+          rooms: customerRooms(visibleRooms),
+          ...(row?.checklist?.priority_reviewed && readPriority(row.checklist.visit_priority)
+            ? { visit_priority: row.checklist.visit_priority } : {}),
+        } : null,
         resolution: meta["gh_issue_resolved_at"]
           ? {
               resolved_at: meta["gh_issue_resolved_at"],
@@ -1217,7 +1236,7 @@ export default async function handler(req: Req, res: Res) {
         /* The complaint stays recorded; the response asks the client to retry the photo. */
       }
     };
-    const issuePhotoNotice = () => !photoB64 ? "No photo supplied.\n"
+    const issuePhotoNotice = () => !photoSupplied ? "No photo supplied.\n"
       : photoSaveFailed ? "The client supplied a photo, but saving it was not confirmed. Ask them to retry from their report.\n"
       : "The client’s photo is available in the private owner view below.\n";
     if (state === "paid" && action === "issue") {
@@ -1289,10 +1308,7 @@ export default async function handler(req: Req, res: Res) {
                     reply_to: "hello@gatehousehomecleaning.com",
                     subject: "We added your note to your open issue",
                     text:
-                      `Hi ${followupFirstName},\n\nThanks — we've added your note to your open issue. The payment is complete — nothing was reversed automatically. We'll review it right away and make it right (a re-clean or a refund) if the visit wasn't right.\n\nWe'll reply within one business day.\n\n` +
-                      (room ? `Room: ${room}\n` : "") +
-                      (reason ? `What you added: ${reason}\n\n` : "\n") +
-                      `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
+                      `Hi ${followupFirstName},\n\nWe added your note. Payment was already complete. No refund has been issued automatically.\n\nWe’ll reply within one business day. If the cleaning fell short, we’ll arrange a re-clean or a refund.\n\nGatehouse Home Cleaning\n`,
                   }),
                   signal: AbortSignal.timeout(15000),
                 });
@@ -1372,7 +1388,7 @@ export default async function handler(req: Req, res: Res) {
           });
         } catch { /* the issue is recorded server-side regardless */ }
       }
-      res.status(200).json({ ...view(), postpay: true });
+      res.status(200).json({ ...view(), postpay: true, postpay_issue: true });
       return;
     }
     if (!meta["gh_report_sent_at"]) {
@@ -1714,11 +1730,7 @@ export default async function handler(req: Req, res: Res) {
               reply_to: "hello@gatehousehomecleaning.com",
               subject: "We added your note to your open issue",
               text:
-                `Hi ${firstName},\n\nThanks — we've added your note to your open issue. The charge stays paused — nothing will be charged while we look into it, and it will not resume on its own.\n` +
-                `We'll reply within one business day.\n\n` +
-                (room ? `Room: ${room}\n` : "") +
-                (reason ? `What you added: ${reason}\n\n` : "\n") +
-                `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
+                `Hi ${firstName},\n\nWe added your note. Payment stays paused and won’t restart on its own.\n\nWe’ll reply within one business day.\n\nGatehouse Home Cleaning\n`,
             });
           }
         }
@@ -1845,10 +1857,7 @@ export default async function handler(req: Req, res: Res) {
             ? "We received your report — a payment was already in progress"
             : "We received your cleaning concern",
           text:
-            `Hi ${firstName},\n\n${paymentInFlight ? "A payment was already in progress when your report arrived, so it may still complete — we will review it right away and make it right (a re-clean or a refund) if the visit wasn't right.\n\nWe'll reply within one business day." : "We've received your message and paused payment for this visit.\n\nWe'll review your concern and reply within one business day. We aim to provide a decision within 72 hours.\n\nYour card won't be charged unless you approve the report."}\n\n` +
-            (room ? `Room: ${room}\n` : "") +
-            (reason ? `What you told us: ${reason}\n\n` : "\n") +
-            `You can check the status any time on your report page — the same link as before.\n\nGatehouse Home Cleaning\n`,
+            `Hi ${firstName},\n\n${paymentInFlight ? "A payment was already in progress and may still go through. We’ll reply within one business day. If the cleaning fell short, we’ll arrange a re-clean or a refund." : "We've received your message and paused payment for this visit. Your card won't be charged unless you approve the report.\n\nWe'll reply within one business day. We aim to provide a decision within 72 hours."}\n\nGatehouse Home Cleaning\n`,
         });
       }
     }

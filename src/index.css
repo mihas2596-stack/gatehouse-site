@@ -311,22 +311,8 @@
   .mb-2.font-script, .font-script.mb-2 { margin-bottom: 0.125rem !important; }
 }
 
-/* === M-08: Mobile sticky bottom CTA bar (56px) clearance ====================
-   Every page that mounts the PricingBlock renders a fixed bottom bar on mobile
-   (<=768px). Reserve space at the end of the scroll container so the last lines
-   of content are never hidden under it. Uses env(safe-area-inset-bottom) so
-   iPhones with a home indicator also clear; requires viewport-fit=cover (set
-   on the <meta name="viewport"> in index.html).
-============================================================================ */
-@media (max-width: 768px) {
-  /* LB-38: reserve room for the mobile sticky bar ONLY when it is
-     actually mounted — it renders on marketing routes only
-     (MobileStickyCTA returns null on funnel/account pages). Pages
-     without the bar get no bottom padding. */
-  body:has(nav[aria-label="Quick action"]) main {
-    padding-bottom: calc(56px + env(safe-area-inset-bottom)) !important;
-  }
-}
+/* Reserve space once, inside the footer, only when the floating action is mounted. */
+body:not(:has(nav[aria-label="Quick action"])) .mobile-cta-space { display: none; }
 
 /* === M-17: Mobile-only heading scale-down ===================================
    Hero + section headings can overflow narrow viewports. clamp() shrinks them
@@ -388,15 +374,18 @@ body[data-menu-open="true"] .mobile-quick-actions {
 /* Marketing pages use a static header, so their page shell needs no
    top offset for a fixed bar. Higher specificity than .page-shell. */
 header.site-static + main .page-shell { padding-top: 0; }
+/* Keep the viewport as the scroll container for the desktop request summary.
+   Hidden horizontal overflow on body also creates a vertical scroll ancestor. */
+@media (min-width: 1024px) {
+  body:has(#booking-request #request-heading) { overflow-x: clip; }
+}
 .skip-link { position: fixed; top: -100px; left: 1rem; z-index: 200; background: white; padding: .75rem 1rem; color: hsl(var(--primary)); }
 .skip-link:focus { top: .5rem; }
 a:focus-visible, button:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 4px; }
 @media (max-width: 767px) {
   .page-shell { padding-top: 64px; }
   header .font-script { font-size: clamp(1.125rem, 5.2vw, 1.4rem); letter-spacing: normal; }
-  footer .font-script { font-size: 1.75rem; letter-spacing: normal; }
   input, select, textarea { font-size: 1rem; }
-  #booking-request { padding-bottom: 6rem; }
   #booking-request .grid > * { min-width: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -411,6 +400,17 @@ a:focus-visible, button:focus-visible { outline: 2px solid hsl(var(--ring)); out
 .readable-flow select, .readable-flow textarea { font-size: 18px; }
 .readable-flow input[type="checkbox"], .readable-flow input[type="radio"] { flex-shrink: 0; width: 22px; height: 22px; }
 .readable-flow h1 { line-height: 1.15 !important; }
+/* The cleaner's room bar sticks below the fixed help header. */
+body:has(.cleaner-progress) { overflow-x: clip; }
+html:has(.cleaner-progress) { scroll-padding-top: 124px; }
+html:has(.cleaner-progress [role="alert"]) { scroll-padding-top: 184px; }
+@media (min-width: 768px) {
+  html:has(.cleaner-progress) { scroll-padding-top: 148px; }
+  html:has(.cleaner-progress [role="alert"]) { scroll-padding-top: 208px; }
+}
+@media (max-height: 440px) {
+  .cleaner-progress.sticky { position: static; }
+}
 .cleaner-flow { font-size: 16px; line-height: 1.6; }
 .cleaner-flow input[type="checkbox"] { flex-shrink: 0; width: 24px; height: 24px; }
 .cleaner-flow summary { scroll-margin-top: 80px; }

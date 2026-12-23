@@ -1,3 +1,7 @@
+import { emailAccessStamp } from "./_invitation.js";
+import { readPriority } from "./_visit_priority.js";
+import { freeCancellation } from "../src/config/cancellation.js";
+import { cleaningStarted, reportSubmitted } from "./_room_report.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -48,7 +52,8 @@ type BookingRow = {
   // The work scope stored at booking time (send-contact-email):
   // the same room list the cleaner checklist and the owner report
   // read. The client page (/visit) shows it too.
-  checklist?: { rooms?: Array<{ name?: string }> } | string | null;
+  lockup_on?: string | null;
+  checklist?: { visit_priority?: unknown; locked_on?: string; rooms?: Array<{ name?: string }> } | string | null;
   report_status?: string | null;
   issue_open?: boolean | null; issue_ever?: boolean | null;
   // Waive durability (fix round 2): the `charge_waived` column
@@ -59,21 +64,25 @@ type BookingRow = {
   entry_method?: string | null; entry_detail?: string | null; entry_notes?: string | null;
   cleaner_id?: string | null;
   cleaner_profile?: unknown;
+  job_response?: { answer?: string; access?: string } | null;
   stripe_customer_id?: string | null;
 };
+
+// Both JSONB and older serialized values occur on stored visits. Never
+// return the raw profile or checklist to the customer.
+function storedObject(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return {}; }
+  }
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
 
 /** Room names from the visit's stored work scope — the same list the
  * cleaner checklist and the owner report show. A visit booked before
  * the checklist was stored has none, so the client page hides the
  * section instead of showing an empty list. */
 export function rowRoomNames(row: BookingRow | null): string[] {
-  const raw = row?.checklist;
-  let parsed: unknown = raw;
-  if (typeof raw === "string") {
-    try { parsed = JSON.parse(raw); } catch { return []; }
-  }
-  if (!parsed || typeof parsed !== "object") return [];
-  const rooms = (parsed as { rooms?: unknown }).rooms;
+  const rooms = storedObject(row?.checklist).rooms;
   if (!Array.isArray(rooms)) return [];
   return rooms
     .map((r) => (r && typeof r === "object" ? (r as { name?: unknown }).name : null))
@@ -85,41 +94,13 @@ export function rowRoomNames(row: BookingRow | null): string[] {
  * bookings. Only the assigned cleaner's work contact is ever shown to
  * the client — never any other contact data. */
 export function rowCleanerPhone(row: BookingRow | null): string {
-  const raw = row?.cleaner_profile;
-  if (raw && typeof raw === "object") {
-    const phone = (raw as Record<string, unknown>)["phone"];
-    return typeof phone === "string" ? phone : "";
-  }
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const phone = (parsed as Record<string, unknown>)["phone"];
-        return typeof phone === "string" ? phone : "";
-      }
-    } catch { /* fall through */ }
-  }
-  return "";
+  const phone = storedObject(row?.cleaner_profile).phone;
+  return typeof phone === "string" ? phone : "";
 }
 
-/** Cleaner photo from the per-visit profile (v2): the row is the truth,
- * because shared Stripe metadata is overwritten by other bookings. */
 function rowCleanerPhoto(row: BookingRow | null): string {
-  const raw = row?.cleaner_profile;
-  if (raw && typeof raw === "object") {
-    const photo = (raw as Record<string, unknown>)["photo"];
-    return typeof photo === "string" ? photo : "";
-  }
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        const photo = (parsed as Record<string, unknown>)["photo"];
-        return typeof photo === "string" ? photo : "";
-      }
-    } catch { /* fall through */ }
-  }
-  return "";
+  const photo = storedObject(row?.cleaner_profile).photo;
+  return typeof photo === "string" ? photo : "";
 }
 type BookingEvent = { visit_id?: string | null; event: string; detail: Record<string, unknown> | null; created_at: string };
 // H7: strict journal loader — a failed read is a 502, never an
@@ -133,7 +114,7 @@ async function bookingEventsStrict(bookingId: string, visitId: string): Promise<
   );
   if (!r.ok) return { ok: false, events: [] };
   const scheduleEvent = (event: BookingEvent) =>
-    event.event === "visit_confirmed" || event.event === "date_proposed" || event.event === "visit_cancelled";
+    event.event === "visit_created" || event.event === "visit_confirmed" || event.event === "date_proposed" || event.event === "visit_cancelled";
   const events = r.rows.filter((event) =>
     !scheduleEvent(event) || event.visit_id === undefined || event.visit_id === visitId);
   if (r.rows.length < 60) return { ok: true, events };
@@ -142,7 +123,7 @@ async function bookingEventsStrict(bookingId: string, visitId: string): Promise<
   // this visit's scheduling decisions before determining its current fee.
   const history = await loadCancellationJournal(visitId);
   if (!history.ok) return { ok: false, events: [] };
-  const agreementOrCancellation = (event: BookingEvent) => event.event === "visit_confirmed" || event.event === "visit_cancelled"
+  const agreementOrCancellation = (event: BookingEvent) => event.event === "visit_created" || event.event === "visit_confirmed" || event.event === "visit_cancelled"
     || (event.event === "date_proposed" && typeof event.detail?.["alt_dates"] === "string");
   const combined = [
     ...history.rows.filter(agreementOrCancellation),
@@ -647,7 +628,8 @@ function confirmedSchedule(confirmation: Confirmation | null, row: ScheduleRow) 
   };
 }
 
-export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number) {
+export function cancellationForVisit(confirmation: Confirmation | null, row: ScheduleRow, nowMs: number, free = false) {
+  if (free) return { confirmed: Boolean(confirmation), feeCents: 0, review: false };
   const schedule = confirmedSchedule(confirmation, row);
   const meta = { ...schedule, gh_state: typeof row.status === "string" ? row.status : "" };
   return { confirmed: Boolean(confirmation), ...cancellationAssessment(meta, "", nowMs) };
@@ -878,7 +860,7 @@ export default async function handler(req: Req, res: Res) {
     // B6: the token often carries no date (owner-minted links) — fall
     // back to the visit row so /visit shows the date instead of blank rows.
     const requestedDate = payload.date || row?.visit_date || "";
-    const currentCancellation = () => cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
+    const currentCancellation = () => freeCancellation(row?.checklist, events, row?.id) ? { feeCents: 0, review: false } : cancellationAssessment(meta, row ? "" : requestedDate, Date.now());
 
     // §3: the saved card's brand/last4 + whether THIS booking confirmed it.
     // A card on file without a card_confirmed event is a choice waiting
@@ -926,15 +908,31 @@ export default async function handler(req: Req, res: Res) {
           || reclean.scheduled
         ),
     );
+    const entryDate = reclean.scheduled ? reclean.date : (meta["gh_confirmed_date"] || row?.visit_date);
     let entryView: ClientEntryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
     if (entryAvailable && row) {
       entryView = clientEntryView(await loadAccess(row.id), true);
     }
+    const checklist = storedObject(row?.checklist);
+    const emailOnly = checklist.email_only === true;
+    const profile = storedObject(row?.cleaner_profile);
+    const partner = storedObject(profile.partner);
+    const partnerId = typeof partner.id === "string" ? partner.id : "";
+    const team = partnerId && typeof profile.lead_name === "string" && profile.lead_name.trim() &&
+      typeof partner.name === "string" && partner.name.trim()
+      ? { lead_name: profile.lead_name, name: profile.lead_name + " & " + partner.name } : null;
+    const emailConfirmed = emailOnly && entryAvailable && !reclean.scheduled && row?.status === "confirmed" &&
+      row.report_status === "none" && !!row.cleaner_id && row.visit_date === todayInNewYork(Date.now()) &&
+      row.job_response?.answer !== "declined" && row.job_response?.access !== "cancel_requested" &&
+      checklist.email_access === emailAccessStamp({
+        visit_date: row.visit_date, window: row.window, cleaner_id: row.cleaner_id,
+        cleaner_profile: partnerId ? { partner: { id: partnerId } } : null,
+      });
     const frequency = await loadBookingFrequency(payload.bid, { events, payload });
     const view = () => {
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
-      const { feeCents: fee } = currentCancellation();
+      const { feeCents: fee } = reportSubmitted(row) ? { feeCents: 0 } : currentCancellation();
       return {
         requestId,
         ok: true,
@@ -957,13 +955,16 @@ export default async function handler(req: Req, res: Res) {
           first: money(Number.isFinite(firstCents) ? firstCents : null) ?? payload.first ?? "",
           recurring: money(Number.isFinite(recCents) ? recCents : null),
         },
+        ...(emailOnly ? { email_only: true, email_access_confirmed: emailConfirmed } : {}),
         cleaner: meta["gh_cleaner_name"]
-          ? { name: meta["gh_cleaner_name"], photo: rowCleanerPhoto(row) || meta["gh_cleaner_photo"] || "", phone: rowCleanerPhone(row) }
+          ? { name: meta["gh_cleaner_name"], ...team, photo: rowCleanerPhoto(row) || meta["gh_cleaner_photo"] || "",
+              phone: emailOnly ? "" : rowCleanerPhone(row) }
           : null,
         // The rooms this visit covers — the same list the cleaner
         // checklist and the owner report show, so the client sees
         // what is included instead of a bare service name.
         rooms: rowRoomNames(row),
+        visit_priority: row?.checklist && typeof row.checklist === "object" ? readPriority(row.checklist.visit_priority) : undefined,
         alt_dates: (meta["gh_alt_dates"] ?? "").split(",").filter(Boolean),
         // V2: a pending client proposal survives reloads — the old
         // agreed date stays the agreement until the owner confirms.
@@ -983,6 +984,10 @@ export default async function handler(req: Req, res: Res) {
         // arrangements live in gh_visit_access (see entry below).
         access_notes: "",
         entry: entryView,
+        entry_date: entryAvailable ? entryDate : null,
+        lockup_requested: Boolean(entryAvailable && entryDate && row?.lockup_on === entryDate && entryView.method === "arrange"),
+        locked_on: !reclean.scheduled && row?.checklist && typeof row.checklist === "object" &&
+          (row.report_status === "submitted" || row.report_status === "sent") ? row.checklist.locked_on ?? null : null,
         entry_available: entryAvailable,
         // Quote-time entry preference (non-secret): shown to the client
         // after confirmation and pre-fills the entry form. Secrets stay
@@ -1004,7 +1009,9 @@ export default async function handler(req: Req, res: Res) {
         // "awaiting confirmation" — that contradiction was the reported
         // break. Unpublished reports stay invisible to the client either
         // way; this flag only drives the "preparing" note.
-        report_preparing: Boolean(row && row.report_status === "submitted" && !row.report_sent_at && latestEvent(events, "visit_confirmed")),
+        cleaning_started: cleaningStarted(row) && row?.report_status === "draft",
+        schedule_locked: cleaningStarted(row) || reportSubmitted(row) || !!row?.report_sent_at || row?.report_status === "sent",
+        report_preparing: Boolean(reportSubmitted(row) && !row?.report_sent_at),
         // Internal scope-review flag, surfaced to the customer only as a
         // plain explanation (the agreed price never changes silently).
         scope_review_needed: Boolean(latestEvent(events, "scope_review")),
@@ -1016,6 +1023,14 @@ export default async function handler(req: Req, res: Res) {
 
     if (req.method === "GET") {
       res.status(200).json(view());
+      return;
+    }
+    if (cleaningStarted(row) && (row?.report_status === "draft" || row?.report_status === "returned") && ["cancel", "propose_date", "accept_alt_date"].includes(action)) {
+      res.status(409).json({ requestId, ok: false, error: "cleaning_started" });
+      return;
+    }
+    if (reportSubmitted(row) && ["cancel", "propose_date", "accept_alt_date", "update_access"].includes(action)) {
+      res.status(409).json({ requestId, ok: false, error: "report_locked" });
       return;
     }
     if (!customer.id && !(row && action === "cancel")) {
@@ -1032,15 +1047,27 @@ export default async function handler(req: Req, res: Res) {
     const notify = async (subject: string, text: string, toClient: boolean) => {
       const RESEND_API_KEY = process.env["RESEND_API_KEY"];
       if (!RESEND_API_KEY) { notificationFailed = true; return; }
-      const to = toClient && customer.email ? [customer.email] : [ownerNotificationEmail()];
+      if (toClient && !customer.email) { notificationFailed = true; return; }
+      const to = toClient ? [customer.email] : [ownerNotificationEmail()];
       try {
+        const link = toClient
+          ? clientVisitLink(STRIPE_SECRET_KEY, { bid: payload.bid, email: customer.email || payload.email, name: customer.name })
+          : ownerPanelUrl(row?.id);
+        const label = toClient ? "View my visit" : "Open owner panel";
+        const content = text.replace(/\n+Gatehouse Home Cleaning\n?$/, "");
         const result = await fetch("https://api.resend.com/emails", {
           method: "POST",
           headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
           body: JSON.stringify({
             from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
-            to, reply_to: "hello@gatehousehomecleaning.com", subject, text: toClient ? text : `${text}\n\nOpen visit: ${ownerPanelUrl(row?.id)}`,
-            html: emailDocument({ firstName: toClient ? (customer.name || "there").split(/\s+/)[0] : "Gatehouse", heading: subject.replace(/ — booking .+$/, ""), paragraphs: [text.replace(/^Hi [^,]+,\n\n/, "").replace(/\n\nGatehouse Home Cleaning\n?$/, "")], action: { url: toClient ? clientVisitLink(STRIPE_SECRET_KEY, { bid: payload.bid, email: customer.email || payload.email, name: customer.name }) : ownerPanelUrl(row?.id), label: toClient ? "View my visit" : "Open owner panel" } }),
+            to, reply_to: "hello@gatehousehomecleaning.com", subject,
+            text: toClient ? `${content}\n\n${label}:\n${link}\n\nGatehouse Home Cleaning\n` : `${text}\n\nOpen visit: ${link}`,
+            html: emailDocument({
+              firstName: toClient ? (customer.name || "there").split(/\s+/)[0] : "Gatehouse",
+              heading: subject.replace(/ — booking .+$/, ""),
+              paragraphs: [content.replace(/^Hi [^,]+,\n\n/, "")],
+              action: { url: link, label }, linkNote: toClient, supportNote: toClient,
+            }),
           }),
           signal: AbortSignal.timeout(15000),
         });
@@ -1278,6 +1305,10 @@ export default async function handler(req: Req, res: Res) {
             res.status(200).json({ ...view(), fee_cents: settledFee, already_cancelled: true, notification_email_sent: false });
             return;
           }
+          if (reportSubmitted(current) || cleaningStarted(current)) {
+            res.status(409).json({ requestId, ok: false, error: "report_locked" });
+            return;
+          }
           if (currentStatus === "paid" || currentStatus === "refunded") {
             res.status(409).json({ requestId, ok: false, error: "visit_already_done" });
             return;
@@ -1288,7 +1319,7 @@ export default async function handler(req: Req, res: Res) {
               res.status(503).json({ requestId, ok: false, error: "db_unreadable" });
               return;
             }
-            const fresh = cancellationForVisit(activeVisitConfirmation(journal.events), current, Date.now());
+            const fresh = cancellationForVisit(activeVisitConfirmation(journal.events), current, Date.now(), freeCancellation(current.checklist, journal.events, current.id));
             if (typeof expectedFee === "number" && fresh.feeCents > expectedFee) {
               res.status(409).json({ requestId, ok: false, error: "cancellation_fee_changed", cancel_fee_cents: fresh.feeCents });
             } else {
@@ -1339,11 +1370,11 @@ export default async function handler(req: Req, res: Res) {
         `Hi ${(customer.name || "").trim().split(/\s+/)[0] || "there"},\n\n${scopeText}\n` +
           (fee > 0
             ? hasCard
-              ? `Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies. It is charged by hand, not automatically, and we will apply it to your saved card ourselves, so it may take a little time to appear.\n`
-              : `Because this is inside 48 hours before the visit, the $25 late-cancellation fee from our Terms applies. It is charged by hand, not automatically. There is no card on file for this booking, so we will be in touch about how to pay the fee — it is recorded and due, but we have nothing to charge it to yet.\n`
+              ? `A $25 fee applies for cancelling less than 48 hours ahead. It’s a manual charge, so we will apply it to your saved card ourselves.\n`
+              : `The $25 fee applies for cancelling less than 48 hours ahead. Since there’s no card on file for this booking, it is recorded and due. We’ll contact you about payment.\n`
             : `Your cancellation is free.\n`) +
           (hasCard
-            ? `Your saved card stays on file for future bookings; ask us any time to remove it.\n\nGatehouse Home Cleaning\n`
+            ? `Your saved card stays on file. Ask us anytime to remove it.\n\nGatehouse Home Cleaning\n`
             : `Gatehouse Home Cleaning\n`),
         true,
       );
@@ -1354,7 +1385,11 @@ export default async function handler(req: Req, res: Res) {
 
     if (action === "update_access") {
       const notes = typeof body["notes"] === "string" ? body["notes"].slice(0, 500) : null;
-      const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"].slice(0, 200) : null;
+      const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"] : null;
+      if (zones !== null && zones.length > 200) {
+        res.status(400).json({ requestId, ok: false, error: "zones_too_long" });
+        return;
+      }
       const params: Record<string, string> = {};
       if (zones !== null) params["metadata[gh_no_photo_zones]"] = zones;
       if (Object.keys(params).length === 0 && notes === null) {
@@ -1400,7 +1435,7 @@ export default async function handler(req: Req, res: Res) {
         if (entryAvailable) entryView = clientEntryView(await loadAccess(row.id), true);
       }
       if (row && zones !== null) {
-        const changed = await dbUpdateCount("gh_visits", `id=eq.${row.id}`, { no_photo_zones: zones });
+        const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), { no_photo_zones: zones });
         if (changed !== 1) {
           res.status(502).json({ requestId, ok: false, error: "db_error" });
           return;
@@ -1435,6 +1470,13 @@ export default async function handler(req: Req, res: Res) {
         res.status(400).json({ requestId, ok: false, error: "secret_not_needed" });
         return;
       }
+      // A code alone never authorizes a lock-up notice. A stale form
+      // cannot transfer the request to a new visit date.
+      const lockup = body["lockup_on"] ?? null;
+      if (lockup !== null && (method !== "arrange" || !entryDate || lockup !== entryDate)) {
+        res.status(409).json({ requestId, ok: false, error: "entry_date_changed" });
+        return;
+      }
       // H5: entry saved for a re-clean binds to the re-clean cleaner
       // and date, not the original visit — the code must open the door
       // for the re-clean, and must expire with it.
@@ -1452,21 +1494,18 @@ export default async function handler(req: Req, res: Res) {
         return;
       }
       await logEvent(row.id, payload.bid, "client", "entry_saved");
-      // Row sync (best-effort): the quote-time preference and the visit
-      // form must never diverge — the owner panel, cleaner view and the
-      // entry reminder all read the row. A sync failure never fails the
-      // save itself; the access row above is the secret store. The local
-      // row object is updated too so this response is already fresh.
-      try {
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, {
-          entry_method: method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before",
-          ...(method === "arrange" ? {} : { entry_detail: null }),
-          entry_notes: note || null,
-        });
-        row.entry_method = method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before";
-        if (method !== "arrange") row.entry_detail = null;
-        row.entry_notes = note || null;
-      } catch { /* best-effort */ }
+      const choice = {
+        entry_method: method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before",
+        ...(method === "arrange" ? {} : { entry_detail: null }),
+        entry_notes: note || null,
+        lockup_on: lockup,
+      };
+      const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), choice);
+      if (changed !== 1) {
+        res.status(changed === 0 ? 409 : 502).json({ requestId, ok: false, error: "entry_sync_failed" });
+        return;
+      }
+      Object.assign(row, choice);
       entryView = clientEntryView(await loadAccess(row.id), true);
       res.status(200).json({ ...view(), entry_saved: true });
       return;
@@ -1485,11 +1524,12 @@ export default async function handler(req: Req, res: Res) {
         return;
       }
       await logEvent(row.id, payload.bid, "client", "entry_deleted");
-      try {
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, { entry_method: null, entry_detail: null });
-        row.entry_method = null;
-        row.entry_detail = null;
-      } catch { /* best-effort */ }
+      const reset = { entry_method: null, entry_detail: null, lockup_on: null };
+      if (await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
+        res.status(409).json({ requestId, ok: false, error: "entry_sync_failed" });
+        return;
+      }
+      Object.assign(row, reset);
       entryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
       res.status(200).json({ ...view(), entry_saved: true });
       return;
@@ -1512,11 +1552,12 @@ export default async function handler(req: Req, res: Res) {
         res.status(502).json({ requestId, ok: false, error: "entry_delete_failed" });
         return;
       }
-      try {
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, { entry_method: "decide_later", entry_detail: null });
-        row.entry_method = "decide_later";
-        row.entry_detail = null;
-      } catch { /* best-effort */ }
+      const reset = { entry_method: "decide_later", entry_detail: null, lockup_on: null };
+      if (await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
+        res.status(409).json({ requestId, ok: false, error: "entry_sync_failed" });
+        return;
+      }
+      Object.assign(row, reset);
       await logEvent(row.id, payload.bid, "client", "entry_choice_changed", { method: "decide_later" });
       entryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
       res.status(200).json({ ...view(), entry_saved: true });

@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 for (const width of [320, 390, 768, 1440]) {
   test(`public routes fit a ${width}px viewport`, async ({ browser }) => {
-    for (const path of ["/", "/services", "/whats-included", "/faq", "/areas", "/quote", "/terms", "/privacy", "/thank-you", "/save-card", "/about", "/contact", "/missing-page"]) {
-      // Fresh context per route: reusing one renderer across 13 full
+    for (const path of ["/", "/services", "/whats-included", "/faq", "/areas", "/quote", "/terms", "/privacy", "/thank-you", "/save-card", "/about", "/gallery", "/contact", "/missing-page"]) {
+      // Fresh context per route: reusing one renderer across all full
       // navigations OOM-crashes Chromium in memory-constrained sandboxes.
       const context = await browser.newContext({ viewport: { width, height: 900 } });
       const page = await context.newPage();
@@ -178,7 +178,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
 
       await page.goto(adPath);
       await expect(page.getByLabel(/Email|card number/i)).toHaveCount(0);
-      await expect(page.getByLabel("Half bathrooms")).toBeHidden();
+      await expect(page.getByLabel("Half bathrooms")).toBeVisible();
       const zip = page.getByLabel(/ZIP code/);
       await zip.fill("90210");
       await expect(page.locator("#zip-msg")).toContainText(/don't serve this ZIP/);
@@ -195,16 +195,27 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByRole("radio", { name: /^Standard Regular upkeep/i })).toBeChecked();
       await expect(page.getByRole("radio", { name: "One-time", exact: true })).toBeChecked();
       await expect(page.getByRole("link", { name: /full room-by-room/i })).toHaveAttribute("href", "/whats-included");
+      await expect(page.getByRole("button", { name: /Add extras/i })).toHaveAttribute("aria-expanded", "false");
+      await page.getByLabel("Half bathrooms").selectOption("1");
+      await expect(page.getByText("$219", { exact: true })).toBeVisible();
       await page.getByRole("button", { name: /Add extras/i }).click();
+      await expect(page.getByLabel("Half bathrooms")).toHaveValue("1");
       const oven = page.getByRole("checkbox", { name: /Inside oven/i });
       await expect(oven).not.toBeChecked();
-      await page.getByLabel("Half bathrooms").selectOption("1");
       await oven.check();
       await expect(page.getByText("$254", { exact: true })).toBeVisible();
       await page.getByRole("radio", { name: "Every other week", exact: true }).click();
       await expect(oven).not.toBeChecked();
       await expect(page.getByText("First visit: $189", { exact: true })).toBeVisible();
       await expect(page.getByText(/Then \$189 per visit/)).toBeVisible();
+      await expect(page.getByText(/Previous selection: Inside oven/)).toBeVisible();
+      await page.getByRole("radio", { name: "One-time", exact: true }).click();
+      await expect(oven).not.toBeChecked();
+      await page.getByRole("button", { name: "Restore one-time extras" }).click();
+      await expect(oven).toBeChecked();
+      await expect(page.getByText("$254", { exact: true })).toBeVisible();
+      await page.getByRole("radio", { name: "Every other week", exact: true }).click();
+      await expect(oven).not.toBeChecked();
       for (const [name, price] of [[/^Deep A deeper reset/i, "$329"], [/^Move-in.*For an empty home/i, "$369"]] as const) {
         await page.getByRole("radio", { name }).click();
         await expect(page.getByRole("group", { name: "How often" })).toHaveCount(0);
@@ -258,7 +269,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       }
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ zip: "30518", half_baths: "1", service_key: "standard",
-        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-08" });
+        frequency: "onetime", price: "254", reviewed_price_cents: 25400, date: "2099-12-01", photo_consent: true, terms_consent: true, terms_version: "2026-12-18" });
       expect(requests[0]).not.toHaveProperty("entry_method");
       expect(await countLeads(page)).toBe(1);
       expect(checkoutTokens).toHaveLength(0);

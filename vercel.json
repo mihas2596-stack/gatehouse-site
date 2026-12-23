@@ -76,11 +76,6 @@
       "permanent": true
     },
     {
-      "source": "/gallery",
-      "destination": "/#work-photo",
-      "permanent": true
-    },
-    {
       "source": "/availability",
       "destination": "/quote",
       "permanent": true

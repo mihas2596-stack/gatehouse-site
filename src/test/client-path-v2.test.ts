@@ -241,6 +241,10 @@ describe("/api/visit", () => {
     expect(piCalls).toHaveLength(0);
     const clientEmail = resendCalls.find((mail) => mail["subject"] === "Your visit is cancelled");
     expect(clientEmail?.["text"]).toContain("Your cancellation is free.");
+    const link = String(clientEmail?.["html"]).match(/href="([^"]+\/visit\?bt=[^"]+)"/)?.[1];
+    expect(link).toBeTruthy();
+    expect(String(clientEmail?.["text"])).toContain(link);
+    expect(String(clientEmail?.["html"]).match(/Gatehouse Home Cleaning/g)).toHaveLength(1);
     expect(clientEmail?.["text"]).not.toMatch(/more than 48 hours|\$25/);
   });
 
@@ -424,6 +428,7 @@ describe("report issue with room + photo", () => {
       photo: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
     }) as never, res as never);
     expect(res.body["state"]).toBe("issue_open");
+    expect(res.body["photo_save_failed"]).toBe(true);
     expect(res.body["issue_room"]).toBe("Kitchen");
     const ownerMail = resendCalls.find((c) => (c["to"] as string[]).includes("nikolajmihasenok@gmail.com"));
     expect(ownerMail).toBeTruthy();

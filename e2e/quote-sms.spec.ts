@@ -22,7 +22,7 @@ test.beforeEach(async ({ context, page, baseURL }) => {
   await expect(sms).toHaveJSProperty("required", false);
 });
 
-test("optional service texts and policy links fit between the summary and Send request", async ({ page, context }) => {
+test("optional service texts and policy links precede the final summary and Send request", async ({ page, context }) => {
   const form = page.locator("#booking-request");
   const sms = form.locator("#b-sms");
   const terms = form.locator("#b-terms");
@@ -31,16 +31,31 @@ test("optional service texts and policy links fit between the summary and Send r
   await expect(form).toContainText(/HELP/);
   await expect(form).toContainText("Gatehouse Home Cleaning");
   await expect(sms).toHaveAccessibleName(/text|SMS/i);
-  for (const width of [320, 390, 430, 820, 1440]) {
+  expect(await form.evaluate(el => {
+    const elements = ["#b-terms", "#b-sms", "#b-sms-details", "#request-heading", "button[type=submit]"].map(selector => el.querySelector(selector)!);
+    return elements.slice(1).every((next, i) => elements[i].compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })).toBe(true);
+  for (const width of [320, 390, 430, 820, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
-    const [summary, box, submit, ...legal] = await Promise.all([
-      form.getByRole("heading", { name: "Your request", exact: true }),
+    const [summary, consent, box, submit, ...legal] = await Promise.all([
+      form.getByRole("heading", { name: "Your request", exact: true }).locator("..").locator(".."), terms,
       sms, form.getByRole("button", { name: "Send request", exact: true }), ...links,
     ].map(locator => locator.boundingBox()));
-    expect(box!.y, `SMS at ${width}px`).toBeGreaterThan(summary!.y + summary!.height);
+    expect(box!.y, `SMS at ${width}px`).toBeGreaterThan(consent!.y + consent!.height);
+    if (width < 1024) {
+      expect(summary!.y).toBeGreaterThan(box!.y + box!.height);
+      expect(summary!.y + summary!.height).toBeLessThanOrEqual(submit!.y);
+    } else {
+      expect(summary!.x).toBeGreaterThanOrEqual(submit!.x + submit!.width);
+      expect(summary!.y).toBeLessThan(box!.y);
+      await expect(form.locator("aside")).toHaveCSS("position", "sticky");
+      await sms.scrollIntoViewIfNeeded();
+      await expect(form.locator("#request-heading")).toBeInViewport();
+    }
+    await expect(sms).not.toBeChecked();
     for (const link of legal) {
       expect(link!.y).toBeGreaterThanOrEqual(box!.y);
-      expect(link!.y + link!.height).toBeLessThanOrEqual(submit!.y);
+      expect(link!.y + link!.height).toBeLessThanOrEqual(width < 1024 ? summary!.y : submit!.y);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
   }

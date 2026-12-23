@@ -1,4 +1,3 @@
-import { showExtras } from "./quote-form";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,7 +57,7 @@ describe("O-079 — Terms §7 separates the 24-hour report window from the busin
   it("§7 names both windows without merging them", () => {
     render(<MemoryRouter><Terms /></MemoryRouter>);
     expect(screen.getByText(/Report it within 24 hours after your photo report is sent/)).toBeInTheDocument();
-    expect(screen.getByText(/that blocks the automatic charge/)).toBeInTheDocument();
+    expect(screen.getByText(/submit your message. Once we receive it, automatic payment is blocked for that visit. You can also email us with a photo/)).toBeInTheDocument();
     expect(screen.getByText(/re-clean that area for free within 1–3 business days after you report it/)).toBeInTheDocument();
   });
 });
@@ -121,7 +120,6 @@ describe("LB-23 — 6 full bathrooms is selectable and reaches the custom quote"
 describe("LB-24 — half-bath price note on step 1", () => {
   it("states under the half-bath selector that half baths don't change the price", () => {
     openQuote();
-    showExtras();
     expect(screen.getByText("Half bathrooms don't change your price.")).toBeInTheDocument();
   });
 });
@@ -246,10 +244,11 @@ describe("LB-37 — extras toggle announces expanded state", () => {
 });
 
 describe("LB-38 — dead .quote-price-bar CSS is gone; mobile padding only with the sticky bar", () => {
-  it("index.css has no quote-price-bar rule and scopes main padding to the mounted bar", () => {
+  it("hides the footer spacer without a floating action and never adds a second gap to main", () => {
     const css = readFileSync(join(process.cwd(), "src", "index.css"), "utf8");
     expect(css).not.toContain("quote-price-bar");
-    expect(css).toContain('body:has(nav[aria-label="Quick action"]) main');
+    expect(css).toContain('body:not(:has(nav[aria-label="Quick action"])) .mobile-cta-space { display: none; }');
+    expect(css).not.toContain('body:has(nav[aria-label="Quick action"]) main');
   });
 });
 

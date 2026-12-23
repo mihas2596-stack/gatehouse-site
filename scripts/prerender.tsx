@@ -11,6 +11,7 @@ import Services from "../src/pages/Services";
 import Quote from "../src/pages/Quote";
 import About from "../src/pages/About";
 import Areas from "../src/pages/Areas";
+import Gallery from "../src/pages/Gallery";
 import CityPage from "../src/pages/CityPage";
 import Contact from "../src/pages/Contact";
 import WhatsIncluded from "../src/pages/WhatsIncluded";
@@ -23,7 +24,7 @@ import ThankYou from "../src/pages/ThankYou";
 // the same business information without first executing the client bundle.
 const routes = [
   ["/", Index], ["/services", Services], ["/quote", Quote], ["/about", About],
-  ["/areas", Areas], ["/contact", Contact], ["/whats-included", WhatsIncluded],
+  ["/gallery", Gallery], ["/areas", Areas], ["/contact", Contact], ["/whats-included", WhatsIncluded],
   ["/faq", FAQ], ["/privacy", Privacy], ["/terms", Terms],
   ["/thank-you", ThankYou],
 ] as const;

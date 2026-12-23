@@ -1,12 +1,16 @@
+import { OwnerQuoteInvite, OwnerEmailAccess } from "@/components/OwnerQuoteInvite";
+import { partnerRoomNames } from "@/lib/teamRooms";
+import { priorityNames } from "../../api/_visit_priority";
+import { ENTRY_CALL_LEAD, ENTRY_WAIT } from "@/config/entry";
 import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
 import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
-import { roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
+import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
-import { Loader2, RefreshCw } from "lucide-react";
+import { CalendarDays, Copy, Loader2, MapPin, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -19,13 +23,19 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { convertToJpeg } from "@/lib/imageConvert";
-import { cleanerJobMessage } from "@/lib/cleanerMessage";
+import { cleanerEmailDraft, cleanerJobMessage } from "@/lib/cleanerMessage";
 import ClientContact from "@/components/ClientContact";
 import { ZoomablePhoto } from "@/components/ReportContent";
 import {
+  activeDispatch,
   attentionItems,
+  cleanerOverlap,
+  type CleanerDispatch,
   pendingSameCleaner,
+  checkCleanerLink,
   nextActionFor,
+  ownerAlert,
+  type QueueAction,
   isClosedVisit,
   isPastUnfinishedVisit,
   reportLabel,
@@ -35,9 +45,16 @@ import {
   type FocusBlock,
 } from "@/lib/ownerActions";
 
-type CleanerProfile = { phone?: string | null; photo?: string | null };
+type CleanerProfile = {
+  phone?: string | null;
+  photo?: string | null;
+  lead_name?: string;
+  partner?: { id: string; name: string } | null;
+};
 
 type Visit = {
+  updated_at?: string;
+  dispatch?: CleanerDispatch | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -90,6 +107,9 @@ type Visit = {
   visit_confirmed?: boolean;
   cancel_fee_cents?: number;
   entry_agreed?: boolean;
+  lockup_on?: string | null;
+  reclean_date?: string | null;
+  reclean_status?: string | null;
   entry_method?: string | null;
   entry_detail?: string | null;
   entry_notes?: string | null;
@@ -114,19 +134,10 @@ type Visit = {
   issue_photo_count?: number;
 };
 
-type QueueAction = { order: number; label: string; reason: string; focus: FocusBlock };
 const topQueueAction = (v: Visit): QueueAction | null => {
-  if (v.issue_open) return { order: 0, label: "Review customer issue", reason: v.issue_reason || "A customer reported a problem.", focus: "summary" };
-  if (pendingSameCleaner(v)) return { order: 5, label: "Check cleaner availability", reason: "The customer requested the same cleaner for another visit.", focus: "summary" };
-  if (v.sms_notices?.length) return { order: 2, label: "Review customer texts", reason: "A customer text needs follow-up.", focus: "summary" };
-  if (isClosedVisit(v)) return null;
-  if (v.report_bounced) return { order: 1, label: "Check report delivery", reason: "The customer’s report email did not arrive.", focus: "report" };
-  if (v.status === "requested" && v.owner_notification === "failed") return { order: 1, label: "Check request email", reason: "The owner notification could not be sent.", focus: "summary" };
-  if (v.visit_confirmed && !["cancelled", "paid", "refunded"].includes(v.status) && v.confirmation_email === "failed") return { order: 1, label: "Check confirmation email", reason: "The visit was confirmed, but the email could not be sent.", focus: "schedule" };
-  if (["cancelled", "paid", "refunded"].includes(v.status)) return null;
-  if (v.cleaner_concern_open) return { order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.", focus: "report" };
-  if (v.payment_failed) return { order: 2, label: "Review payment", reason: v.payment_requires_action ? "The customer needs to confirm their card on the report page." : "A payment attempt failed.", focus: "payment" };
-  if (v.proposed_pending) return { order: 2, label: "Review date request", reason: v.visit_confirmed ? "The customer asked to change the date. The current date is still confirmed." : "The customer proposed a date. Review it before confirming.", focus: "schedule" };
+  const alert = ownerAlert(v);
+  if (alert || isClosedVisit(v)) return alert;
+  if (v.proposed_pending && !reportSubmitted(v)) return { order: 2, label: "Review date request", reason: v.visit_confirmed ? "The customer asked to change the date. The current date is still confirmed." : "The customer proposed a date. Review it before confirming.", focus: "schedule" };
   if (isPastUnfinishedVisit(v) && ["none", "draft", "returned", ""].includes(v.report_status || "")) return { order: 3, label: "Review visit date", reason: "The visit date has passed.", focus: "schedule" };
   if (!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) return { order: 3, label: "Review visit record", reason: "This report has no recorded visit confirmation.", focus: "schedule" };
   if (v.report_status === "submitted") return { order: 3, label: "Review cleaning report", reason: "The cleaner submitted a report.", focus: "report" };
@@ -141,10 +152,81 @@ const topQueueAction = (v: Visit): QueueAction | null => {
   if (attentionItems(v).some((item) => item.label === "Open: entry not agreed")) {
     return { order: 3, label: "Review entry instructions", reason: "The visit is coming up and entry is not settled.", focus: "summary" };
   }
+  if (checkCleanerLink(v)) return { order: 5, label: "Check cleaner link", reason: "Link not opened yet. Send it privately if you haven’t already.", focus: "cleaner" };
   return null;
 };
 
+// Check the roster IDs the owner actually saw. A stale tab must not
+// copy a replacement cleaner’s private link under the previous name.
+const leadOnly = (v: Visit) => v.report_status === "returned" || ["scheduled", "submitted", "completed"].includes(v.reclean_status ?? "");
+const expectedTeam = (v: Visit) => ({
+  expected_cleaner_id: v.cleaner_id ?? "",
+  expected_partner_id: v.cleaner_profile?.partner?.id ?? "",
+});
+
 type RosterCleaner = { id: string; name: string; phone: string | null; photo_url: string | null; active: boolean };
+
+function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = false, allowPair = true, declinedId, emailOnly, rooms }: {
+  roster: RosterCleaner[];
+  lead: string;
+  partner: string;
+  onLead: (id: string) => void;
+  onPartner: (id: string) => void;
+  changing?: boolean;
+  allowPair?: boolean;
+  declinedId?: string | null;
+  emailOnly?: boolean;
+  rooms: Checklist["rooms"];
+}) {
+  const active = roster.filter(r => r.active && r.id !== declinedId);
+  const candidates = active.filter(r => r.id !== lead);
+  const prefix = changing ? "change" : "assign";
+  const option = (r: RosterCleaner) => <option key={r.id} value={r.id}>{r.name}{r.phone ? ` · ${r.phone}` : ""}</option>;
+  const fields = "min-h-11 w-full min-w-0 rounded-lg border border-border bg-background px-3 py-2 text-base";
+  return (
+    <>
+      <label className="block text-sm font-medium mb-1" htmlFor={prefix + "-cleaner"}>{changing ? "Replacement cleaner" : "Cleaner"}</label>
+      <select id={prefix + "-cleaner"} className={fields} value={lead} onChange={e => {
+        const id = e.target.value;
+        if (!id || id === partner) onPartner("");
+        onLead(id);
+      }}>
+        <option value="">Choose a cleaner…</option>
+        {lead && !active.some(c => c.id === lead) && <option disabled value={lead}>Select an available cleaner</option>}
+        {active.map(option)}
+      </select>
+      {allowPair && lead && (partner || candidates.length > 0) && (
+        <>
+          <label className="block mt-3 mb-1 text-sm font-medium" htmlFor={prefix + "-partner"}>Second cleaner (optional)</label>
+          <select id={prefix + "-partner"} className={fields} value={partner} onChange={e => onPartner(e.target.value)}>
+            <option value="">One cleaner only</option>
+            {partner && !candidates.some(c => c.id === partner) && <option disabled value={partner}>Choose another second cleaner</option>}
+            {candidates.map(option)}
+          </select>
+          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "You confirm entry by email. The first cleaner starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
+          {partner && rooms.length > 0 && <RoomSplit preview rooms={rooms}
+            lead={active.find(r => r.id === lead)?.name ?? "Lead cleaner"}
+            partner={candidates.find(r => r.id === partner)?.name ?? "Second cleaner"} />}
+        </>
+      )}
+    </>
+  );
+}
+
+function RoomSplit({ rooms, lead, partner, preview = false }: { preview?: boolean; rooms: Checklist["rooms"]; lead: string; partner: string }) {
+  const second = partnerRoomNames(rooms);
+  return (
+    <details className="text-sm">
+      <summary className="min-h-11 py-3 font-medium cursor-pointer">{preview ? "Preview room assignments" : "Room assignments"}</summary>
+      {[lead, partner].map((name, i) => (
+        <p key={i} className="mb-2 break-words">
+          <strong>{name} · </strong>{rooms.filter(r => second.has(r.name) === (i === 1)).map(r => r.name).join(", ")}
+        </p>
+      ))}
+    </details>
+  );
+}
+
 
 type Photo = { id: string; room: string; kind: string; note: string | null; url: string | null; thumb_url?: string | null };
 type GhEvent = { id: number; actor: string; event: string; detail: Record<string, unknown> | null; created_at: string };
@@ -181,6 +263,12 @@ const humanActionError = (error: unknown, recleanBy?: unknown): string => {
   switch (code) {
     case "invalid_reclean_date": return "Choose today or a later date in Atlanta.";
     case "reclean_date_too_late": return typeof recleanBy === "string" ? `Choose a re-clean date on or before ${fmtDateET(recleanBy)}.` : "Choose a date within this visit’s re-clean window.";
+    case "team_scope_too_small": return "A team needs at least two rooms. Select one cleaner for this visit.";
+    case "duplicate_cleaner": return "Select two different cleaners or leave the second cleaner blank.";
+    case "cleaner_inactive":
+    case "cleaner_not_found": return "Choose an active cleaner from the directory.";
+    case "visit_state_changed": return "The visit changed. Check the current assignment and schedule before trying again.";
+    case "schedule_conflict": return "This cleaner has an overlapping visit. Check the schedule or choose another cleaner.";
     case "confirmed_window_required": return "Choose a valid arrival start and end time for this date in Atlanta.";
     case "payment_requires_action":
       return "The card needs extra verification — only the client can finish this on their report page. Ask the client to approve on /report; the owner charge cannot complete it.";
@@ -191,6 +279,9 @@ const humanActionError = (error: unknown, recleanBy?: unknown): string => {
       return "This visit changed in another tab — refresh the visit and try again.";
     case "needs_reminder_confirm":
       return "No reminder was sent for this report yet — confirm to charge without a reminder.";
+    case "no_work_completed": return "No rooms were cleaned. Keep the report on hold and contact the cleaner.";
+    case "scope_review_required": return "Review the unfinished work with the client before publishing.";
+    case "cleaning_started": return "Cleaning has started. Contact the cleaner before making any changes.";
     case "report_locked":
       return "This report is locked — refresh the visit to see its current state before retrying.";
     case "invalid_link":
@@ -261,7 +352,7 @@ function entryStatusText(v: Visit): string {
 // test booking, a visit that already happened (report sent), or a
 // date in the past.
 export function entryNeedsAttention(v: Visit): boolean {
-  if (v.entry_agreed) return false;
+  if (v.entry_agreed || v.dispatch?.access === "confirmed" || cleaningStarted(v)) return false;
   if (!v.visit_confirmed) return false;
   if (isClosedVisit(v)) return false;
   if (v.is_test) return false;
@@ -431,6 +522,8 @@ const Owner = () => {
   // one-tap delete. Reset when another visit is opened.
   const [managePhotos, setManagePhotos] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersButton = useRef<HTMLButtonElement>(null);
   // MB-27: while a search is active, older pages auto-load so the
   // search covers the whole history, not just the first page.
   const [loadingAll, setLoadingAll] = useState(false);
@@ -441,6 +534,20 @@ const Owner = () => {
   const [confirmDate, setConfirmDate] = useState("");
   const [windowTimes, setWindowTimes] = useState({ start: "", end: "" });
   const confirmWindow = confirmedWindowValue(windowTimes);
+  const [scheduleRead, setScheduleRead] = useState<"loading" | "ready" | "failed">("loading");
+  const [scheduleChanged, setScheduleChanged] = useState(false);
+  const scheduleSource = useRef("");
+  // Only replace a draft when the server schedule actually changes.
+  // A list row is provisional until its detail request succeeds.
+  const syncSchedule = useCallback((visit: Visit, reset = false) => {
+    const date = visit.proposed_pending && visit.proposed_date ? visit.proposed_date : (visit.visit_date ?? "");
+    const source = JSON.stringify([visit.id, date, visit.window, visit.visit_date, !!visit.proposed_pending]);
+    if (!reset && source === scheduleSource.current) return;
+    scheduleSource.current = source;
+    setConfirmDate(date);
+    setWindowTimes(parseArrivalWindow(visit.window) ?? { start: "", end: "" });
+    setScheduleChanged(!reset);
+  }, []);
   const [acting, setActing] = useState("");
   // B3 (extension audit): the owner panel used native window.confirm
   // for every dangerous action — in the user's real Chrome that blocks
@@ -484,6 +591,9 @@ const Owner = () => {
   const [scheduleEditing, setScheduleEditing] = useState(false);
   const [altDate, setAltDate] = useState("");
   const [assignCleanerId, setAssignCleanerId] = useState("");
+  const [assignPartnerId, setAssignPartnerId] = useState("");
+  const [changePartnerId, setChangePartnerId] = useState("");
+  const [copyingLink, setCopyingLink] = useState(false);
   const [cleanerChanging, setCleanerChanging] = useState(false);
   const [changeCleanerId, setChangeCleanerId] = useState("");
 
@@ -509,9 +619,36 @@ const Owner = () => {
   // is keyed by visit id, so switching visits can never leak a link.
   const linkSeqRef = useRef(0);
   const linkSessionRef = useRef<{ visitId: string; url: string; seq: number } | null>(null);
+  const clearSharedLinks = useCallback(() => {
+    linkSeqRef.current++;
+    linkSessionRef.current = null;
+    setCopyingLink(false);
+    setViewLinkOpen(false);
+    setViewLinkUrl("");
+    setViewLinkError("");
+    setViewLinkCopyStatus("");
+    setCleanerCopyStatus("");
+    setManualCopy(prev => prev?.owner === "cleaner" ? null : prev);
+  }, []);
+  // A refresh in the background can change the team on this very visit.
+  const previousPartner = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const partner = selected?.cleaner_profile?.partner?.id;
+    if (partner || previousPartner.current) {
+      clearSharedLinks();
+      setCleanerChanging(false);
+    }
+    previousPartner.current = partner;
+  }, [selected?.id, selected?.cleaner_id, selected?.cleaner_profile?.partner?.id, clearSharedLinks]);
   const selectedIdRef = useRef<string | null>(null);
   const visitEpochRef = useRef(0);
   const operationSeqRef = useRef(0);
+  // A visit epoch alone cannot distinguish two reads of the same visit.
+  const listReadRef = useRef(0);
+  const readingList = useRef(false);
+  const loadedOlder = useRef(false);
+  const detailReadRef = useRef(0);
+  const openingRef = useRef<number | null>(null);
   const isCurrentVisit = (id: string | null, epoch: number) => selectedIdRef.current === id && visitEpochRef.current === epoch;
   // Invalidate outstanding detail/action continuations when this Owner
   // screen unmounts. This also fences the previous StrictMode effect cycle.
@@ -570,6 +707,7 @@ const Owner = () => {
     setRoster([]);
     setRosterLoaded(false);
     linkSessionRef.current = null;
+    loadedOlder.current = false;
     setVisits([]);
   }, []);
 
@@ -584,12 +722,15 @@ const Owner = () => {
   const loadList = useCallback(async (opts?: { silent?: boolean }): Promise<Visit[] | null> => {
     if (!token) return null;
     const silent = opts?.silent === true;
+    if (silent && readingList.current) return null;
+    const read = ++listReadRef.current;
+    readingList.current = true;
     if (!silent) setLoading(true);
     if (!silent) setError("");
     try {
       const r = await fetch("/api/owner?view=list", { headers: headers() });
       const j = (await r.json()) as { ok: boolean; visits?: Visit[]; error?: string; next_offset?: number | null; sms_status_unavailable?: boolean };
-      if (tokenRef.current !== token) return null;
+      if (tokenRef.current !== token || read !== listReadRef.current) return null;
       if (!j.ok) {
         if (j.error === "unauthorized") {
           clearSession();
@@ -597,17 +738,29 @@ const Owner = () => {
         if (!silent) setError(j.error === "unauthorized" ? "Please sign in again to open your visits." : j.error === "db_not_configured" ? "Database isn't connected yet (SUPABASE env vars missing)." : "Couldn't load visits.");
         return null;
       } else {
-        setVisits(j.visits ?? []);
+        const latest = j.visits ?? [];
         setSmsUnavailable(j.sms_status_unavailable === true);
-        setNextOffset(j.next_offset ?? null);
-        return j.visits ?? [];
+        if (silent && loadedOlder.current && j.next_offset != null) {
+          // New requests can push rows onto page two. Keep the loaded
+          // history and cursor, deduplicating by id on the next page.
+          const ids = new Set(latest.map((v) => v.id));
+          setVisits(current => [...latest, ...current.filter(v => !ids.has(v.id))]);
+        } else {
+          loadedOlder.current = false;
+          setVisits(latest);
+          setNextOffset(j.next_offset ?? null);
+        }
+        return latest;
       }
     } catch {
-      if (tokenRef.current !== token) return null;
+      if (tokenRef.current !== token || read !== listReadRef.current) return null;
       if (!silent) setError("Network error while loading visits.");
       return null;
     } finally {
-      if (!silent) setLoading(false);
+      if (read === listReadRef.current) {
+        readingList.current = false;
+        setLoading(false);
+      }
     }
   }, [token, headers, clearSession]);
 
@@ -617,52 +770,39 @@ const Owner = () => {
   // clobber an edit in progress. A visibility refresh must be silent.
   const refreshSelected = useCallback(async () => {
     const visitId = selectedIdRef.current;
-    if (!visitId || !token) return;
+    if (!visitId || !token || openingRef.current !== null) return;
+    const read = ++detailReadRef.current;
     const visitEpoch = visitEpochRef.current;
     try {
       const r = await fetch(`/api/owner?view=detail&visit_id=${visitId}`, { headers: headers() });
       const j = (await r.json()) as { ok: boolean; visit?: Visit; photos?: Photo[]; events?: GhEvent[] };
-      if (!isCurrentVisit(visitId, visitEpoch)) return;
-      if (j.ok && j.visit) {
+      if (!isCurrentVisit(visitId, visitEpoch) || read !== detailReadRef.current) return;
+      if (j.ok && j.visit?.id === visitId) {
+        syncSchedule(j.visit);
+        setScheduleRead("ready");
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
       }
     } catch { /* silent: the Refresh button is still there */ }
-  }, [token, headers]);
+  }, [token, headers, syncSchedule]);
 
-  // A3: same pattern as the cleaner cabinet — when the owner returns
-  // to the tab, re-read the list and (when a card is open) its detail,
-  // so a report the cleaner just submitted no longer needs a manual
-  // Refresh. The polling effect below covers the tab staying open.
+  // Watch for incoming requests even on the empty queue. Detail
+  // refreshes are guarded separately so they never open a card.
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState !== "visible") return;
-      void loadList();
-      void refreshSelected();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [loadList, refreshSelected]);
-
-  // MB-04 (DA-12): poll while a visit card is open — an open owner
-  // tab now picks up the cleaner's submission, the client's issue or
-  // a payment without waiting for a tab switch. Every 45 seconds,
-  // only while the tab is visible and a card is open; silent, so the
-  // spinner never flashes and a transient failure never wipes the
-  // list (see loadList silent). The interval restarts when the card
-  // opens or closes.
-  useEffect(() => {
-    if (!selected) return;
+    if (!token) return;
     const tick = () => {
       if (document.visibilityState !== "visible") return;
-      if (!selectedIdRef.current) return;
       void loadList({ silent: true });
       void refreshSelected();
     };
+    document.addEventListener("visibilitychange", tick);
     const id = window.setInterval(tick, 45_000);
-    return () => window.clearInterval(id);
-  }, [selected, loadList, refreshSelected]);
+    return () => {
+      document.removeEventListener("visibilitychange", tick);
+      window.clearInterval(id);
+    };
+  }, [token, loadList, refreshSelected]);
 
   const loadMore = async () => {
     if (nextOffset === null || loadingMore || !token) return;
@@ -673,6 +813,7 @@ const Owner = () => {
       const data = await response.json();
       if (tokenRef.current !== session) return;
       if (!response.ok || !data.ok) throw new Error("list");
+      loadedOlder.current = true;
       setVisits((current) => { const ids = new Set(current.map((v) => v.id)); return [...current, ...(data.visits ?? []).filter((v: Visit) => !ids.has(v.id))]; });
       setNextOffset(data.next_offset ?? null);
     } catch { if (tokenRef.current === session) setError("Couldn't load more visits. Please try again."); }
@@ -697,6 +838,7 @@ const Owner = () => {
         const data = await response.json();
         if (tokenRef.current !== session) return;
         if (!response.ok || !data.ok) throw new Error("list");
+        loadedOlder.current = true;
         setVisits((current) => { const ids = new Set(current.map((v) => v.id)); return [...current, ...(data.visits ?? []).filter((v: Visit) => !ids.has(v.id))]; });
         const next = (data.next_offset ?? null) as number | null;
         setNextOffset(next);
@@ -771,6 +913,8 @@ const Owner = () => {
     pendingFocusRef.current = null;
     if (focus) {
       const section = document.getElementById(`block-${focus}`);
+      const group = section?.closest("details");
+      if (group) group.open = true;
       section?.scrollIntoView?.({ behavior: "smooth", block: "start" });
       section?.focus({ preventScroll: true });
     } else {
@@ -781,6 +925,8 @@ const Owner = () => {
 
   const openVisit = useCallback(async (v: Visit, focus?: FocusBlock, loaded?: OwnerDetail) => {
     scrolledIdRef.current = null;
+    const read = ++detailReadRef.current;
+    openingRef.current = read;
     const sameVisit = selectedIdRef.current === v.id;
     if (!sameVisit) visitEpochRef.current++;
     const visitEpoch = visitEpochRef.current;
@@ -817,18 +963,20 @@ const Owner = () => {
       setScheduleEditing(false);
       setAltDate("");
       setAssignCleanerId("");
+      setAssignPartnerId("");
+      setChangePartnerId("");
       setCleanerChanging(false);
       setChangeCleanerId("");
     }
-    // Audit fix (§5): when the client proposed a date, confirming
-    // defaults to the proposed date — the owner no longer re-types it
-    // from the banner above (re-typing invited a wrong-date confirm).
-    setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? ""));
-    setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" });
+    syncSchedule(v, true);
+    setScheduleRead("loading");
     try {
       const j: OwnerDetail = loaded ?? await fetch(`/api/owner?view=detail&visit_id=${v.id}`, { headers: headers() }).then(r => r.json());
-      if (!isCurrentVisit(v.id, visitEpoch)) return;
-      if (j.ok && j.visit) {
+      if (!isCurrentVisit(v.id, visitEpoch) || read !== detailReadRef.current) return;
+      openingRef.current = null;
+      if (j.ok && j.visit?.id === v.id) {
+        syncSchedule(j.visit);
+        setScheduleRead("ready");
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
@@ -836,6 +984,8 @@ const Owner = () => {
         setCleanerEditing(!j.visit.cleaner_name);
         setFormPhone(j.visit.cleaner_profile?.phone ?? "");
         setFormPhoto(j.visit.cleaner_profile?.photo ?? "");
+      } else {
+        setScheduleRead("failed");
       }
       const sr = await fetch("/api/booking-action", {
         method: "POST",
@@ -869,9 +1019,14 @@ const Owner = () => {
         setNoStripeCustomer(true);
       }
     } catch {
-      if (isCurrentVisit(v.id, visitEpoch)) setActionMsg("Couldn't load the visit details.");
+      if (isCurrentVisit(v.id, visitEpoch) && read === detailReadRef.current) {
+        if (openingRef.current === read) setScheduleRead("failed");
+        setActionMsg("Couldn't load the visit details.");
+      }
+    } finally {
+      if (openingRef.current === read) openingRef.current = null;
     }
-  }, [headers]);
+  }, [headers, syncSchedule]);
 
   // Email links load the exact visit after login, even beyond the first list page.
   useEffect(() => {
@@ -976,11 +1131,13 @@ const Owner = () => {
     }
   };
 
-  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client") => {
+  const cancelVisit = async (visit: Visit, requestedBy: "gatehouse" | "client", noEntry = false) => {
     const fee = requestedBy === "client" ? visit.cancel_fee_cents : 0;
     if (fee == null) return;
     const title = requestedBy === "gatehouse" ? "Gatehouse cancellation" : "Client-requested cancellation";
-    const message = requestedBy === "gatehouse"
+    const message = noEntry
+      ? "Has departure time arrived without confirmed entry? Confirm the cleaner hasn’t left. Cancel this visit for free and notify the client?"
+      : requestedBy === "gatehouse"
       ? "Cancel this visit because Gatehouse cannot provide it? The client will owe nothing for this visit."
       : fee > 0
         ? `Record the client's request to cancel? The ${money(fee)} late-cancellation fee applies. Recording it does not charge the card.`
@@ -988,7 +1145,7 @@ const Owner = () => {
     if (!(await askConfirm(title, message, "Cancel visit", true))) return;
     await runAction("Cancel visit", {
       action: "owner_cancel", booking_id: visit.booking_id,
-      cancellation_requested_by: requestedBy, expected_fee_cents: fee,
+      cancellation_requested_by: requestedBy, expected_fee_cents: fee, ...(noEntry ? { entry_unconfirmed: true } : {}),
     }, (result) => {
       if (result.already_cancelled) {
         setActionMsg("This visit was already cancelled. Check Activity for the cancellation details.");
@@ -1122,7 +1279,7 @@ const Owner = () => {
   // A cancelled date is final; a proposed alternative is not confirmed
   // yet, so the message says so instead of promising the new date.
   const cleanerChangeMessage = (kind: "cancelled" | "date", date: string, altDate?: string): string => {
-    const first = (selected?.cleaner_name ?? "").split(" ")[0] || "Hi";
+    const first = selected?.cleaner_profile?.partner ? "there" : (selected?.cleaner_name ?? "").split(" ")[0] || "Hi";
     const when = fmtVisitDate(date) || "the scheduled date";
     if (kind === "cancelled") {
       return `Hi ${first}, the Gatehouse cleaning on ${when} has been cancelled — no need to travel. Sorry for the change, and thank you.`;
@@ -1143,46 +1300,74 @@ const Owner = () => {
   // Fetch the current reusable link (fresh from the server). Falls back
   // to the link issued in this panel session when the stored link is a
   // legacy one that cannot be re-fetched.
-  const loadCleanerLink = async (): Promise<{ url: string } | { error: string }> => {
+  const loadCleanerLink = async (second = false): Promise<{ url: string } | { error: string }> => {
     if (!selected) return { error: "no_visit" };
     const epoch = visitEpochRef.current;
     const seq = linkSeqRef.current;
     let j: Awaited<ReturnType<typeof act>>;
-    try { j = await act({ action: "get_cleaner_link", booking_id: selected.booking_id }); }
+    try { j = await act({ action: "get_cleaner_link", booking_id: selected.booking_id, ...expectedTeam(selected) }); }
     catch { return { error: "failed" }; }
     if (!isCurrentVisit(selected.id, epoch) || linkSeqRef.current !== seq) return { error: "stale" };
+    if (selected.cleaner_profile?.partner) {
+      if (leadOnly(selected) && !second && j.ok && typeof j["url"] === "string") return { url: j["url"] };
+      // Never fall back to the lead's last URL for the second cleaner.
+      if (!j.ok) return { error: typeof j.error === "string" ? j.error : "failed" };
+      const lead = j["url"];
+      const partner = j["partner_url"];
+      if (typeof lead !== "string" || !lead || typeof partner !== "string" || !partner || lead === partner) {
+        return { error: "team_link_missing" };
+      }
+      return { url: second ? partner : lead };
+    }
+    if (second || j.error === "visit_state_changed" || j["partner_url"]) return { error: "visit_state_changed" };
     if (j.ok && typeof j["url"] === "string") return { url: j["url"] as string };
     const session = linkSessionRef.current;
     if (session && session.visitId === selected.id) return { url: session.url };
     return { error: typeof j.error === "string" ? j.error : "failed" };
   };
 
-  const copyCleanerLink = async () => {
-    const visitId = selectedIdRef.current;
-    const epoch = visitEpochRef.current;
-    setCleanerCopyStatus("");
-    setManualCopy(null);
-    const res = await loadCleanerLink();
-    if (!isCurrentVisit(visitId, epoch) || ("error" in res && res.error === "stale")) return;
-    if ("url" in res) {
-      const copied = await copyText(res.url);
-      if (!isCurrentVisit(visitId, epoch)) return;
-      if (copied) {
-        setCleanerCopyStatus("Cleaner link copied.");
-      } else {
-        setManualCopy({ text: res.url, label: "Cleaner link — copy it manually:", owner: "cleaner" });
-        setCleanerCopyStatus("Copy failed — copy the link manually below.");
-      }
-      return;
+  const copyCleanerLink = async (second = false) => {
+    const partner = selected?.cleaner_profile?.partner;
+    const recipient = partner && (second ? partner.name : selected?.cleaner_profile?.lead_name);
+    const seq = linkSeqRef.current;
+    setCopyingLink(true);
+    try {
+      await copyCurrentLink();
+    } finally {
+      if (seq === linkSeqRef.current) setCopyingLink(false);
     }
-    if (res.error === "link_not_reusable") {
-      setCleanerCopyStatus("This link can’t be re-fetched. Create a reusable access link below.");
-    } else if (res.error === "link_expired") {
-      setCleanerCopyStatus("This link has expired. Replace it below.");
-    } else if (res.error === "reusable_unavailable") {
-      setCleanerCopyStatus("Reusable links aren’t set up on the server yet. Create a new link below.");
-    } else {
-      setCleanerCopyStatus("Couldn’t load the link — try again.");
+
+    async function copyCurrentLink() {
+      const visitId = selectedIdRef.current;
+      const epoch = visitEpochRef.current;
+      setCleanerCopyStatus("");
+      setManualCopy(null);
+      const res = await loadCleanerLink(second);
+      if (!isCurrentVisit(visitId, epoch) || ("error" in res && res.error === "stale")) return;
+      if ("url" in res) {
+        const copied = await copyText(res.url);
+        if (!isCurrentVisit(visitId, epoch) || seq !== linkSeqRef.current) return;
+        if (copied) {
+          setCleanerCopyStatus(recipient ? `Link copied for ${recipient}. Send it privately.` : "Cleaner link copied.");
+        } else {
+          setManualCopy({ text: res.url, label: recipient ? `Private link for ${recipient}` : "Cleaner link — copy it manually:", owner: "cleaner" });
+          setCleanerCopyStatus("Copy failed — copy the link manually below.");
+        }
+        return;
+      }
+      if (res.error === "visit_state_changed") {
+        setCleanerCopyStatus("The assignment changed. Refresh the visit before copying any links.");
+      } else if (res.error === "team_link_missing") {
+        setCleanerCopyStatus("The two links couldn’t be verified. Refresh the visit before sharing.");
+      } else if (res.error === "link_not_reusable") {
+        setCleanerCopyStatus("This link can’t be re-fetched. Create a reusable access link below.");
+      } else if (res.error === "link_expired") {
+        setCleanerCopyStatus("This link has expired. Replace it below.");
+      } else if (res.error === "reusable_unavailable") {
+        setCleanerCopyStatus("Reusable links aren’t set up on the server yet. Create a new link below.");
+      } else {
+        setCleanerCopyStatus("Couldn’t load the link — try again.");
+      }
     }
   };
 
@@ -1258,12 +1443,16 @@ const Owner = () => {
 
   const replaceCleanerLink = async () => {
     if (!selected) return;
-    if (selected.cleaner_link_issued && !(await askConfirm("Replace access link", "This will disable the previous link. Send the new link to your cleaner.", "Replace link"))) return;
+    const team = selected.cleaner_profile?.partner;
+    if (selected.cleaner_link_issued && !(await askConfirm("Replace access link", team
+      ? "Both current links will stop working. Send each cleaner their new private link."
+      : "This will disable the previous link. Send the new link to your cleaner.", "Replace link"))) return;
+    clearSharedLinks();
     const visitId = selected.id;
     const seq = linkSeqRef.current + 1;
     linkSeqRef.current = seq;
-    void runAction("Replace access link", { action: "cleaner_link", booking_id: selected.booking_id }, (j) => {
-      if (typeof j["url"] === "string") {
+    void runAction("Replace access link", { action: "cleaner_link", booking_id: selected.booking_id, ...expectedTeam(selected) }, (j) => {
+      if (!team && typeof j["url"] === "string") {
         noteLinkResult(visitId, j["url"] as string, seq);
         // Show the result at once, keyed by visit id, not by panel state.
         setViewLinkUrl(j["url"] as string);
@@ -1283,12 +1472,12 @@ const Owner = () => {
   // shows "No access link yet" until a new one is created.
   const revokeCleanerLink = async () => {
     if (!selected) return;
-    if (!(await askConfirm("Revoke cleaner link", "This disables the cleaner's access link at once. The cleaner will no longer be able to open the job, photos or checklist. This cannot be undone — create a new link to restore access.", "Revoke link", true))) return;
-    const visitId = selected.id;
-    if (linkSessionRef.current?.visitId === visitId) linkSessionRef.current = null;
-    setViewLinkOpen(false);
-    setViewLinkUrl("");
-    void runAction("Revoke cleaner link", { action: "revoke_cleaner_link", booking_id: selected.booking_id });
+    const team = selected.cleaner_profile?.partner;
+    if (!(await askConfirm("Revoke cleaner link", team
+      ? "Both cleaners will immediately lose access to the job, photos and checklist."
+      : "This disables the cleaner's access link at once. The cleaner will no longer be able to open the job, photos or checklist. This cannot be undone — create a new link to restore access.", "Revoke link", true))) return;
+    clearSharedLinks();
+    void runAction("Revoke cleaner link", { action: "revoke_cleaner_link", booking_id: selected.booking_id, ...(team ? expectedTeam(selected) : {}) });
   };
 
   // Save the assigned cleaner's contact details. The name is read-only
@@ -1308,11 +1497,12 @@ const Owner = () => {
     void runAction("Save cleaner details", {
       action: "set_cleaner",
       booking_id: selected.booking_id,
+      ...expectedTeam(selected),
       cleaner_name: selected.cleaner_name,
       cleaner_phone: formPhone.trim(),
       cleaner_photo: formPhoto.trim(),
     }, (j) => {
-      if (typeof j["url"] === "string") {
+      if (!selected.cleaner_profile?.partner && typeof j["url"] === "string") {
         noteLinkResult(visitId, j["url"] as string, seq);
         setViewLinkUrl(j["url"] as string);
         setViewLinkOpen(true);
@@ -1504,6 +1694,23 @@ const Owner = () => {
     { key: "cancelled", label: "Cancelled", empty: "No cancelled visits." },
     { key: "all", label: "All visits", empty: "No visits yet." },
   ];
+  const quickFilter = (key: OwnerFilter) => key === "attention" || key === "upcoming" || key === "all";
+  const searchActive = Boolean(searchQuery.trim());
+  const filterButton = (f: typeof FILTERS[number]) => {
+    const active = !searchActive && filter === f.key;
+    return (
+      <button key={f.key} type="button" aria-pressed={active}
+        onClick={() => {
+          setSearchQuery("");
+          setFilter(f.key);
+          if (filtersOpen && !quickFilter(f.key)) filtersButton.current?.focus();
+          setFiltersOpen(false);
+        }}
+        className={`min-h-11 min-w-0 rounded-lg border px-1 py-1 text-sm font-semibold sm:px-2 ${active ? "border-sage-foreground bg-sage-foreground text-white" : "border-border bg-card"}`}>
+        {f.label} ({filterCounts[f.key]})
+      </button>
+    );
+  };
   const filteredVisits = listedVisits.filter((v) => {
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
@@ -1532,29 +1739,62 @@ const Owner = () => {
   return (
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
-      <div className={selected ? "mx-auto px-4 pb-6 lg:max-w-7xl" : "max-w-5xl mx-auto px-4 pb-6"}>
-        <div className="flex items-center justify-between mb-4">
-          <h1 className="font-heading text-3xl font-bold">Visits</h1>
-          <VisitGuide />
+      <div className="mx-auto max-w-2xl px-4 pb-6 pt-3 [overflow-wrap:anywhere]">
+        {!selected && (
+        <div className="flex flex-wrap gap-2 items-center justify-between mb-4">
+          <h1 className="mr-auto font-heading text-3xl font-bold">Visits</h1>
+          <button type="button" className="min-h-11 px-2 text-sm underline" onClick={clearSession}>Sign out</button>
           <Button variant="outline" size="sm" onClick={() => void loadList()}>
             <RefreshCw className="w-4 h-4 mr-1" /> Refresh
           </Button>
         </div>
-        <OwnerPasskey key={token} session={token} onSignIn={rememberSession} />
-        <button type="button" className="text-sm underline" onClick={clearSession}>Sign out</button>
+        )}
         {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
         {smsUnavailable && <p role="status" className="mb-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh this page.</p>}
         {loading && visits.length > 0 && <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
-        <div className={selected ? "lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-6 lg:items-start" : ""}>
-          <div className={selected ? "hidden lg:block lg:sticky lg:top-24 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:pr-1" : ""}>
-          <label className="flex items-center gap-2 text-sm mb-4">
-            <input type="checkbox" checked={hideTest} onChange={(e) => setHideTestPersist(e.target.checked)} />
-            Hide test bookings
-          </label>
+        <div>
+          <div hidden={!!selected}>
+            <div className="mb-3 flex gap-2">
+              <input type="search" aria-label="Search visits" placeholder="Search visits…"
+                className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-card px-3 text-base"
+                value={searchQuery} onChange={e => setSearchQuery(e.target.value)} />
+              <button type="button" ref={filtersButton} className="min-h-11 rounded-lg border border-border bg-card px-3 font-semibold text-primary"
+                aria-expanded={filtersOpen} aria-controls="visit-filters" onClick={() => setFiltersOpen(open => !open)}>
+                Filters <span aria-hidden="true">{filtersOpen ? "−" : "+"}</span>
+              </button>
+            </div>
+            <div id="visit-filters" hidden={!filtersOpen} className="mb-3 rounded-xl border border-border bg-card p-2">
+              {(!loading || visits.length > 0) && (
+                <div className="grid gap-2 sm:grid-cols-3">{FILTERS.filter(f => !quickFilter(f.key)).map(filterButton)}</div>
+              )}
+              <label className="flex min-h-11 items-center gap-2 px-1 text-sm">
+                <input type="checkbox" className="size-5" checked={hideTest} onChange={e => setHideTestPersist(e.target.checked)} />
+                Hide test bookings
+              </label>
+            </div>
+            {loading && visits.length === 0 ? (
+              <p className="text-sm text-muted-foreground mb-4" role="status">Loading visits…</p>
+            ) : (
+              <div className="mb-3 grid grid-cols-[1.25fr_1fr_1fr] gap-1.5 sm:gap-2" role="group" aria-label="Filter visits">
+                {FILTERS.filter(f => quickFilter(f.key)).map(filterButton)}
+              </div>
+            )}
+            {searchActive ? (
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span>Searching all visits{hideTest ? " except test bookings" : ""}</span>
+                <button type="button" className="min-h-11 font-semibold underline" onClick={() => setSearchQuery("")}>Clear search</button>
+              </div>
+            ) : !filtersOpen && (
+              <div className="flex flex-wrap justify-between gap-1 text-sm">
+                {!quickFilter(filter) && <p className="mb-2 font-semibold">{FILTERS.find(f => f.key === filter)?.label} ({filterCounts[filter]})</p>}
+                {hideTest && <p className="mb-2 text-muted-foreground">Test bookings hidden</p>}
+              </div>
+            )}
 
           {showQueue && (!loading || visits.length > 0) && (!error || visits.length > 0) && (
             <section className="mb-5 rounded-xl border border-border bg-card p-4" aria-labelledby="owner-action-queue">
               <h2 id="owner-action-queue" className="font-heading text-xl font-bold">What needs your attention</h2>
+                {actionQueue.length > 0 && <p className="text-sm text-muted-foreground">Arrival windows use Atlanta time.</p>}
               {actionQueue.length === 0 ? (
                 <div>
                   <p className="mt-2 text-sm text-muted-foreground">No action needed in the visits shown.</p>
@@ -1564,15 +1804,19 @@ const Owner = () => {
                 </div>
               ) : (
                 <ul className="mt-3 divide-y divide-border">
-                  {actionQueue.map(({ visit, action }) => (
-                    <li key={visit.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                      <div className="min-w-0 text-sm">
+                  {actionQueue.map(({ visit, action }, index) => (
+                    <li key={visit.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
                         <p className="font-semibold">{visit.client_name ?? "Visit"}{visit.is_test && <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">TEST</span>}</p>
-                        <p className="mt-0.5 text-muted-foreground break-words">{fmtVisitDate(visit.visit_date)} · {action.reason}</p>
+                        <p className="mt-1 text-sm font-medium text-sage-foreground">
+                          {!visit.visit_confirmed && visit.visit_date ? "Requested · " : ""}{fmtVisitDate(visit.visit_date)}
+                          {visit.window && <> · {formatArrivalWindow(visit.window)}</>}
+                        </p>
+                        <p className="mt-1 break-words text-sm">{action.reason}</p>
                       </div>
-                      <Button variant="outline" size="sm" className="min-h-[44px]" aria-label={`${action.label}: ${visit.client_name ?? "visit"}`} onClick={() => {
+                      <Button variant={index === 0 ? "default" : "outline"} className="w-full sm:w-44 sm:shrink-0" aria-label={`${action.label}: ${visit.client_name ?? "visit"}`} onClick={() => {
                         if (requestedVisitId && requestedVisitId !== visit.id) clearRequestedVisit();
-                        void openVisit(visit, action.focus);
+                        void openVisit(visit, action.focus === "schedule" && !visit.visit_confirmed && !visit.proposed_pending ? "summary" : action.focus);
                       }}>{action.label}</Button>
                     </li>
                   ))}
@@ -1580,102 +1824,10 @@ const Owner = () => {
               )}
             </section>
           )}
-          <details
-            className="mb-5 rounded-xl border border-border bg-card p-4"
-            onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !rosterLoaded) void loadRoster(); }}
-          >
-            <summary className="font-semibold cursor-pointer">Cleaners — directory</summary>
-            <p className="text-sm text-muted-foreground mt-2">
-              Only people you add here can be assigned to visits. Candidates from Indeed are added by hand
-              or by pasting their exported list below — there is no automatic sync.
-            </p>
-            {roster.length === 0 ? (
-              rosterLoaded ? (
-                <p className="text-sm text-muted-foreground mt-2">No cleaners in the directory yet.</p>
-              ) : (
-                <p className="text-sm text-muted-foreground mt-2">Loading cleaners…</p>
-              )
-            ) : (
-              <ul className="space-y-2 mt-3">
-                {roster.map((c) => (
-                  <li key={c.id} className="rounded-lg border border-border p-3">
-                    {editRosterId === c.id ? (
-                      <div className="space-y-2">
-                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterName} onChange={(e) => setEditRosterName(e.target.value)} placeholder="Name" />
-                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhone} onChange={(e) => setEditRosterPhone(e.target.value)} placeholder="Phone — optional" />
-                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhoto} onChange={(e) => setEditRosterPhoto(e.target.value)} placeholder="Photo URL — optional (https://)" />
-                        <label className="flex items-center gap-2 text-sm">
-                          <input type="checkbox" checked={editRosterActive} onChange={(e) => setEditRosterActive(e.target.checked)} /> Active (assignable)
-                        </label>
-                        <div className="flex flex-wrap gap-2">
-                          <Button variant="hero" size="sm" onClick={() => void saveRosterEdit()}>Save</Button>
-                          <Button variant="outline" size="sm" onClick={() => setEditRosterId(null)}>Cancel</Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold">{c.name}</span>
-                        {c.phone && <span className="text-sm">{c.phone}</span>}
-                        <span className={`text-xs px-2 py-0.5 rounded ${c.active ? "bg-green-100 text-green-900" : "bg-muted text-muted-foreground"}`}>{c.active ? "Active" : "Inactive"}</span>
-                        <span className="ml-auto flex gap-2">
-                          <Button variant="outline" size="sm" onClick={() => { setEditRosterId(c.id); setEditRosterName(c.name); setEditRosterPhone(c.phone ?? ""); setEditRosterPhoto(c.photo_url ?? ""); setEditRosterActive(c.active); }}>Edit</Button>
-                          <Button variant="outline" size="sm" onClick={() => void toggleRosterActive(c)}>{c.active ? "Deactivate" : "Activate"}</Button>
-                        </span>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="space-y-2 mt-4">
-              <p className="text-sm font-medium">Add a cleaner</p>
-              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Name" value={rosterName} onChange={(e) => setRosterName(e.target.value)} />
-              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Phone — optional" value={rosterPhone} onChange={(e) => setRosterPhone(e.target.value)} />
-              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Photo URL — optional (https://)" value={rosterPhoto} onChange={(e) => setRosterPhoto(e.target.value)} />
-              <Button variant="hero" size="sm" onClick={() => void addRosterCleaner()}>Add cleaner</Button>
-            </div>
-            <div className="space-y-2 mt-4">
-              <p className="text-sm font-medium">Import a list (Indeed export or spreadsheet)</p>
-              <p className="text-xs text-muted-foreground">One cleaner per line: name, phone, photo URL, active. A header row starting with “name” is skipped.</p>
-              <textarea rows={4} className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder={"Chenika Williams, 7705550100, https://…, yes\nTaylor Allen, 7705550101, , yes"} value={rosterCsv} onChange={(e) => setRosterCsv(e.target.value)} />
-              <Button variant="outline" size="sm" onClick={() => void importRosterCsv()}>Import list</Button>
-              {rosterCsvMsg && <p className="text-sm" role="status">{rosterCsvMsg}</p>}
-            </div>
-            {rosterMsg && <p className="text-sm mt-3" role="status">{rosterMsg}</p>}
-          </details>
-
-                  <input
-                    type="search"
-                    className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm mb-3"
-                    placeholder="Search by client, email, phone, cleaner, amount, address, or booking…"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label="Search visits"
-                  />
-                  {/* Cabinets audit (fix 6): the filter counts read 0
-                      while the list is still loading — a temporary
-                      zero must never look like "no disputes". Hold
-                      the filters until the first page arrives. */}
-                  {loading && visits.length === 0 ? (
-                    <p className="text-sm text-muted-foreground mb-4" role="status">Loading visits…</p>
-                  ) : (
-                  <div className="flex flex-wrap gap-2 mb-4" role="group" aria-label="Filter visits">
-            {FILTERS.map((f) => (
-              <button
-                key={f.key}
-                type="button"
-                aria-pressed={filter === f.key}
-                onClick={() => setFilter(f.key)}
-                className={`min-h-[44px] rounded-full px-3 py-1.5 text-sm font-semibold ${filter === f.key ? "bg-primary text-primary-foreground" : "border border-border bg-card"}`}
-              >
-                {f.label} ({filterCounts[f.key]})
-              </button>
-            ))}
-          </div>
-                  )}
-          {!showQueue && openIssues.length > 0 && (
+          {!showQueue && !searchQuery.trim() && openIssues.length > 0 && (
             <section className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4" aria-label="Open issues">
-              <h2 className="font-heading text-lg font-bold text-red-900">Open issues ({openIssues.length})</h2>
+              <details>
+              <summary className="cursor-pointer text-red-900"><h2 className="inline font-heading text-lg font-bold">Open issues ({openIssues.length})</h2></summary>
               <p className="text-sm text-red-900 mt-1">
                 Automatic charging is blocked for these visits and never resumes on its own — the client must approve again to pay, or you waive the charge. For visits already paid, decide on a re-clean or a refund instead — there is nothing more to charge.
               </p>
@@ -1711,6 +1863,7 @@ const Owner = () => {
                   </li>
                 ))}
               </ul>
+              </details>
             </section>
           )}
           <div className="space-y-2">
@@ -1779,6 +1932,74 @@ const Owner = () => {
                 )}
               </div>
             )}
+          {!selected && <OwnerQuoteInvite headers={headers} />}
+          <details
+            className="mb-5 rounded-xl border border-border bg-card p-4"
+            onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !rosterLoaded) void loadRoster(); }}
+          >
+            <summary className="font-semibold cursor-pointer">Cleaners — directory</summary>
+            <p className="text-sm text-muted-foreground mt-2">
+              Only people you add here can be assigned to visits. Candidates from Indeed are added by hand
+              or by pasting their exported list below — there is no automatic sync.
+            </p>
+            {roster.length === 0 ? (
+              rosterLoaded ? (
+                <p className="text-sm text-muted-foreground mt-2">No cleaners in the directory yet.</p>
+              ) : (
+                <p className="text-sm text-muted-foreground mt-2">Loading cleaners…</p>
+              )
+            ) : (
+              <ul className="space-y-2 mt-3">
+                {roster.map((c) => (
+                  <li key={c.id} className="rounded-lg border border-border p-3">
+                    {editRosterId === c.id ? (
+                      <div className="space-y-2">
+                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterName} onChange={(e) => setEditRosterName(e.target.value)} placeholder="Name" />
+                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhone} onChange={(e) => setEditRosterPhone(e.target.value)} placeholder="Phone — optional" />
+                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhoto} onChange={(e) => setEditRosterPhoto(e.target.value)} placeholder="Photo URL — optional (https://)" />
+                        <label className="flex items-center gap-2 text-sm">
+                          <input type="checkbox" checked={editRosterActive} onChange={(e) => setEditRosterActive(e.target.checked)} /> Active (assignable)
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <Button variant="hero" size="sm" onClick={() => void saveRosterEdit()}>Save</Button>
+                          <Button variant="outline" size="sm" onClick={() => setEditRosterId(null)}>Cancel</Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{c.name}</span>
+                        {c.phone && <span className="text-sm">{c.phone}</span>}
+                        <span className={`text-xs px-2 py-0.5 rounded ${c.active ? "bg-green-100 text-green-900" : "bg-muted text-muted-foreground"}`}>{c.active ? "Active" : "Inactive"}</span>
+                        <span className="ml-auto flex gap-2">
+                          <Button variant="outline" size="sm" onClick={() => { setEditRosterId(c.id); setEditRosterName(c.name); setEditRosterPhone(c.phone ?? ""); setEditRosterPhoto(c.photo_url ?? ""); setEditRosterActive(c.active); }}>Edit</Button>
+                          <Button variant="outline" size="sm" onClick={() => void toggleRosterActive(c)}>{c.active ? "Deactivate" : "Activate"}</Button>
+                        </span>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="space-y-2 mt-4">
+              <p className="text-sm font-medium">Add a cleaner</p>
+              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Name" value={rosterName} onChange={(e) => setRosterName(e.target.value)} />
+              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Phone — optional" value={rosterPhone} onChange={(e) => setRosterPhone(e.target.value)} />
+              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Photo URL — optional (https://)" value={rosterPhoto} onChange={(e) => setRosterPhoto(e.target.value)} />
+              <Button variant="hero" size="sm" onClick={() => void addRosterCleaner()}>Add cleaner</Button>
+            </div>
+            <div className="space-y-2 mt-4">
+              <p className="text-sm font-medium">Import a list (Indeed export or spreadsheet)</p>
+              <p className="text-xs text-muted-foreground">One cleaner per line: name, phone, photo URL, active. A header row starting with “name” is skipped.</p>
+              <textarea rows={4} className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder={"Chenika Williams, 7705550100, https://…, yes\nTaylor Allen, 7705550101, , yes"} value={rosterCsv} onChange={(e) => setRosterCsv(e.target.value)} />
+              <Button variant="outline" size="sm" onClick={() => void importRosterCsv()}>Import list</Button>
+              {rosterCsvMsg && <p className="text-sm" role="status">{rosterCsvMsg}</p>}
+            </div>
+            {rosterMsg && <p className="text-sm mt-3" role="status">{rosterMsg}</p>}
+          </details>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {!selected?.checklist?.email_only && !selected?.cleaner_profile?.partner && <VisitGuide />}
+            <OwnerPasskey key={token} session={token} onSignIn={rememberSession} />
+          </div>
           </div>
         </div>
 
@@ -1817,11 +2038,28 @@ const Owner = () => {
               decided_at: d.created_at,
             };
           })();
-          const nextAction = !v.visit_confirmed && !v.issue_open && events.some((event) => event.event === "scope_review")
+          const scopeReview = !v.visit_confirmed && !v.issue_open && events.some((event) => event.event === "scope_review");
+          const alert = ownerAlert(v);
+          const dispatch = activeDispatch(v);
+          const declined = dispatch?.answer === "declined";
+          const partner = v.cleaner_profile?.partner;
+          const soloReturn = leadOnly(v);
+          const lead = v.cleaner_profile?.lead_name || v.cleaner_name || "Lead cleaner";
+          const activePair = (first: string, second: string) => Boolean(first && first !== second &&
+            (!declined || (v.cleaner_id !== first && v.cleaner_id !== second)) &&
+            roster.some(r => r.active && r.id === first) && (!second || roster.some(r => r.active && r.id === second)));
+          // Include both assignments without duplicating the visit in the owner queue.
+          const schedule = visits.flatMap(row => row.cleaner_profile?.partner
+            ? [row, { ...row, cleaner_id: row.cleaner_profile.partner.id }] : [row]);
+          const backups = declined && rosterLoaded && !rosterFailed
+            ? roster.filter(r => r.active && r.id !== v.cleaner_id && r.id !== partner?.id && (v.cleaner_id || r.name !== v.cleaner_name)
+              && !cleanerOverlap(schedule, v, r.id)).slice(0, 3)
+            : [];
+          const nextAction = alert?.next ?? (scopeReview
             ? "Review the requested scope before confirming"
             : !v.card_confirmed && cardMethod !== "saved" && v.status === "requested" && v.amount_cents
               ? "Waiting for the customer to save their card"
-              : nextActionFor(v, paymentFailed);
+              : nextActionFor(v, paymentFailed));
           const assigned = Boolean(v.cleaner_name);
           const isTerminal = isClosedVisit(v);
           const phone = v.cleaner_profile?.phone ?? null;
@@ -1830,10 +2068,19 @@ const Owner = () => {
           const linkActive = Boolean(v.cleaner_link_active);
           const linkReusable = Boolean(v.cleaner_link_reusable);
           const rooms = v.checklist?.rooms ?? [];
+          const noWork = allRoomsSkipped(rooms);
+          const workReview = scopeReviewRooms(rooms);
+          const scheduleLocked = cleaningStarted(v) || reportSubmitted(v) || v.report_status === "sent" || !!v.report_sent_at;
           // Cabinets audit (fix 2): report photos vs the client's own
           // complaint attachments — labelled separately in the Report
           // block so a count never reads as the other kind.
           const reportPhotoCount = photos.filter((p) => p.kind !== "client").length;
+          // Keep exceptions visible even when the scheduled work has not started.
+          const routineVisit = ["requested", "confirmed"].includes(v.status)
+            && ["", "none"].includes(v.report_status ?? "") && !v.issue_open && !v.issue_ever
+            && !v.cleaner_concern_open && !v.checklist?.concerns?.length && !photos.length
+            && !v.report_bounced && !paymentFailed && !v.payment_requires_action
+            && !v.charge_waived && !v.paid_at && !isPastUnfinishedVisit(v);
           const issuePhotoCount = photos.filter((p) => p.kind === "client").length;
           // Cabinets audit (fix 5): the flat display order for the
           // lightbox Previous / Next — built exactly like the grid
@@ -1860,7 +2107,7 @@ const Owner = () => {
           // fire days before a future visit date. The server is the
           // single source of truth — no client-side fallback, so a
           // missing value shows nothing rather than a wrong date.
-          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal
+          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal && !paymentFailed
             ? (v.auto_charge_deadline ?? null)
             : null;
           // Cancel gating — mirrors the server owner_cancel rule
@@ -1869,7 +2116,7 @@ const Owner = () => {
           // already sent (report_status === "sent" or
           // report_sent_at set). A submitted (not yet sent)
           // report does NOT block a cancel.
-          const canCancel = !isTerminal && v.report_status !== "sent" && !v.report_sent_at;
+          const canCancel = !isTerminal && !scheduleLocked;
 
           // Load the current link, then run fn with it; failures surface
           // in the cleaner status line (never a false "Copied").
@@ -1891,8 +2138,8 @@ const Owner = () => {
           };
 
           return (
-            <div>
-              <button type="button" className="text-sm underline text-muted-foreground mb-3" onClick={() => { clearRequestedVisit(); scrolledIdRef.current = null; selectedIdRef.current = null; visitEpochRef.current++; setSelected(null); }}>
+            <div key={v.id}>
+              <button type="button" className="text-sm font-semibold min-h-11 mb-1 text-primary" onClick={() => { clearRequestedVisit(); scrolledIdRef.current = null; selectedIdRef.current = null; visitEpochRef.current++; setSelected(null); window.scrollTo({ top: 0 }); }}>
                 ← Back to visits
               </button>
               {/* Action feedback lives here, at the top of the detail —
@@ -1905,9 +2152,10 @@ const Owner = () => {
                   the ready message here, reusing the share buttons. */}
               {tellCleaner && v.cleaner_name && (
                 <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-4 mb-3" role="status">
-                  <p className="text-sm font-semibold mb-1">Tell the cleaner</p>
+                  <p className="text-sm font-semibold mb-1">{partner ? "Tell both cleaners" : "Tell the cleaner"}</p>
                   <p className="text-sm text-muted-foreground mb-2">
-                    {tellCleaner.kind === "cancelled"
+                    {partner ? "Send the update to each cleaner separately before they leave. The contact buttons reach the lead only."
+                      : tellCleaner.kind === "cancelled"
                       ? "The cleaner only finds out by opening their link. Send them this message so they don't travel for nothing."
                       : "The cleaner only finds out by opening their link. Send them this message so they don't travel on the old date."}
                   </p>
@@ -1936,21 +2184,56 @@ const Owner = () => {
 
               {/* A. Summary */}
               <section id="block-summary" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
-                <h2 id="owner-detail-title" tabIndex={-1} className="font-heading text-2xl font-bold outline-none">{v.client_name ?? "—"}</h2>
-                <p className="text-sm text-muted-foreground">
-                  {`${v.service ? `${v.service} · ` : ""}${fmtVisitDate(v.visit_date)}${v.window ? ` ${formatArrivalWindow(v.window)}` : ""} · ${money(v.amount_cents)}`}
-                </p>
-                <p className="text-sm">{v.address ?? ""}</p>
-                {v.access_notes && <p className="text-sm">Access: {v.access_notes}</p>}
-                <p className="text-sm">
-                  Visit: <strong>{visitBadgeLabel(v.status, v.report_status)}</strong> · Report: <strong>{reportLabel(v.report_status)}</strong>
-                  {stripeState && <> · Payment: <strong>{stripeLabel(stripeState)}</strong></>}
-                  {noStripeCustomer && <> · <span className="text-destructive font-semibold">No Stripe customer</span></>}
-                  {/* Cabinets audit (cosmetics): "Issue open" is not
-                      repeated here — the red issue block below is the
-                      single indicator. */}
-                </p>
-                <p className="text-sm font-medium mt-1">Next: {nextAction}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h1 id="owner-detail-title" tabIndex={-1} className="font-heading text-2xl font-bold outline-none">{v.client_name ?? "—"}</h1>
+                  <div className="flex gap-2 items-center">
+                    {v.is_test && <span className="rounded bg-amber-100 px-2 py-1 text-xs font-bold text-amber-900">TEST</span>}
+                    <span aria-label="Visit status" className="rounded-full bg-sage px-3 py-1 text-sm font-semibold text-sage-foreground">{visitBadgeLabel(v.status, v.report_status)}</span>
+                  </div>
+                </div>
+                <p className="mt-1">{v.service ?? "Cleaning"} · <strong>{money(v.amount_cents)}</strong></p>
+                {v.checklist?.email_only && !isTerminal && !scheduleLocked &&
+                  <OwnerEmailAccess key={[v.id, v.updated_at, v.visit_date, v.window, v.cleaner_id, partner?.id].join("|")}
+                    visit={v} headers={headers} busy={!!acting} refresh={refreshSelected} />}
+                {v.checklist?.visit_priority && <p className="mt-1 font-semibold text-sage-foreground">Client priority: {priorityNames[v.checklist.visit_priority]}{v.checklist.priority_reviewed && " · Reviewed by cleaner"}</p>}
+                <dl className="my-3 space-y-3">
+                  <div className="rounded-lg bg-muted px-3 py-2">
+                    <dt className="flex items-center gap-2 text-sm font-medium"><MapPin size={16} aria-hidden="true" />Service address</dt>
+                    <dd className="text-lg font-semibold">{v.address?.trim() || "Address missing"}</dd>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <dt><CalendarDays size={18} className="mt-1" aria-hidden="true" /><span className="sr-only">Visit date</span></dt>
+                    <dd className="font-semibold">{fmtVisitDate(v.visit_date)}{v.window && ` · ${formatArrivalWindow(v.window)}`}</dd>
+                  </div>
+                </dl>
+                {v.lockup_on && v.lockup_on === (v.reclean_status === "scheduled" ? v.reclean_date : v.visit_date) &&
+                  <p>Cleaner must confirm locking up before sending the report.</p>}
+                {v.checklist?.locked_on && v.reclean_status !== "scheduled" &&
+                  <p>Cleaner confirmed they locked up and left on {fmtDateET(v.checklist.locked_on)}.</p>}
+                {noStripeCustomer && <p className="text-destructive font-semibold">No Stripe customer</p>}
+                {!noStripeCustomer && cardMethod === "none" && v.card_confirmed && <p role="status">No saved card on file.</p>}
+                {(alert || !routineVisit || v.visit_confirmed || scopeReview || (waitingForCard(v) && cardMethod !== "saved")) && (
+                  <p className={alert ? "mt-2 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-950" : "text-sm font-medium mt-1"}>Next: {nextAction}</p>
+                )}
+                {dispatch && (
+                  <div className="mt-2 text-sm" role="status">
+                    <p className="font-medium">
+                      {partner && <span className="font-semibold">{lead} · Lead · </span>}
+                      {declined ? "Cleaner declined."
+                        : dispatch.answer === "accepted" ? "Cleaner accepted."
+                        : v.cleaner_link_opened_at ? "Link opened. Check for a reply by phone or message."
+                        : "No in-app reply yet."}
+                      {dispatch.access === "confirmed" && " Entry confirmed by the cleaner."}
+                      {dispatch.access === "unreachable" && " The cleaner couldn’t reach the client."}
+                      {dispatch.access === "cancel_requested" && " Client requested cancellation. Visit still scheduled."}
+                      {dispatch.late && " Cleaner running late."}
+                    </p>
+                    {dispatch.access === "cancel_requested" && canCancel && !v.issue_open && v.cancel_fee_cents === 0 && (
+                      <Button variant="outline" className="mt-2 min-h-11" disabled={!!acting}
+                        onClick={() => void cancelVisit(v, "client")}>Review free cancellation</Button>
+                    )}
+                  </div>
+                )}
                 {v.same_cleaner_requested_at && <div className="my-3 rounded-lg border border-border p-3">
                   <p className="text-sm font-semibold">Same-cleaner request</p>
                   {pendingSameCleaner(v) ? <>
@@ -1959,45 +2242,21 @@ const Owner = () => {
                       void runAction("Review same-cleaner request", { action: "mark_same_cleaner_reviewed", visit_id: v.id, booking_id: v.booking_id })}>Mark request reviewed</Button>
                   </> : <p className="mt-1 text-sm" role="status">Request reviewed.</p>}
                 </div>}
-                {/* B4: an explicit readiness checklist — the card must
-                    not look ready when the cleaner, the confirmation,
-                    the card, the entry, or the phone is missing. */}
-                {/* Cabinets audit (fix 2): once a report is submitted
-                    or sent the visit is no longer "ready for" anything
-                    — the checklist would read as a stale pre-visit
-                    state next to an open dispute. */}
-                {v.report_status !== "submitted" && v.report_status !== "sent" && (
-                <div className="mt-3 rounded-lg border border-border p-3">
-                  <p className="text-sm font-semibold mb-1">Ready for the visit</p>
-                  <ul className="text-sm space-y-0.5">
-                    <li>Cleaner: {v.cleaner_name ?? "not assigned"}</li>
-                    <li>{`Visit confirmed: ${v.visit_confirmed ? "yes" : "not yet"}`}</li>
-                    {/* A2: the "Card:" line reads the CARD state, not the
-                        payment lifecycle. The live state (cardMethod)
-                        comes from the status action ("saved"/"none");
-                        while it has not loaded, fall back to the
-                        journal signal v.card_confirmed, which the list
-                        view already uses for its "Card ready" chip.
-                        The payment lifecycle ("Requested"/"Paid") lives
-                        in the "Payment:" line above, not here. */}
-                    <li>Card: {noStripeCustomer ? "no Stripe customer — no card can be charged" : cardMethod === "saved" ? (cardBrand && cardLast4 ? `${formatCardBrand(cardBrand)} •••• ${cardLast4}` : "Card ready") : cardMethod === "none" ? "not saved yet" : v.card_confirmed ? "Card ready" : "not saved yet"}</li>
-                    <li>
-                      {`Entry: ${entryStatusText(v)}${v.entry_agreed ? " · settled" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
-                    </li>
-                    {(v.entry_choice?.notes ?? v.entry_notes) && (
-                      <li>Parking/building notes: {v.entry_choice?.notes ?? v.entry_notes}</li>
-                    )}
-                    {v.entry?.reminder_sent && <li>Entry reminder sent.</li>}
-                    {/* A1: the client phone lives ONLY in the compact
-                        ClientContact line below (formatted, with Call /
-                        Text / Copy) — the raw "+17705258599" line here
-                        duplicated it. When there is no phone, the
-                        compact line says so ("not available"). */}
-                  </ul>
-                  {entryNeedsAttention(v) && (
+                  {!v.checklist?.email_only && entryNeedsAttention(v) && (
                     <p className="text-sm font-semibold rounded-lg bg-amber-50 border border-amber-500/60 p-3 mt-2" role="status">Action needed before dispatch: entry is not settled. Contact the client — do not send the cleaner to an unsettled entry.</p>
                   )}
-                </div>
+                {v.visit_confirmed && canCancel && !v.issue_open && ["", "none", "draft"].includes(v.report_status || "") && (
+                  <details className="mt-2" open={dispatch?.access === "unreachable" || undefined}>
+                    <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
+                    <ul className="list-disc space-y-2 pl-5">
+                      <li>{v.checklist?.email_only ? "Email the client before dispatch." : <>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave.</>} If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
+                        <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
+                          onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
+                      </li>
+                      <li>Can’t get in? Pause the visit. {v.checklist?.email_only ? "Email the client." : "Contact the client."} If the client hasn’t responded within {ENTRY_WAIT} of {v.checklist?.email_only ? "your email at arrival" : "the cleaner’s first attempt to reach them at the door"}, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
+                      <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
+                    </ul>
+                  </details>
                 )}
                 {v.issue_open && (
                   <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3">
@@ -2128,10 +2387,7 @@ const Owner = () => {
                     )}
                   </div>
                 )}
-                <div className="flex flex-wrap items-center gap-2 mt-2">
-                  <a className="text-base underline break-all" href={`mailto:${v.client_email ?? ""}`}>{v.client_email ?? ""}</a>
-                </div>
-                {v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
+                {!v.checklist?.email_only && v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
                 {v.sms_latest?.state === "accepted" && <p className="mt-3 text-sm">Latest customer text: accepted by Quo. Delivery has not been confirmed. Check the conversation in Quo before resending.</p>}
                 {v.sms_latest?.state === "delivered" && <p className="mt-3 text-sm">Latest customer text: Quo reported delivery.</p>}
                 {v.sms_notices?.map(notice => (
@@ -2139,6 +2395,8 @@ const Owner = () => {
                     <p className="font-semibold">{notice.kind === "help" ? "Customer requested text support" : "Check customer text delivery"}</p>
                     <p className="mt-1 text-sm">{notice.kind === "help" ? "Open the customer’s conversation in Quo and follow up by email if needed."
                       : notice.code === "provider_opt_out" ? "The customer opted out of texts. Use email for any follow-up."
+                      : notice.state === "pending" ? "This text is delayed and may still go out. Check Quo before following up by email."
+                      : notice.state === "expired" ? "The sending window closed. Check the visit email and follow up by email if needed."
                       : notice.state === "unknown" ? "Quo may have received this text. Check the conversation before contacting the customer again."
                       : "This text did not go through. Check the visit email and follow up by email if needed."}</p>
                     {notice.code === "http_402" && <p className="mt-1 text-sm">Check the workspace’s messaging balance in Quo.</p>}
@@ -2148,26 +2406,6 @@ const Owner = () => {
                       onClick={() => void runAction("Mark text follow-up reviewed", { action: "review_sms_notice", visit_id: v.id, booking_id: v.booking_id, sms_notice_key: notice.key })}>Mark reviewed</Button>
                   </div>
                 ))}
-                <div className="mt-4"><ClientContact key={`${v.id}:${v.client_phone ?? ""}`} phone={v.client_phone} name={v.client_name ?? null} compact /></div>
-                {/* C: "Update client phone" lives in "More actions"
-                    below, not as a standalone disclosure on the card. */}
-                {/* Task 7: "Accept request for scheduling" takes a
-                    request into the pipeline — once the visit is
-                    confirmed it no longer applies (the server would
-                    even log a redundant request_approved event). The
-                    visit_confirmed guard matches nextActionFor, which
-                    already gates the same step on it — so the button
-                    also hides in the stale window where the row status
-                    still reads "requested" but the confirmation already
-                    landed. */}
-                {v.status === "requested" && !v.request_approved && !v.visit_confirmed && (
-                  <div className="mt-3">
-                    <Button variant="hero" disabled={acting !== ""} onClick={() => void runAction("Accept request for scheduling", { action: "approve_request", booking_id: v.booking_id })}>
-                      Accept request for scheduling
-                    </Button>
-                    <p className="text-xs text-muted-foreground mt-1">Use this while you coordinate with a cleaner. The client gets a confirmation after you assign a cleaner and confirm the visit.</p>
-                  </div>
-                )}
                 {v.request_approved && v.status === "requested" && !v.visit_confirmed && (
                   <p className="text-sm text-muted-foreground mt-2">Accepted for scheduling. Assign a cleaner and confirm the visit when the date is set.</p>
                 )}
@@ -2177,7 +2415,6 @@ const Owner = () => {
                     never silently miss a request. */}
                 {v.status === "requested" && (
                   <div className="mt-2">
-                    {v.owner_notification === "sent" && <p className="text-sm text-muted-foreground">Owner notification: sent.</p>}
                     {v.owner_notification !== "sent" && (
                       <div className="flex flex-wrap items-center gap-2">
                         {v.owner_notification === "failed" && <p className="text-sm text-destructive">Owner notification failed — the request email did not go out.</p>}
@@ -2196,9 +2433,60 @@ const Owner = () => {
                     from email, cancel, and delete the visit. The
                     Payment section's own "More actions" below is
                     unchanged. */}
-                <details className="mt-3">
-                  <summary className="text-sm underline text-muted-foreground cursor-pointer">More actions</summary>
+                <div className="flex flex-wrap gap-x-5 border-t border-border">
+                <details className="open:w-full">
+                  <summary className="cursor-pointer py-3 text-sm font-semibold">Contact &amp; details</summary>
+                <div className="flex flex-wrap items-center gap-2 mt-2">
+                  <a className="text-base underline break-all" href={`mailto:${v.client_email ?? ""}`}>{v.client_email ?? ""}</a>
+                </div>
+                {!v.checklist?.email_only && <div className="mt-4"><ClientContact key={`${v.id}:${v.client_phone ?? ""}`} phone={v.client_phone} name={v.client_name ?? null} compact /></div>}
+                {v.access_notes && <p className="text-sm">Access: {v.access_notes}</p>}
+                  <p className="mt-3 text-sm">Report: <strong>{reportLabel(v.report_status)}</strong>
+                    {stripeState && <> · Payment: <strong>{stripeLabel(stripeState)}</strong></>}
+                  </p>
+                {v.report_status !== "submitted" && v.report_status !== "sent" && (
+                <div className="mt-3 rounded-lg border border-border p-3">
+                  <p className="text-sm font-semibold mb-1">Ready for the visit</p>
+                  <ul className="text-sm space-y-0.5">
+                    <li>Cleaner: {v.cleaner_name ?? "not assigned"}</li>
+                    <li>{`Visit confirmed: ${v.visit_confirmed ? "yes" : "not yet"}`}</li>
+                    {/* A2: the "Card:" line reads the CARD state, not the
+                        payment lifecycle. The live state (cardMethod)
+                        comes from the status action ("saved"/"none");
+                        while it has not loaded, fall back to the
+                        journal signal v.card_confirmed, which the list
+                        view already uses for its "Card ready" chip.
+                        The payment lifecycle ("Requested"/"Paid") lives
+                        in the "Payment:" line above, not here. */}
+                    <li>Card: {noStripeCustomer ? "no Stripe customer — no card can be charged" : cardMethod === "saved" ? (cardBrand && cardLast4 ? `${formatCardBrand(cardBrand)} •••• ${cardLast4}` : "Card ready") : cardMethod === "none" ? "not saved yet" : v.card_confirmed ? "Card ready" : "not saved yet"}</li>
+                    <li>
+                      {`Entry: ${entryStatusText(v)}${v.entry_agreed ? " · entry plan saved" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
+                    </li>
+                    {(v.entry_choice?.notes ?? v.entry_notes) && (
+                      <li>Parking/building notes: {v.entry_choice?.notes ?? v.entry_notes}</li>
+                    )}
+                    {v.entry?.reminder_sent && <li>Entry reminder sent.</li>}
+                    {/* A1: the client phone lives ONLY in the compact
+                        ClientContact line below (formatted, with Call /
+                        Text / Copy) — the raw "+17705258599" line here
+                        duplicated it. When there is no phone, the
+                        compact line says so ("not available"). */}
+                  </ul>
+                </div>
+                )}
+                    {v.status === "requested" && v.owner_notification === "sent" && <p className="text-sm text-muted-foreground">Owner notification: sent.</p>}
+                </details>
+                <details className="open:w-full">
+                  <summary className="cursor-pointer py-3 text-sm font-semibold">More actions</summary>
                   <div className="mt-3 space-y-3">
+                {v.status === "requested" && !v.request_approved && !v.visit_confirmed && (
+                  <div className="mt-3">
+                    <Button variant="outline" disabled={acting !== ""} onClick={() => void runAction("Accept request for scheduling", { action: "approve_request", booking_id: v.booking_id })}>
+                      Accept request for scheduling
+                    </Button>
+                    <p className="text-xs text-muted-foreground mt-1">Use this while you coordinate with a cleaner. The client gets a confirmation after you assign a cleaner and confirm the visit.</p>
+                  </div>
+                )}
                     <div>
                       <Button variant="outline" size="sm" onClick={() => void copyClientLink()}>
                         Copy client link (visit + payment)
@@ -2250,6 +2538,7 @@ const Owner = () => {
                 {canCancel && (
                   <fieldset className="mt-3">
                     <legend className="text-sm font-medium mb-2">Cancel this visit</legend>
+                    {v.visit_confirmed && <p className="mb-2 text-sm">If the cleaner can’t come, choose “Gatehouse needs to cancel” so the client pays nothing.</p>}
                     <div className="flex flex-wrap gap-2">
                       <Button variant="outline" size="sm" disabled={acting !== ""}
                         onClick={() => void cancelVisit(v, "gatehouse")}>Gatehouse needs to cancel</Button>
@@ -2275,7 +2564,7 @@ const Owner = () => {
                 {/* C: client phone — moved here from its own standalone
                     disclosure on the card, so the card leads with the
                     next step and this rarely-used edit stays quiet. */}
-                <details className="mt-3" key={`contact:${v.id}:${v.client_phone ?? ""}`}>
+                {!v.checklist?.email_only && <details className="mt-3" key={`contact:${v.id}:${v.client_phone ?? ""}`}>
                   <summary className="text-sm underline text-muted-foreground cursor-pointer">{v.client_phone ? "Update client phone" : "Add client phone"}</summary>
                   <form className="flex flex-wrap gap-2 mt-2" onSubmit={(e) => {
                     e.preventDefault();
@@ -2285,7 +2574,7 @@ const Owner = () => {
                     <input name="client_phone" type="tel" required maxLength={50} aria-label="Client phone" defaultValue={v.client_phone ?? ""} placeholder="10-digit US phone number" className="min-h-[44px] rounded-lg border border-border bg-background px-3 text-base" />
                     <Button type="submit" variant="outline" disabled={acting !== ""}>Save phone</Button>
                   </form>
-                </details>
+                </details>}
                 {v.sms_opt_out_available && v.client_phone && (
                   <Button variant="outline" className="mt-3 min-h-11 md:min-h-11" disabled={acting !== ""} onClick={async () => {
                     const confirm = await askConfirm("Record text opt-out", `Did the customer ask to stop texts to ${v.client_phone}? This blocks all automated Gatehouse texts to this number.`, "Record opt-out");
@@ -2307,6 +2596,7 @@ const Owner = () => {
                 )}
                   </div>
                 </details>
+                </div>
               </section>
 
               {/* B. Cleaner — assignment and link in one block. Hidden
@@ -2315,7 +2605,7 @@ const Owner = () => {
                   dropdown, so there is nothing to show here. */}
               {(isTerminal || assigned || cleanerChanging) && (
               <section id="block-cleaner" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
-                <h3 className="font-semibold mb-3">Cleaner</h3>
+                <h3 className="font-semibold mb-3">{partner ? "Cleaning team" : "Cleaner"}</h3>
                 {isTerminal ? (
                   <div>
                     {assigned ? (
@@ -2335,7 +2625,7 @@ const Owner = () => {
                             {/* Cabinets audit (fix 4): a real 44px call
                                 button for the cleaner, only when the
                                 number is on file. */}
-                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>Call cleaner {v.cleaner_name}</a>
+                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>{partner ? "Call lead" : "Call cleaner"} {lead}</a>
                             {" · "}{phone}
                           </p>
                         )}
@@ -2348,31 +2638,58 @@ const Owner = () => {
                   </div>
                 ) : (
                 <>
+                {declined && !cleanerChanging && (
+                  <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                    <p className="font-semibold">Check with a replacement</p>
+                    {rosterFailed ? (
+                      <button className="min-h-11 underline" type="button" onClick={() => void loadRoster()}>Reload cleaners</button>
+                    ) : !rosterLoaded ? <p>Loading cleaners…</p> : backups.length ? (
+                      <>
+                        <p>Confirm availability first. Only loaded visits were checked.</p>
+                        <ul className="mt-2 divide-y divide-amber-200">
+                          {backups.map(r => (
+                            <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-1">
+                              {r.phone && digitsOnly(r.phone)
+                                ? <a href={`tel:${digitsOnly(r.phone)}`} className="inline-flex min-h-11 min-w-0 items-center break-words underline">Call {r.name}</a>
+                                : <span className="break-words">{r.name}</span>}
+                              <Button size="sm" variant="outline" className="min-h-11" aria-label={`Review assignment for ${r.name}`}
+                                onClick={() => { setChangeCleanerId(r.id); setChangePartnerId(partner?.id ?? ""); setFormError(""); setCleanerChanging(true); }}>Review</Button>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : <p>Check the directory or arrange a new date with the client.</p>}
+                  </div>
+                )}
                 {(!assigned || cleanerEditing || cleanerChanging) ? (
                   cleanerChanging ? (
                     <div className="space-y-2">
-                      <select className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={changeCleanerId} onChange={(e) => setChangeCleanerId(e.target.value)}>
-                        <option value="">Choose a cleaner…</option>
-                        {roster.filter((r) => r.active).map((r) => (
-                          <option key={r.id} value={r.id}>{r.name}{r.phone ? ` · ${r.phone}` : ""}</option>
-                        ))}
-                      </select>
+                      <CleanerPicker roster={roster} rooms={rooms} emailOnly={v.checklist?.email_only} changing lead={changeCleanerId} partner={changePartnerId}
+                        onLead={setChangeCleanerId} onPartner={setChangePartnerId} declinedId={declined ? v.cleaner_id : null} />
                       {!rosterLoaded && !rosterFailed && <p className="text-xs text-muted-foreground">Loading cleaners…</p>}
+                      {(cleanerOverlap(schedule, v, changeCleanerId) || cleanerOverlap(schedule, v, changePartnerId)) && (
+                        <p role="alert" className="text-sm font-semibold text-destructive">This cleaner has an overlapping arrival window. Check the schedule before changing cleaners.</p>
+                      )}
                       {formError && <p className="text-sm text-destructive" role="alert">{formError}</p>}
                       <div className="flex flex-wrap gap-2">
                         <Button
                           variant="hero"
-                          disabled={acting !== "" || !changeCleanerId}
-                          onClick={() => void runAction("Change cleaner", { action: "set_cleaner", booking_id: v.booking_id, cleaner_id: changeCleanerId }, (j) => {
-                            if (typeof j["url"] === "string") {
-                              const seq = linkSeqRef.current + 1;
-                              linkSeqRef.current = seq;
-                              noteLinkResult(v.id, j["url"] as string, seq);
-                              setViewLinkUrl(j["url"] as string);
-                              setViewLinkOpen(true);
-                            }
-                            setCleanerChanging(false);
-                          })}
+                          disabled={acting !== "" || scheduleLocked || !activePair(changeCleanerId, changePartnerId)}
+                          onClick={() => {
+                            clearSharedLinks();
+                            const seq = linkSeqRef.current;
+                            void runAction("Change cleaner", {
+                              action: "set_cleaner", booking_id: v.booking_id,
+                              cleaner_id: changeCleanerId, partner_id: changePartnerId, ...expectedTeam(v),
+                            }, (j) => {
+                              if (!changePartnerId && typeof j["url"] === "string") {
+                                noteLinkResult(v.id, j["url"], seq);
+                                setViewLinkUrl(j["url"]);
+                                setViewLinkOpen(true);
+                              }
+                              setCleanerChanging(false);
+                            });
+                          }}
                         >
                           Change cleaner
                         </Button>
@@ -2380,11 +2697,13 @@ const Owner = () => {
                           Cancel
                         </Button>
                       </div>
-                      <p className="text-xs text-muted-foreground">Changing the cleaner replaces the access link — the old link stops working. The client is emailed about the change.</p>
+                      <p className="text-xs text-muted-foreground">{partner || changePartnerId
+                        ? "A team change disables all previous links. Send each assigned cleaner a new private link."
+                        : "Changing the cleaner replaces the access link — the old link stops working. The client is emailed about the change."}</p>
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <p className="text-sm"><span className="text-muted-foreground">Cleaner: </span><strong>{v.cleaner_name}</strong><span className="text-muted-foreground"> — the name comes from the directory; edit the phone and photo here.</span></p>
+                      <p className="text-sm">{partner ? "Lead cleaner" : "Cleaner"} · <strong>{lead}</strong>. Edit the phone and photo here.</p>
                       <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Phone — optional" value={formPhone} onChange={(e) => setFormPhone(e.target.value)} />
                       <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Photo URL — optional (https://)" value={formPhoto} onChange={(e) => setFormPhoto(e.target.value)} />
                       {formError && <p className="text-sm text-destructive" role="alert">{formError}</p>}
@@ -2416,18 +2735,30 @@ const Owner = () => {
                             {/* Cabinets audit (fix 4): a real 44px call
                                 button for the cleaner, only when the
                                 number is on file. */}
-                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>Call cleaner {v.cleaner_name}</a>
+                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>{partner ? "Call lead" : "Call cleaner"} {lead}</a>
                             {" · "}{phone}
                           </p>
                         )}
                       </div>
-                      <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={() => { setChangeCleanerId(v.cleaner_id ?? roster.find((r) => r.name === v.cleaner_name)?.id ?? ""); setFormError(""); setCleanerChanging(true); }}>
-                        Change
-                      </Button>
+                      {!scheduleLocked && <Button variant="outline" size="sm" className="ml-auto shrink-0" onClick={() => {
+                        setChangeCleanerId(declined ? "" : v.cleaner_id ?? roster.find(r => r.name === v.cleaner_name)?.id ?? "");
+                        setChangePartnerId(partner?.id ?? "");
+                        setFormError("");
+                        setCleanerChanging(true);
+                      }}>
+                        {partner ? "Change team" : "Change"}
+                      </Button>}
                     </div>
 
+                    {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
+                    {partner && !soloReturn && <div className="text-sm mb-2 break-words">
+                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you confirm entry by email" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
+                      <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Finished assigned rooms" : "Waiting for room completion"}</p>
+                      {rooms.length > 0 && <RoomSplit rooms={rooms} lead={lead} partner={partner.name} />}
+                    </div>}
                     {/* One status line + one hero button for every link state:
                         WhatsApp/SMS appear only when a link can be copied. */}
+                    {!declined && <>
                     {!linkIssued && <p className="text-sm text-muted-foreground mb-2">No access link yet.</p>}
                     {/* N11: an expired link after a submitted report
                         needs no action — say so instead of a bare
@@ -2441,29 +2772,28 @@ const Owner = () => {
                     {linkIssued && linkActive && linkReusable ? (
                       <div>
                         <div className="flex flex-wrap gap-2 mb-2">
-                          <Button variant="hero" onClick={() => void copyCleanerLink()}>
-                            Copy cleaner link (job + photos)
+                          <Button variant="hero" disabled={copyingLink || !!acting} className="w-full min-h-12 [overflow-wrap:anywhere]" onClick={() => void copyCleanerLink()}>
+                            <Copy aria-hidden="true" /> {partner ? `Copy lead link · ${lead}` : "Copy cleaner link"}
                           </Button>
-                          <Button variant="outline" size="sm" onClick={() => void revokeCleanerLink()}>
-                            Revoke link
-                          </Button>
+                          {partner && !soloReturn && <Button variant="outline" disabled={copyingLink || !!acting} className="w-full min-h-12 [overflow-wrap:anywhere]" onClick={() => void copyCleanerLink(true)}>
+                            <Copy aria-hidden="true" /> Copy second link · {partner.name}
+                          </Button>}
                         </div>
                         {/* C: one set of WhatsApp/SMS only — next to the
                             message field inside "View link & message"
                             below. The second set that sat here next to
                             the copy button duplicated it. */}
-                        <p className="text-xs text-muted-foreground mb-2">For the cleaner — address, rooms, checklist, photos. Never send this to the client.</p>
+                        {partner ? !soloReturn && <p className="text-sm mb-2">Send each link privately to the named cleaner. Gatehouse doesn’t send these links automatically.</p> : !v.cleaner_link_opened_at && (
+                          <p className="text-base mb-2">Copy the link and send it privately to {v.cleaner_name}. Gatehouse doesn’t send it automatically.</p>
+                        )}
                         <p className="text-sm">
-                          {v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
+                          {partner && "Lead link · "}{v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
                           {" · "}Access expires {fmtDateET(v.cleaner_link_expires)}
                         </p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          Opens WhatsApp or SMS with a ready message — you send it. Opening the link doesn’t mean the cleaner accepted the job.
-                        </p>
-                        <button type="button" className="text-sm underline text-muted-foreground mt-2" onClick={() => void toggleViewLink()}>
+                        {!partner && !v.checklist?.email_only && <button type="button" className="text-sm underline text-muted-foreground min-h-11" onClick={() => void toggleViewLink()}>
                           {viewLinkOpen ? "Hide link & message" : "View link & message"}
-                        </button>
-                        {viewLinkOpen && viewLinkUrl && (
+                        </button>}
+                        {!partner && !v.checklist?.email_only && viewLinkOpen && viewLinkUrl && (
                           <div className="mt-2">
                             {/* The link is shown wrapped in full, never in
                                 a truncating single-line field: copying a
@@ -2506,6 +2836,9 @@ const Owner = () => {
                               <Button variant="outline" size="sm" onClick={() => openShare("sms", cleanerMessage(viewLinkUrl), phone)}>
                                 SMS
                               </Button>
+                              <Button type="button" variant="outline" size="sm" onClick={() => { window.location.href = cleanerEmailDraft(v, viewLinkUrl); }}>
+                                Draft email
+                              </Button>
                             </div>
                           </div>
                         )}
@@ -2515,7 +2848,7 @@ const Owner = () => {
                       <div>
                         {linkIssued && (
                           <p className="text-sm mb-2">
-                            {v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
+                            {partner && "Lead link · "}{v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
                             {" · "}Access expires {fmtDateET(v.cleaner_link_expires)}
                           </p>
                         )}
@@ -2525,12 +2858,19 @@ const Owner = () => {
                       </div>
                     )}
 
+                    </>}
                     {assigned && linkIssued && (
-                      <details className="mt-3">
-                        <summary className="text-sm underline text-muted-foreground cursor-pointer">More</summary>
+                      <details>
+                        <summary className="min-h-11 py-3 text-sm font-medium cursor-pointer">Manage cleaner access</summary>
+                        <p className="text-xs text-muted-foreground mt-1">
+                          {partner ? "Replacing or revoking access affects both links." : "You send the message. For email, check the cleaner’s address before sending. Opening the link doesn’t mean the cleaner accepted the job."}
+                        </p>
                         <div className="flex flex-wrap gap-2 mt-2">
+                          {linkActive && linkReusable && (
+                            <Button variant="outline" size="sm" onClick={() => void revokeCleanerLink()}>{partner ? "Revoke both links" : "Revoke link"}</Button>
+                          )}
                           <Button variant="outline" size="sm" onClick={replaceCleanerLink}>
-                            {linkReusable ? "Replace access link" : "Create a reusable access link"}
+                            {linkReusable ? (partner ? "Replace both links" : "Replace access link") : "Create a reusable access link"}
                           </Button>
                           <Button variant="outline" size="sm" onClick={openEditDetails}>
                             Edit details
@@ -2553,21 +2893,24 @@ const Owner = () => {
               )}
 
               {/* C. Schedule — confirming the visit is the owner's explicit action */}
-              <section id="block-schedule" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
-                <h3 className="font-semibold mb-3">Schedule</h3>
-                {v.proposed_pending && v.proposed_date && !isTerminal && (
+              <details open={!v.visit_confirmed || scheduleEditing || !!v.proposed_pending || v.confirmation_email === "failed" || isPastUnfinishedVisit(v)}
+                className="rounded-xl border border-border bg-card p-4 mb-4">
+                <summary className="cursor-pointer font-heading text-lg font-bold">{isTerminal ? "Schedule" : v.visit_confirmed ? "Schedule & confirmation" : "Confirm this visit"}</summary>
+                <section id="block-schedule" tabIndex={-1} className="mt-3 scroll-mt-24">
+                {v.proposed_pending && v.proposed_date && !isTerminal && !scheduleLocked && (
                   <p className="text-sm mb-3 rounded-lg bg-sky-50 border border-sky-200 p-3" role="status">
                     Client proposed <strong>{fmtVisitDate(v.proposed_date)}</strong> — awaiting your confirmation.
                     The confirmed date stays until you confirm the new one.
                   </p>
                 )}
-                {(v.visit_confirmed && !isTerminal) && !scheduleEditing ? (
+                {(v.visit_confirmed && !isTerminal) && (!scheduleEditing || scheduleLocked) ? (
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm">{`Confirmed: ${fmtVisitDate(v.visit_date)}${v.window ? ` · ${formatArrivalWindow(v.window)}` : ""}`}</p>
-                      <Button variant="outline" size="sm" onClick={() => { setConfirmDate(v.proposed_pending && v.proposed_date ? v.proposed_date : (v.visit_date ?? "")); setWindowTimes(parseArrivalWindow(v.window) ?? { start: "", end: "" }); setScheduleEditing(true); }}>
+                      {cleaningStarted(v) && v.report_status === "draft" && <p className="font-semibold">Cleaning in progress</p>}
+                  {!scheduleLocked && <Button variant="outline" size="sm" onClick={() => { syncSchedule(v, true); setScheduleEditing(true); }}>
                         Change
-                      </Button>
+                      </Button>}
                     </div>
                     {v.confirmation_email === "sent" && <p className="text-sm text-muted-foreground mt-1">Confirmation email: sent.</p>}
                     {v.confirmation_email === "failed" && (
@@ -2594,21 +2937,10 @@ const Owner = () => {
                         <p className="text-sm">This visit has a submitted report but was never confirmed. Confirming below keeps the report in review — use the actual date, window, and cleaner from the run.</p>
                       </div>
                     )}
-                    <h4 className="font-semibold mb-2">Confirm this visit</h4>
-                    <dl className="space-y-1 text-sm mb-3">
-                      <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Cleaner</dt><dd className="font-semibold text-right">{v.cleaner_name ?? "No cleaner assigned yet — choose below."}</dd></div>
-                      <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Service</dt><dd className="font-semibold text-right">{v.service ?? "—"}</dd></div>
-                      <div className="flex justify-between gap-4"><dt className="text-muted-foreground">Agreed amount</dt><dd className="font-semibold text-right">{money(v.amount_cents)}</dd></div>
-                    </dl>
                     {!assigned && (
                       <div className="mb-3">
-                        <label className="block text-sm font-medium mb-1" htmlFor="assign-cleaner">Cleaner</label>
-                        <select id="assign-cleaner" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={assignCleanerId} onChange={(e) => setAssignCleanerId(e.target.value)}>
-                          <option value="">Choose a cleaner…</option>
-                          {roster.filter((r) => r.active).map((r) => (
-                            <option key={r.id} value={r.id}>{r.name}{r.phone ? ` · ${r.phone}` : ""}</option>
-                          ))}
-                        </select>
+                        <CleanerPicker roster={roster} rooms={rooms} emailOnly={v.checklist?.email_only} lead={assignCleanerId} partner={assignPartnerId}
+                          onLead={setAssignCleanerId} onPartner={setAssignPartnerId} allowPair={!scheduleLocked} />
                         {!rosterLoaded && !rosterFailed && <p className="text-xs text-muted-foreground mt-1">Loading cleaners…</p>}
                         {rosterFailed && (
                           <p className="text-xs text-muted-foreground mt-1">
@@ -2619,41 +2951,56 @@ const Owner = () => {
                         {rosterLoaded && roster.length === 0 && <p className="text-xs text-muted-foreground mt-1">No cleaners in the directory yet — add one in the Cleaners section on the visits list.</p>}
                       </div>
                     )}
-                    <div className="flex flex-wrap gap-2">
-                      <input type="date" aria-label="Confirmed visit date" className="border border-border rounded-lg px-3 py-2 bg-background text-sm" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />
-                      <fieldset className="flex flex-wrap gap-2">
+                    {scheduleRead === "loading" && <p role="status">Checking the schedule…</p>}
+                    {scheduleRead === "failed" && (
+                      <div role="alert">
+                        Couldn’t check the schedule.{" "}
+                        <button type="button" className="min-h-11 underline" onClick={() => void openVisit(v)}>Try again</button>
+                      </div>
+                    )}
+                    {scheduleRead === "ready" && scheduleChanged && (
+                      <p role="status">The schedule changed. Check the date and arrival time before confirming.</p>
+                    )}
+                    <div className="grid gap-3 sm:grid-cols-[2fr_3fr] sm:items-end">
+                      <label className="min-w-0 text-sm font-medium">Visit date
+                        <input type="date" aria-label="Confirmed visit date" className="block w-full min-w-0 min-h-11 border border-border rounded-lg px-3 py-2 bg-background text-base" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />
+                      </label>
+                      <fieldset className="grid min-w-0 grid-cols-2 gap-2">
                         <legend className="text-sm font-medium">Arrival window (Atlanta time)</legend>
-                        <label className="text-sm">From
-                          <input type="time" aria-label="Arrival start" value={windowTimes.start} onChange={(e) => setWindowTimes({ ...windowTimes, start: e.target.value })} className="block rounded-lg border border-border bg-background px-3 py-2" />
+                        <label className="min-w-0 text-sm">From
+                          <input type="time" aria-label="Arrival start" value={windowTimes.start} onChange={(e) => setWindowTimes({ ...windowTimes, start: e.target.value })} className="block min-w-0 min-h-11 w-full rounded-lg border border-border bg-background px-1 py-2 text-base sm:px-3" />
                         </label>
-                        <label className="text-sm">To
-                          <input type="time" aria-label="Arrival end" value={windowTimes.end} onChange={(e) => setWindowTimes({ ...windowTimes, end: e.target.value })} className="block rounded-lg border border-border bg-background px-3 py-2" />
+                        <label className="min-w-0 text-sm">To
+                          <input type="time" aria-label="Arrival end" value={windowTimes.end} onChange={(e) => setWindowTimes({ ...windowTimes, end: e.target.value })} className="block min-w-0 min-h-11 w-full rounded-lg border border-border bg-background px-1 py-2 text-base sm:px-3" />
                         </label>
-                        {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="w-full text-sm text-destructive">Choose an end time after the start time.</p>}
+                        {windowTimes.start && windowTimes.end && !confirmWindow && <p role="alert" className="col-span-2 text-sm text-destructive">Choose an end time after the start time.</p>}
                       </fieldset>
+                      {(cleanerOverlap(schedule, v, assigned ? v.cleaner_id ?? "" : assignCleanerId, confirmDate, confirmWindow) ||
+                        cleanerOverlap(schedule, v, assigned ? partner?.id ?? "" : assignPartnerId, confirmDate, confirmWindow)) && (
+                        <p role="alert" className="col-span-full text-sm font-semibold text-destructive">This cleaner has an overlapping arrival window. Check the schedule before confirming.</p>
+                      )}
+                      {declined && <p role="alert" className="col-span-full text-sm font-semibold text-destructive">This cleaner declined. Arrange a replacement before confirming.</p>}
+                      <p className="col-span-full text-sm font-medium text-sage-foreground">Check that {partner || assignPartnerId ? "both cleaners" : "the cleaner"} and customer agreed to this date and arrival window. Confirming sends the customer an email.</p>
                       {!assigned ? (
-                        <Button variant="hero" disabled={acting !== "" || !assignCleanerId || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
+                        <Button variant="hero" className="col-span-full min-h-12" disabled={scheduleRead !== "ready" || acting !== "" || !activePair(assignCleanerId, assignPartnerId) || !confirmDate || !confirmWindow} onClick={() => void runAction("Assign & confirm visit", { action: "assign_confirm", booking_id: v.booking_id, cleaner_id: assignCleanerId, partner_id: assignPartnerId, ...expectedTeam(v), confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
-                          // The server mints the cleaner link on first
-                          // assignment — surface it here (same as a cleaner
-                          // change does) instead of leaving the owner to
-                          // hunt for it in the Cleaner block above.
+                          // Only reveal the URL on explicit request.
                           if (typeof j["url"] === "string") {
                             const seq = linkSeqRef.current + 1;
                             linkSeqRef.current = seq;
-                            noteLinkResult(v.id, j["url"] as string, seq);
-                            setViewLinkUrl(j["url"] as string);
-                            setViewLinkOpen(true);
+                            if (!assignPartnerId) noteLinkResult(v.id, j["url"], seq);
+                            setViewLinkUrl(assignPartnerId ? "" : j["url"]);
+                            setViewLinkOpen(false);
                             pendingFocusRef.current = "cleaner";
                           }
                           if (j["already_confirmed"] === true) setActionMsg("Already assigned and confirmed — no duplicate email sent.");
-                          else if (j["email_sent"] === true) setActionMsg(`Cleaner assigned and visit confirmed. Confirmation email sent.${typeof j["url"] === "string" ? " The cleaner link is open in the Cleaner block above." : ""}`);
-                          else setActionMsg(`Cleaner assigned and visit confirmed. Confirmation email failed.${typeof j["url"] === "string" ? " The cleaner link is open in the Cleaner block above." : ""}`);
+                          else if (j["email_sent"] === true) setActionMsg(assignPartnerId ? "Visit confirmed. Client email sent. Send a private link to each cleaner." : "Visit confirmed. Client email sent. Share the job link with the cleaner.");
+                          else setActionMsg("Visit confirmed. Client email failed.");
                         })}>
                           Assign &amp; confirm visit
                         </Button>
                       ) : (
-                        <Button variant="hero" disabled={acting !== "" || !confirmDate || !confirmWindow} onClick={() => void runAction("Confirm visit & notify customer", { action: "confirm", booking_id: v.booking_id, confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
+                        <Button variant="hero" className="col-span-full min-h-12" disabled={scheduleRead !== "ready" || acting !== "" || !confirmDate || !confirmWindow} onClick={() => void runAction("Confirm visit & notify customer", { action: "confirm", booking_id: v.booking_id, ...expectedTeam(v), confirmed_date: confirmDate, confirmed_window: confirmWindow, ...((!v.visit_confirmed && (v.report_status === "submitted" || v.report_status === "sent")) ? { repair: true } : {}) }, (j) => {
                           setScheduleEditing(false);
                           if (j["already_confirmed"] === true) setActionMsg("Already confirmed — no duplicate email sent.");
                           else if (j["email_sent"] === true) setActionMsg("Visit confirmed. Confirmation email sent.");
@@ -2663,8 +3010,6 @@ const Owner = () => {
                         </Button>
                       )}
                     </div>
-                    {!assigned && <p className="text-xs text-muted-foreground mt-1">Assignment uses the cleaner’s directory entry — the client gets the date, window, and cleaner in one confirmation email.</p>}
-                    <p className="text-sm text-muted-foreground mt-2">Confirm only after the cleaner has accepted the date and arrival window. This sends the customer their confirmation email.</p>
                     <details className="mt-3">
                       <summary className="text-sm underline text-muted-foreground cursor-pointer">More scheduling options</summary>
                       <div className="flex flex-wrap gap-2 mt-2">
@@ -2679,13 +3024,16 @@ const Owner = () => {
                         </Button>
                       </div>
                       <p className="text-xs text-muted-foreground mt-1">Proposing emails the client an alternative date — a proposal is not a confirmation.</p>
-                    </details>
                     <div className="flex flex-wrap gap-2 mt-3">
                       <Button variant="outline" size="sm" onClick={() => void previewClientView()}>Preview client view (view only)</Button>
                     </div>
+                    </details>
                   </div>
                 )}
               </section>
+              </details>
+              <details open={!routineVisit} className="rounded-xl border border-border bg-card p-4 mb-4">
+                <summary className="cursor-pointer font-semibold">Report &amp; payment</summary>
 
               {/* D. Report */}
               <section id="block-report" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
@@ -2820,7 +3168,15 @@ const Owner = () => {
                   </div>
                 ))}
 
-                {v.report_status === "submitted" && (
+                {v.report_status === "submitted" && noWork && <p role="alert" className="mb-3 font-semibold">No rooms were cleaned. Publishing and payment are blocked. Contact the cleaner and return the report for review.</p>}
+                {v.report_status === "submitted" && !noWork && workReview.length > 0 && (
+                  <div className="mb-3 rounded-xl border border-amber-500 p-3">
+                    <h4 className="font-semibold">Review unfinished work before billing</h4>
+                    {workReview.map(room => <p key={room.name}>{room.name} — {room.skip_reason}</p>)}
+                    <p>Confirm what was completed and the full price with the client. If they disagree, keep payment on hold and open an issue or return the report.</p>
+                  </div>
+                )}
+                {v.report_status === "submitted" && !noWork && (
                   <div className="mb-3">
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -2828,8 +3184,9 @@ const Owner = () => {
                         disabled={acting !== ""}
                         onClick={() => {
                           void (async () => {
-                            if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Sending this report will close the issue. Automatic payment will stay blocked. Continue?", "Publish report"))) return;
-                            void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
+                            if (workReview.length && !(await askConfirm("Review unfinished work", "Has the client agreed to the completed work at the full booked price? If not, keep this report on hold.", "Yes, client agreed"))) return;
+                          if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Sending this report will close the issue. Automatic payment will stay blocked. Continue?", "Publish report"))) return;
+                            void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(workReview.length ? { reviewed_scope: true } : {}), ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
                             setPublishMsg(
                               j["email_sent"] === true
                                 ? "Published. The customer email was sent."
@@ -2941,7 +3298,7 @@ const Owner = () => {
 
               {/* E. Payment — manual Charge lives in More; server rules unchanged */}
               <section id="block-payment" tabIndex={-1} className="rounded-xl border border-border bg-card p-4 mb-4 scroll-mt-28">
-                <h3 className="font-semibold mb-3">Payment</h3>
+                <h3 className="font-semibold mb-3">Customer payment</h3>
                 <p className="text-sm">
                   {money(v.amount_cents)}
                   {v.status === "refunded"
@@ -2956,6 +3313,9 @@ const Owner = () => {
                         ? ` · ${stripeLabel(stripeState)}`
                         : " · Not paid yet"}
                 </p>
+                {v.cleaner_name && !noWork && v.status !== "cancelled" && v.report_status === "sent" && (
+                  <p className="mt-2 text-sm text-muted-foreground">Cleaner pay is separate. Pay for completed work within 1–3 business days of the visit, even during a dispute.</p>
+                )}
                 {/* C9: the saved card, from the status action — shown
                     only when both brand and last4 are known; otherwise
                     the line above (state / no-customer) stands alone. */}
@@ -2973,10 +3333,10 @@ const Owner = () => {
                       : "The review window has ended. Automatic charging can run at the next scheduled billing time."}
                   </p>
                 )}
-                {!isTerminal && !v.charge_waived && v.issue_ever && (
+                {!isTerminal && !v.charge_waived && (v.issue_ever || v.issue_open) && (
                   <p className="text-sm mt-1">Automatic charging is blocked for this visit. Payment requires the customer’s approval after the issue is resolved.</p>
                 )}
-                {paymentFailed && (
+                {paymentFailed && !v.issue_open && !v.charge_waived && !isTerminal && (
                   <p className="text-sm text-destructive mt-1">
                     {v.payment_requires_action
                       ? "The bank needs the customer to confirm their card. Ask them to open their report and approve payment; you cannot complete this for them."
@@ -3036,19 +3396,17 @@ const Owner = () => {
                     >
                       Charge {money(v.amount_cents)}
                     </Button>
-                    <p className="text-xs text-muted-foreground mt-1">
-                      {v.can_charge === false
-                        ? "No payment basis yet — the client must approve the report, or 24 hours must pass with no open issue. The server enforces this."
-                        : "Works only after the client approved (or the agreed automatic rule fired). If the card needs extra verification, only the client can finish it on their report page."}
-                    </p>
+                    {!isTerminal && !v.charge_waived && !v.issue_open && !v.issue_ever && !paymentFailed && (
+                      <p className="text-sm text-muted-foreground mt-1">
+                        {v.can_charge === true
+                          ? "Charging will attempt to collect the displayed amount now."
+                          : "Charging is unavailable. Check the report and payment status above."}
+                      </p>
+                    )}
                   </div>
                 </details>
               </section>
-
-              {/* C: the "Before dispatch" hint is gone as a separate
-                  line — its content already sits in the cleaner-link
-                  section ("Opens WhatsApp or SMS … Opening the link
-                  doesn't mean the cleaner accepted the job."). */}
+              </details>
               {/* C: the "Next visit" block is gone from the paid card —
                   it now lives in "More actions" above, so the invitation
                   is still one tap away when a next visit is actually
@@ -3069,7 +3427,7 @@ const Owner = () => {
                     return (
                       <li key={e.id} className="text-muted-foreground">
                         <span className="text-foreground">{fmtDateTimeET(e.created_at)}</span> — {e.event === "visit_cancelled" && e.detail?.requested_by === "gatehouse"
-                          ? "Gatehouse cancelled the visit. No fee."
+                          ? (e.detail?.entry_unconfirmed ? "Entry not confirmed before departure. Gatehouse cancelled the visit. No fee." : "Gatehouse cancelled the visit. No fee.")
                           : e.event === "visit_cancelled" && (e.detail?.requested_by === "client" || e.actor === "client")
                             ? "Client requested cancellation" : EVENT_LABELS[e.event] ?? e.event}
                         {typeof e.detail?.note === "string" && e.detail.note ? <> — “{e.detail.note}”</> : null}

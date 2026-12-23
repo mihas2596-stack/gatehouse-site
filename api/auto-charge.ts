@@ -1,4 +1,4 @@
-import { gatehouseSiteOrigin } from "./_origin.js";
+import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } from "./_email_copy.js";
 // /api/auto-charge — the server-side 24h timer for "Approve, then pay".
@@ -25,13 +25,13 @@ import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } fro
 // payment_pending with a fresh re-read first — a timer run, an operator
 // charge and a repeated webhook cannot produce two payments for one visit.
 
-import { timingSafeEqual, createCipheriv, createHash, randomBytes } from "crypto";
+import { timingSafeEqual, createHash } from "crypto";
 import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce, bookingEmailContact } from "./booking-action.js";
-import { dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
+import { applyEarlierDispute, dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
 import { chargeVisit } from "./_payment_obligation.js";
 import { isFutureVisitDate } from "./_visit_date.js";
 import { pickCustomerByEmail, pickCard, resolveCustomerByRowId } from "./_stripe_customer.js";
-import { loadAccess, type AccessRow } from "./_visit_access.js";
+import { loadAccess, entryIsSettled } from "./_visit_access.js";
 import { cleanupOrphanPhotos } from "./_storage-cleanup.js";
 import { reconcileIntent, confirmIntent, getIntent, verifyIntentForObligation } from "./_payment_intent.js";
 import { listCustomerCards } from "./card-status.js";
@@ -132,18 +132,66 @@ async function reminderBouncedAfter(bookingId: string, afterIso: string, bounceE
   }
 }
 
-async function checkReminderVisit(bookingId?: string): Promise<{ blocked: boolean; visitId: string | null }> {
+async function checkReminderVisit(bookingId: string | undefined, recipient: string): Promise<{ blocked: boolean; visitId: string | null }> {
   if (!bookingId || !dbConfigured()) return { blocked: false, visitId: null };
   // A verified reply can record an issue on the visit before Stripe reflects it.
-  const result = await dbSelectStrict<Pick<BookingRow, "id" | "issue_open" | "issue_ever">>(
+  const result = await dbSelectStrict<Pick<BookingRow, "id" | "issue_open" | "issue_ever" | "client_email">>(
     "gh_visits",
-    `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1&select=id,issue_open,issue_ever`,
+    `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1&select=id,issue_open,issue_ever,client_email`,
   );
   const visit = result.rows[0];
+  // A shared Stripe customer may have a different address from this visit.
+  const address = visit?.client_email?.trim().toLowerCase();
+  const mismatch = Boolean(address && address !== recipient.trim().toLowerCase());
   return {
-    blocked: !result.ok || visit?.issue_open === true || visit?.issue_ever === true,
+    blocked: !result.ok || mismatch || visit?.issue_open === true || visit?.issue_ever === true,
     visitId: visit?.id ?? null,
   };
+}
+
+// Suppress overlapping calls in this process. Independent workers also use
+// the same Resend key. A new publication, a different reminder stage or
+// a confirmed bounce permits a new delivery, but a timeout does not.
+const pendingReminders = new Set<string>();
+async function sendReportReminder(
+  c: Cust, visitId: string | null, stage: "early_reminder" | "reminder",
+  sentMs: number, now: number, secretKey: string, providerKey: string,
+) {
+  const bookingId = c.metadata.gh_booking_id ?? "";
+  if (!c.email) return;
+  let bounce = "";
+  if (bookingId && dbConfigured()) {
+    const event = stage + "_bounced";
+    const result = await dbSelectStrict<BookingEvent>("gh_events",
+      `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.${event}&order=created_at.desc&limit=1`);
+    if (!result.ok) throw new Error("reminder_history_unavailable");
+    const at = result.rows.find(row => row.event === event)?.created_at;
+    if (at && Date.parse(at) >= sentMs) bounce = at;
+  }
+  const scope = createHash("sha256")
+    .update(JSON.stringify([bookingId || c.id, c.email.trim().toLowerCase(), sentMs, stage, bounce])).digest("hex");
+  if (pendingReminders.has(scope)) return;
+  pendingReminders.add(scope);
+  try {
+    const reminder = reportReminderEmail({
+      firstName: (c.name || "").trim().split(/\s+/)[0] || "there",
+      link: clientVisitLink(secretKey, { bid: bookingId, email: c.email, name: c.name }, "#report"),
+      issueDeadlineMs: sentMs + 24 * 3600 * 1000, nowMs: now,
+    });
+    const sent = await sendPreparedClientEmail({
+      secretKey, providerKey, bookingId, visitId, kind: `reminder-${scope}`,
+      body: JSON.stringify({
+        from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
+        to: [c.email], reply_to: "hello@gatehousehomecleaning.com",
+        subject: stage === "early_reminder" ? "Your cleaning report is ready — a quick look" : "Reminder: your cleaning report is waiting",
+        ...reminder,
+      }),
+    });
+    if (!sent.ok) throw new Error(sent.error || "reminder_delivery_failed");
+    return sent.id;
+  } finally {
+    pendingReminders.delete(scope);
+  }
 }
 
 const evStr = (ev: BookingEvent | null, key: string): string =>
@@ -675,53 +723,16 @@ export default async function handler(req: Req, res: Res) {
         if (sentMs + 20 * 3600 * 1000 <= now) continue;
         if (!c.email) continue;
         try {
-          const visit = await checkReminderVisit(m["gh_booking_id"]);
+          const visit = await checkReminderVisit(m["gh_booking_id"], c.email);
           if (visit.blocked) continue;
-          // The report link needs a fresh booking token.
-          const key = createHash("sha256")
-            .update(`gatehouse-booking-link:${process.env["BOOKING_LINK_SECRET"] || STRIPE_SECRET_KEY}`)
-            .digest();
-          const iv = randomBytes(12);
-          const cipher = createCipheriv("aes-256-gcm", key, iv);
-          const payload = JSON.stringify({
-            bid: m["gh_booking_id"] ?? "", email: c.email, name: c.name ?? "",
-            ts: Math.floor(Date.now() / 1000),
-          });
-          const ct = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
-          const token = "v2." + Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64url");
-          const reminder = reportReminderEmail({
-            firstName: (c.name || "").trim().split(/\s+/)[0] || "there",
-            link: `${gatehouseSiteOrigin()}/visit?bt=${token}#report`,
-            issueDeadlineMs: sentMs + 24 * 3600 * 1000,
-            nowMs: now,
-          });
-          const resp = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
-              to: [c.email],
-              reply_to: "hello@gatehousehomecleaning.com",
-              subject: "Your cleaning report is ready — a quick look",
-              ...reminder,
-            }),
-            signal: AbortSignal.timeout(15000),
-          });
-          if (resp.ok) {
-            // N29: keep the Resend id — the bounce webhook matches it
-            // to this booking, so a bounced reminder is journaled and
-            // never counts as delivered.
-            let sentEmailId = "";
-            try {
-              const sent = (await resp.json()) as { id?: string };
-              if (typeof sent.id === "string") sentEmailId = sent.id;
-            } catch { /* the Resend id is best-effort */ }
+          const sentEmailId = await sendReportReminder(c, visit.visitId, "early_reminder", sentMs, now, STRIPE_SECRET_KEY, RESEND_API_KEY);
+          if (sentEmailId) {
             await stripePost(STRIPE_SECRET_KEY, `/customers/${c.id}`, {
               "metadata[gh_early_reminded_at]": new Date().toISOString(),
               ...(m["gh_booking_id"] ? { "metadata[gh_early_reminder_for]": m["gh_booking_id"] } : {}),
             });
             if (m["gh_booking_id"]) {
-              await logEvent(visit.visitId, m["gh_booking_id"], "system", "early_reminder_sent", sentEmailId ? { email_id: sentEmailId } : {});
+              await logEvent(visit.visitId, m["gh_booking_id"], "system", "early_reminder_sent", { email_id: sentEmailId });
             }
             earlyReminded++;
           }
@@ -762,52 +773,19 @@ export default async function handler(req: Req, res: Res) {
         if (sentMs + 20 * 3600 * 1000 > now) continue;
         if (!c.email) continue;
         try {
-          const visit = await checkReminderVisit(m["gh_booking_id"]);
+          const visit = await checkReminderVisit(m["gh_booking_id"], c.email);
           if (visit.blocked) continue;
-          // The report link needs a fresh booking token.
-          const key = createHash("sha256")
-            .update(`gatehouse-booking-link:${process.env["BOOKING_LINK_SECRET"] || STRIPE_SECRET_KEY}`)
-            .digest();
-          const iv = randomBytes(12);
-          const cipher = createCipheriv("aes-256-gcm", key, iv);
-          const payload = JSON.stringify({
-            bid: m["gh_booking_id"] ?? "", email: c.email, name: c.name ?? "",
-            ts: Math.floor(Date.now() / 1000),
-          });
-          const ct = Buffer.concat([cipher.update(payload, "utf8"), cipher.final()]);
-          const token = "v2." + Buffer.concat([iv, cipher.getAuthTag(), ct]).toString("base64url");
-          const reminder = reportReminderEmail({
-            firstName: (c.name || "").trim().split(/\s+/)[0] || "there",
-            link: `${gatehouseSiteOrigin()}/visit?bt=${token}#report`,
-            issueDeadlineMs: sentMs + 24 * 3600 * 1000,
-            nowMs: now,
-          });
-          const resp = await fetch("https://api.resend.com/emails", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-              from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
-              to: [c.email],
-              reply_to: "hello@gatehousehomecleaning.com",
-              subject: "Reminder: your cleaning report is waiting",
-              ...reminder,
-            }),
-            signal: AbortSignal.timeout(15000),
-          });
-          if (resp.ok) {
-            // N29: keep the Resend id — see the early-reminder pass.
-            let sentEmailId = "";
-            try {
-              const sent = (await resp.json()) as { id?: string };
-              if (typeof sent.id === "string") sentEmailId = sent.id;
-            } catch { /* the Resend id is best-effort */ }
+          // A parallel run may record the very first reminder while we wait.
+          // Neither invocation may count that reminder as a prior delivery.
+          if (m["gh_booking_id"]) remindedThisRun.add(m["gh_booking_id"]);
+          const sentEmailId = await sendReportReminder(c, visit.visitId, "reminder", sentMs, now, STRIPE_SECRET_KEY, RESEND_API_KEY);
+          if (sentEmailId) {
             await stripePost(STRIPE_SECRET_KEY, `/customers/${c.id}`, {
               "metadata[gh_reminded_at]": new Date().toISOString(),
               ...(m["gh_booking_id"] ? { "metadata[gh_reminder_for]": m["gh_booking_id"] } : {}),
             });
             if (m["gh_booking_id"]) {
-              await logEvent(visit.visitId, m["gh_booking_id"], "system", "reminder_sent", sentEmailId ? { email_id: sentEmailId } : {});
-              remindedThisRun.add(m["gh_booking_id"]);
+              await logEvent(visit.visitId, m["gh_booking_id"], "system", "reminder_sent", { email_id: sentEmailId });
             }
             reminded++;
           }
@@ -1018,6 +996,7 @@ export default async function handler(req: Req, res: Res) {
             { status: "paid", paid_at: new Date().toISOString(), payment_intent_id: lastPi },
           );
           if (n === 1) {
+            if (!(await applyEarlierDispute(vrow.id, lastPi))) syncNeeded++;
             await logEvent(vrow.id, bid, "system", "payment_succeeded", {
               via: "timer_sync_recovery", payment_intent: lastPi,
             });
@@ -1196,25 +1175,6 @@ export default async function handler(req: Req, res: Res) {
     // The email contains NO entry details — only the date, window,
     // cleaner name and the instruction to choose on the visit page.
     //
-    // Item 9: "arrange" alone is NOT settled — a code (door/lockbox)
-    // or an instruction ("other") must actually be saved. The access
-    // row's entry_method is the SAVED arrangement (home/someone/
-    // arrange); the quote-time detail (door_code/lockbox/other) and
-    // notes live on the visit row.
-    const entryIsSettled = (
-      acc: AccessRow | null,
-      row: { entry_method: string | null; entry_detail: string | null; entry_notes: string | null },
-    ): boolean => {
-      if (acc?.entry_method === "home" || acc?.entry_method === "someone") return true;
-      if (acc?.entry_method === "arrange") {
-        if (row.entry_detail === "other") return Boolean(acc.entry_note?.trim() || row.entry_notes?.trim());
-        return Boolean(acc.entry_secret);
-      }
-      // No saved arrangement yet: an "other" instruction written in
-      // the quote is the arrangement.
-      if (row.entry_method === "arrange_before" && row.entry_detail === "other") return Boolean(row.entry_notes?.trim());
-      return false;
-    };
     let entryReminded = 0;
     let entryCleaned = 0;
     try {
@@ -1307,6 +1267,11 @@ export default async function handler(req: Req, res: Res) {
           }
           let sent = false;
           try {
+            const link = clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" });
+            const paragraphs = [
+              `${emailDate(r.visit_date ?? "")} · ${emailArrivalWindow(r.window ?? "")}\nCleaner: ${r.cleaner_name}`,
+              "Tell us who will let your cleaner in or add entry details on your visit page. Don’t email door codes.",
+            ];
             const resp = await fetch("https://api.resend.com/emails", {
               method: "POST",
               headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
@@ -1315,8 +1280,8 @@ export default async function handler(req: Req, res: Res) {
                 to: [r.client_email],
                 reply_to: "hello@gatehousehomecleaning.com",
                 subject: `Entry details for your cleaning on ${emailDate(r.visit_date ?? "")}`,
-                html: emailDocument({ firstName: (r.client_name ?? "there").split(/\s+/)[0], heading: "How should your cleaner get in?", paragraphs: [`Your visit: ${emailDate(r.visit_date ?? "")} · ${emailArrivalWindow(r.window ?? "")}. Cleaner: ${r.cleaner_name}.`, "Please open your visit page to add entry details or tell us who will let your cleaner in. Entry details are never included in this email."], action: { url: clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" }), label: "Arrange entry" } }),
-                text: `Hi there,\n\nYour cleaning is coming up on ${emailDate(r.visit_date ?? "")}${r.window ? ` (${emailArrivalWindow(r.window)})` : ""} with ${r.cleaner_name}.\n\nPlease open your visit page to add entry details or tell us who will let your cleaner in: ${clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" })}\n\nChoose one: you will be home, someone else will meet the cleaner, or you will arrange entry before the visit.\n\nIf you will be home, no codes are needed.\n\nGatehouse Home Cleaning\n`,
+                html: emailDocument({ firstName: (r.client_name ?? "there").split(/\s+/)[0], heading: "How should your cleaner get in?", paragraphs, action: { url: link, label: "Arrange entry" }, supportNote: false }),
+                text: `How should your cleaner get in?\n\n${paragraphs.join("\n\n")}\n\nArrange entry:\n${link}\n\nGatehouse Home Cleaning\n`,
               }),
               signal: AbortSignal.timeout(15000),
             });

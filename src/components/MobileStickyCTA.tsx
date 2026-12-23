@@ -5,7 +5,7 @@ import { Link, useLocation } from "react-router-dom";
     their main action must match the task at hand. */
 export const isMarketingRoute = (pathname: string): boolean =>
   pathname === "/" ||
-  ["/services", "/whats-included", "/faq", "/areas", "/about", "/contact"].some(
+  ["/services", "/whats-included", "/faq", "/areas", "/about", "/gallery", "/contact"].some(
     (p) => pathname === p || pathname.startsWith(p + "/"),
   );
 

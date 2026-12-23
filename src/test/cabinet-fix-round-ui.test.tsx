@@ -235,7 +235,8 @@ describe("client /report: cleaner photo and future-visit gate", () => {
     openReport();
     await screen.findByText("Paid — thank you");
     const link = screen.getByRole("button", { name: /Something wasn't right\? Report an issue with this visit/ });
-    expect(link.className).toContain("text-xs");
+    expect(link.className).toContain("text-sm");
+    expect(link.className).toContain("min-h-11");
     expect(screen.queryByRole("link", { name: "Back to Home" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to Home" })).not.toBeInTheDocument();
   });
@@ -257,12 +258,14 @@ describe("cabinet header: minimal on /visit and /report", () => {
     expect(screen.queryByRole("link", { name: "See My Price" })).not.toBeInTheDocument();
     expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
   });
-  it("/cleaner stays minimal, /owner keeps the full header", () => {
+  it("keeps both /cleaner and /owner free of marketing navigation", () => {
     openHeader("/cleaner?ct=test-cleaner-token");
     expect(screen.queryByRole("link", { name: "See My Price" })).not.toBeInTheDocument();
     cleanup();
     openHeader("/owner");
-    expect(screen.getByRole("link", { name: "See My Price" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "See My Price" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Gatehouse Home Cleaning" })).toHaveAttribute("href", "/");
   });
 });
 

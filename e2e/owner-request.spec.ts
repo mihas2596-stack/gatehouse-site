@@ -173,6 +173,8 @@ test("fresh owner list opens on prioritized actions and keeps history accessible
   await page.getByRole("button", { name: "← Back to visits" }).click();
   await page.getByRole("button", { name: "All visits (3)" }).click();
   await expect(page.getByRole("button", { name: /Morgan Example/ })).toBeVisible();
+  await expect(page.getByLabel("Hide test bookings")).toBeHidden();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
   await page.getByLabel("Hide test bookings").check();
   await page.getByRole("button", { name: /Cancelled \(0\)/ }).click();
   await expect(page.getByText("No cancelled visits.")).toBeVisible();

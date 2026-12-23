@@ -1,12 +1,15 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { Menu, Mail, Phone, X } from "lucide-react";
+import { NICK_SMS } from "./AskNick";
+import { isMarketingRoute } from "./MobileStickyCTA";
+import { Menu, Mail, Phone, X, MessageCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const navLinks = [
   { label: "Home", to: "/" },
   { label: "Services", to: "/services" },
   { label: "What's Included", to: "/whats-included" },
+  { label: "Our Work", to: "/gallery" },
   { label: "FAQ", to: "/faq" },
   { label: "About Us", to: "/about" },
   { label: "Areas", to: "/areas" },
@@ -75,9 +78,15 @@ const Header = () => {
   // Checkout-stage pages — and /quote itself — get a minimal header:
   // logo + help only. No nav, no "See My Price" — nothing that pulls a
   // client who is one step from finishing back into browsing.
-  // (C: /visit and /report join the minimal set — a client viewing
-  // their own visit/report needs no site nav. /cleaner was already
-  // minimal. /owner keeps the full header — it is the owner's desk.)
+  if (location.pathname.replace(/\/$/, "") === "/owner") {
+    return (
+      <header className="site-static border-b border-border bg-background">
+        <Link to="/" className="mx-auto flex min-h-14 w-fit items-center font-script text-xl font-bold text-[hsl(var(--brand-ink))] sm:text-2xl">
+          Gatehouse Home Cleaning
+        </Link>
+      </header>
+    );
+  }
   const minimalHeader = location.pathname === "/cleaner" || location.pathname === "/thank-you" || location.pathname === "/save-card" || location.pathname === "/quote" || location.pathname === "/visit" || location.pathname === "/v" || location.pathname === "/report";
   if (minimalHeader) {
     return (
@@ -104,6 +113,7 @@ const Header = () => {
             </span>
           </Link>
           <div className="hidden shrink-0 items-center gap-4 lg:flex">
+            {location.pathname === "/quote" && <a href={NICK_SMS} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary underline"><MessageCircle size={16} aria-hidden="true" />Text Nick</a>}
             <a
               href="tel:+17705258599"
               aria-label="Call Gatehouse Home Cleaning (770) 525-8599"
@@ -136,6 +146,7 @@ const Header = () => {
                 id="header-help-panel"
                 className="absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-card p-2 shadow-lg"
               >
+                {location.pathname === "/quote" && <a href={NICK_SMS} className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-semibold text-primary underline"><MessageCircle size={16} aria-hidden="true" />Text Nick</a>}
                 <a
                   href="tel:+17705258599"
                   aria-label="Call Gatehouse Home Cleaning (770) 525-8599"
@@ -162,11 +173,7 @@ const Header = () => {
   // Marketing pages get an ordinary, non-sticky header: the content starts
   // at the top and the header scrolls away. Funnel and account pages keep
   // the fixed header (their .page-shell top padding compensates for it).
-  const marketingPage =
-    location.pathname === "/" ||
-    ["/services", "/whats-included", "/faq", "/areas", "/about", "/contact"].some(
-      (p) => location.pathname === p || location.pathname.startsWith(p + "/"),
-    );
+  const marketingPage = isMarketingRoute(location.pathname);
 
   return (
     <header
@@ -201,12 +208,12 @@ const Header = () => {
         </Link>
 
         <nav aria-label="Main navigation" className="hidden nav:flex items-center gap-1 xl:gap-1">
-          {navLinks.filter((link) => ["/services", "/whats-included", "/areas", "/faq"].includes(link.to)).map((link) => (
+          {navLinks.filter((link) => ["/services", "/whats-included", "/areas", "/gallery", "/faq"].includes(link.to)).map((link) => (
             <Link
               key={link.to}
               to={link.to}
               aria-current={location.pathname === link.to ? "page" : undefined}
-              className={`px-3 py-1.5 rounded-lg text-[15px] font-semibold whitespace-nowrap transition-colors ${
+              className={`px-2 xl:px-3 py-1.5 rounded-lg text-[15px] font-semibold whitespace-nowrap transition-colors ${
                 location.pathname === link.to
                   ? "text-primary bg-peach/40"
                   : "text-foreground hover:text-primary hover:bg-peach/20"
@@ -217,11 +224,11 @@ const Header = () => {
           ))}
         </nav>
 
-        <div className="hidden nav:flex items-center gap-3">
-          <Button variant="hero" size="sm" asChild>
+        {location.pathname !== "/" && (
+          <Button variant="hero" size="sm" className="hidden nav:inline-flex" asChild>
             <Link to="/quote">See My Price</Link>
           </Button>
-        </div>
+        )}
 
         <div className="flex nav:hidden items-center gap-2">
           <button

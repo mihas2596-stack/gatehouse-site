@@ -221,6 +221,8 @@ describe("owner login and visit switching", () => {
     open();
     fireEvent.click(await screen.findByRole("button", { name: "All visits (2)" }));
     fireEvent.click(screen.getByRole("button", { name: /Casey Alpha/ }));
+    expect(screen.queryByRole("button", { name: /Casey Beta/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "← Back to visits" }));
     fireEvent.click(screen.getByRole("button", { name: /Casey Beta/ }));
     expect(await screen.findByRole("heading", { name: "Casey Beta" })).toBeInTheDocument();
     await act(async () => resolveAlpha({ ok: true, json: async () => ({ ok: true, visit: visits[0], photos: [], events: [] }) } as Response));

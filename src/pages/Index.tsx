@@ -3,8 +3,11 @@ import { Helmet } from "react-helmet-async";
 import { Link } from "react-router-dom";
 import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
+import { ArrowDownRight, Images } from "lucide-react";
 import ReportShowcase from "@/components/ReportShowcase";
-import heroImage from "@/assets/hero-real-bedroom.webp";
+import AskNick from "@/components/AskNick";
+import ownerPortrait from "@/assets/nik-founder.jpeg";
+import heroImage from "@/assets/hero-kitchen.webp";
 
 import { CITIES } from "@/config/cities";
 
@@ -14,17 +17,17 @@ const howItWorks = [
   {
     n: "01",
     title: "See your price",
-    text: "Tell us about your home and choose a cleaning.",
+    text: "Enter your ZIP code, bedroom count and number of full bathrooms.",
   },
   {
     n: "02",
-    title: "Request your visit",
+    title: "Request a date",
     text: "We’ll email you to confirm your date, arrival window and who’s coming.",
   },
   {
     n: "03",
-    title: "Review your clean",
-    text: "Get a private photo report and checklist after the visit. You can approve the report to pay.",
+    title: "Check the results",
+    text: "Get a private photo report and checklist after the visit. Approve to pay or tell us what we missed.",
   },
 ];
 
@@ -37,8 +40,16 @@ const Index = () => {
     window.addEventListener("hashchange", syncSampleLink);
     return () => window.removeEventListener("hashchange", syncSampleLink);
   }, []);
-  // Tell the floating action to stand down while the sample is open:
-  // its checklist otherwise scrolls underneath the pill.
+  const samplePanelRef = useRef<HTMLDivElement>(null);
+  // Anchor navigation can happen before the demo has been mounted.
+  useEffect(() => {
+    if (!sampleOpen) return;
+    const frame = requestAnimationFrame(() => {
+      samplePanelRef.current?.focus({ preventScroll: true });
+      samplePanelRef.current?.scrollIntoView?.({ block: "start", behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sampleOpen]);
   useEffect(() => {
     document.body.dataset.sampleOpen = sampleOpen ? "true" : "false";
     return () => { delete document.body.dataset.sampleOpen; };
@@ -74,113 +85,135 @@ const Index = () => {
       })}</script>
     </Helmet>
 
-    {/* 1. HERO — one headline, one sentence, one action. */}
-    <section className="hero-section border-b border-border/60 bg-background pt-10 pb-12 md:pt-14 md:pb-16">
-      <div className="container max-w-[1320px]">
-        <div className="grid grid-cols-1 items-center gap-8 md:grid-cols-[0.9fr_1.1fr] md:gap-10 lg:gap-14">
-          <div className="text-center md:text-left">
-            <p className="mb-4 text-base font-semibold tracking-wide text-primary">HOUSE CLEANING IN NORTH ATLANTA</p>
-            <h1 className="hero-h1 font-heading text-[34px] font-extrabold leading-[1.18] text-sage-foreground md:text-[44px] lg:text-[60px]">
-              A cleaner home.<br />More time for you.
-            </h1>
-            <p className="mt-5 max-w-lg mx-auto md:mx-0 text-lg leading-relaxed text-foreground">
-              One-time, recurring, and deep cleaning. Review a private photo report before you’re charged for your cleaning.
-            </p>
-            <Button asChild variant="hero" size="lg" className="mt-6 rounded-full px-8">
+    <section className="hero-section border-b border-border/60 bg-background pt-5 pb-6 md:py-10 lg:py-12">
+      <div className="container grid max-w-[1280px] items-center gap-5 md:grid-cols-[0.94fr_1.06fr] md:gap-8 lg:gap-14">
+        <div className="text-center md:text-left">
+          <p className="mb-2 text-sm font-semibold tracking-wide text-primary md:mb-3">HOUSE CLEANING IN NORTH ATLANTA</p>
+          <h1 className="hero-h1 font-heading text-[34px] font-bold leading-[1.12] tracking-[-0.02em] text-sage-foreground md:text-[clamp(2.5rem,4.9vw,4rem)]">
+            A cleaner home.{" "}
+            <span className="block">See the results</span>{" "}
+            <em className="block font-medium">before you pay.</em>
+          </h1>
+          <p className="mx-auto mt-3 max-w-md text-balance text-lg leading-relaxed text-foreground md:mx-0 md:mt-5">
+            One-time, recurring, and deep cleaning. Review your private photo report room by room.
+          </p>
+          <div className="mt-4 flex flex-col items-center md:mt-6 md:items-start xl:flex-row xl:flex-wrap xl:items-center xl:gap-x-2">
+            <Button asChild variant="hero" size="lg" className="min-h-12 w-full rounded-full px-8 md:w-auto">
               <Link to="/quote" data-main-cta>See My Price</Link>
             </Button>
-            <p className="mt-3 text-base text-muted-foreground">No email or card needed to see your price.</p>
-            <a ref={sampleLinkRef} href="#sample-report" aria-expanded={sampleOpen} aria-controls="home-sample-report" onClick={() => setSampleOpen(true)} className="mt-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">See a sample photo report</a>
+            <p className="mt-2 w-full text-sm text-muted-foreground xl:order-last">No email or card needed to see your price.</p>
+            <AskNick />
           </div>
-          <figure id="work-photo" className="scroll-mt-24">
+        </div>
+        <figure id="work-photo" className="mx-auto w-full max-w-lg scroll-mt-24 rounded-2xl bg-card shadow-warm ring-1 ring-border/70 md:max-w-none">
+          <div className="relative">
             <img
               src={heroImage}
-              alt="Freshly cleaned bedroom — real photo from a Gatehouse clean"
+              alt="Illustration of a sunlit kitchen with a clean quartz island and brass faucet"
+              width={1440} height={960}
               loading="eager"
-              className="aspect-[16/10] w-full rounded-2xl object-cover object-[center_35%] shadow-warm"
+              className="aspect-[16/9] h-auto w-full rounded-t-2xl object-cover object-center md:aspect-[5/4] lg:aspect-[16/10]"
             />
-            <figcaption className="mt-2 text-sm text-muted-foreground">A bedroom after a Gatehouse cleaning.</figcaption>
-          </figure>
-        </div>
+            <span className="absolute bottom-3 left-3 rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-sage-foreground">AI illustration</span>
+          </div>
+          <figcaption className="flex flex-wrap items-center justify-between gap-x-2 px-3 py-1.5 min-[370px]:px-4 md:px-5 lg:px-6">
+            <Link to="/gallery" className="inline-flex min-h-11 items-center gap-1.5 rounded text-sm font-semibold text-sage-foreground underline underline-offset-4 lg:text-base">
+              <Images className="hidden size-[18px] min-[360px]:block" aria-hidden="true" />
+              Our Work
+            </Link>
+            <a ref={sampleLinkRef} href="#sample-report" aria-label="See a sample photo report" aria-expanded={sampleOpen} aria-controls="home-sample-report"
+              onClick={() => setSampleOpen(true)}
+              className="inline-flex min-h-11 items-center gap-1 rounded text-sm font-semibold text-primary underline underline-offset-4 focus-visible:outline-offset-4 lg:text-base">
+              Sample photo report
+              <ArrowDownRight className="h-4 w-4" aria-hidden="true" />
+            </a>
+          </figcaption>
+        </figure>
       </div>
     </section>
 
-    {/* 2. HOW IT WORKS — three numbered steps, sample on demand, pay memo. */}
-    <section className="border-b border-border/60 bg-[hsl(var(--surface-alt))] py-10 sm:py-12 lg:py-14" aria-labelledby="how-it-works">
+    <div id="sample-report">
+      <div id="home-sample-report" ref={samplePanelRef} hidden={!sampleOpen} tabIndex={-1}
+        role="region" aria-label="Sample photo report" className="outline-none">
+        {sampleOpen && <ReportShowcase onClose={closeSample} />}
+      </div>
+    </div>
+
+    <section className="border-b border-border/60 bg-[hsl(var(--surface-alt))] py-7 sm:py-9 lg:py-12" aria-labelledby="how-it-works">
       <div className="container">
-        <div className="mx-auto max-w-3xl">
-          <h2 id="how-it-works" className="mb-7 font-heading text-[1.875rem] font-bold leading-tight text-sage-foreground sm:mb-9 sm:text-[2.125rem] lg:text-[2.25rem]">How it works</h2>
-          <ol className="flex flex-col gap-5 sm:gap-7">
+        <div className="mx-auto max-w-5xl md:grid md:grid-cols-2 md:grid-rows-[auto_auto_1fr] md:items-start md:gap-x-7 lg:gap-x-14">
+          <h2 id="how-it-works" className="mb-5 font-heading text-[1.875rem] font-bold leading-tight text-sage-foreground sm:mb-6 sm:text-[2.125rem] lg:text-[2.25rem]">How it works</h2>
+          <ol className="flex flex-col gap-4 md:col-start-1 md:row-start-2 lg:gap-5">
             {howItWorks.map(({ n, title, text }) => (
-              <li key={n} className="flex items-start gap-4">
+              <li key={n} className="flex items-start gap-3">
                 <span
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-base font-bold text-primary-foreground"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary font-heading text-base font-bold text-primary-foreground"
                   aria-hidden="true"
                 >
                   {n}
                 </span>
                 <div className="min-w-0">
                   <p className="font-heading text-[1.375rem] font-bold leading-tight text-sage-foreground lg:text-[1.5rem]">{title}</p>
-                  <p className="mt-1.5 max-w-[60ch] text-[1.125rem] leading-relaxed text-foreground sm:text-[1.1875rem] lg:text-[1.25rem]">{text}</p>
+                  <p className="mt-1 max-w-[60ch] text-base leading-normal text-foreground lg:text-lg">{text}</p>
                 </div>
               </li>
             ))}
           </ol>
           {/* 3. WHEN YOU PAY — always visible, no manual-only implication. */}
-          <section id="when-you-pay" aria-labelledby="when-you-pay-heading" className="mt-9 scroll-mt-24 rounded-2xl border border-border bg-card p-5 sm:mt-10 sm:p-8">
+          <section id="when-you-pay" aria-labelledby="when-you-pay-heading" className="mt-4 scroll-mt-24 rounded-2xl border border-border bg-card px-4 pt-4 pb-2 sm:px-5 sm:pt-5 md:col-start-2 md:row-start-1 md:row-span-3 md:mt-0 lg:px-6 lg:pt-6 lg:pb-3">
             <h3 id="when-you-pay-heading" className="font-heading !text-[1.625rem] font-bold leading-tight text-sage-foreground sm:!text-[1.875rem] lg:!text-[2rem]">When you pay</h3>
-            <p className="mt-3 text-[1.25rem] leading-relaxed text-sage-foreground sm:text-[1.375rem]"><strong>Save your card at booking — you pay $0 today.</strong></p>
-            <p className="mt-3 max-w-[60ch] text-[1.125rem] leading-relaxed text-foreground sm:text-[1.1875rem] lg:text-[1.25rem]">
+            <p className="mt-3 text-base leading-normal text-sage-foreground lg:text-lg"><strong>Save your card at booking — you pay $0 today.</strong></p>
+            <p className="mt-3 max-w-[60ch] text-base leading-normal text-foreground lg:text-lg">
               See your photo report before payment. Approve to pay, or report an issue.{" "}
               <br />
-              You have 24 hours to review your report. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
+              You have <strong>24 hours</strong> to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
             </p>
+            <Link to="/faq#reclean" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">How free re-cleans work</Link>
           </section>
-          <div id="sample-report" className="mt-9 scroll-mt-24 sm:mt-10">
-            <div className="flex flex-wrap items-center gap-x-4">
-              {sampleOpen && (
-                <Button variant="outline" size="sm" className="min-h-[48px] rounded-full px-5 text-[1.125rem]" onClick={closeSample}>
-                  Hide sample report
-                </Button>
-              )}
-              <Link to="/whats-included" className="inline-flex min-h-[48px] items-center font-semibold text-primary underline">
-                See what&rsquo;s included
-              </Link>
-            </div>
-            <div id="home-sample-report" className="mt-6" hidden={!sampleOpen}>
-              {sampleOpen && (
-                <>
-                  <ReportShowcase />
-                  <div className="mt-4 text-center">
-                    <Button variant="outline" size="sm" className="min-h-[48px] rounded-full px-5 text-[1.125rem]" onClick={closeSample}>
-                      Close sample report
-                    </Button>
-                  </div>
-                </>
-              )}
-            </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-5 md:col-start-1 md:row-start-3">
+            <Link to="/whats-included" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">See what&rsquo;s included</Link>
+            <Link to="/faq" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Read the FAQ</Link>
           </div>
         </div>
       </div>
     </section>
 
-    <section className="pt-8 pb-4 md:py-12">
-      <div className="container text-center">
-        <Button asChild variant="hero" size="lg" className="rounded-full px-8">
-          <Link to="/quote" data-main-cta>See My Price</Link>
-        </Button>
-        <p className="mt-3"><Link to="/faq" className="inline-flex min-h-[44px] items-center font-semibold text-primary underline">Read the FAQ</Link></p>
+    <section aria-labelledby="meet-nick" className="hidden border-b border-border/60 bg-card xl:block">
+      <div className="container mx-auto grid max-w-5xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 py-5 sm:gap-x-6 sm:py-6">
+        <img
+          src={ownerPortrait}
+          alt="Nick, owner of Gatehouse Home Cleaning"
+          width={96}
+          height={96}
+          loading="lazy"
+          className="h-16 w-16 rounded-full object-cover object-top ring-1 ring-border sm:row-span-3 sm:h-24 sm:w-24"
+        />
+        <h2 id="meet-nick" className="font-heading text-2xl font-bold leading-tight text-sage-foreground sm:text-3xl">
+          Hi, I’m Nick<span className="mt-0.5 block font-body text-base font-medium text-muted-foreground">Owner of Gatehouse</span>
+        </h2>
+        <p className="col-span-2 max-w-[62ch] text-base text-foreground sm:col-span-1 lg:text-lg">
+          I coordinate your visit with your cleaner. If you have a question or something was missed, you can reach me directly.
+        </p>
+        <div className="col-span-2 flex flex-wrap gap-x-6 sm:col-span-1">
+          <a href="mailto:hello@gatehousehomecleaning.com" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Email Nick</a>
+          <Link to="/about" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">About Gatehouse</Link>
+        </div>
       </div>
     </section>
 
-    {/* Compact areas line — the cities stay on the homepage as one
-        quiet line under the final CTA, not a standalone section. */}
-    <p id="areas" className="scroll-mt-16 px-4 pb-10 text-center text-base text-muted-foreground">
-      Serving {cities.join(", ")}.
-      <Link to="/areas" className="ml-2 inline-flex min-h-[44px] items-center font-semibold text-primary underline">
-        Check our service area
-      </Link>
-    </p>
+    <section className="py-5 md:py-7 xl:pt-8 xl:pb-6">
+      <div className="container flex flex-col items-center justify-center gap-y-1 text-center md:flex-row md:gap-x-10 xl:flex-col xl:gap-y-3">
+        <Button asChild variant="hero" size="lg" className="w-full rounded-full px-8 md:w-auto">
+          <Link to="/quote" data-main-cta>See My Price</Link>
+        </Button>
+        <p id="areas" className="max-w-2xl scroll-mt-16 text-base text-muted-foreground xl:px-4">
+          <span className="hidden xl:inline">Serving {cities.join(", ")}.{" "}</span>
+          <Link to="/areas" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4 xl:ml-2">
+            Check our service area
+          </Link>
+        </p>
+      </div>
+    </section>
   </div>
   );
 };

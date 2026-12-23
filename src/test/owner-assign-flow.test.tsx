@@ -104,7 +104,9 @@ async function openDetail() {
 async function assignDanielle() {
   const select = screen.getByLabelText("Cleaner") as HTMLSelectElement;
   fireEvent.change(select, { target: { value: "roster-danielle" } });
-  fireEvent.click(screen.getByRole("button", { name: "Assign & confirm visit" }));
+  const assign = screen.getByRole("button", { name: "Assign & confirm visit" });
+  await waitFor(() => expect(assign).toBeEnabled(), { timeout: 5000 });
+  fireEvent.click(assign);
 }
 
 // Confirmed appears after the list reload, before the slower detail and
@@ -197,5 +199,94 @@ describe("owner assign flow (task 7 findings)", () => {
     await openDetail();
     expect(screen.queryByRole("button", { name: "Accept request for scheduling" })).not.toBeInTheDocument();
     expect(screen.queryByText(/the date is not confirmed yet/)).not.toBeInTheDocument();
+  });
+});
+
+describe("owner schedule freshness", () => {
+  const firstDate = "2027-01-19";
+  const revisedDate = "2027-01-20";
+
+  async function waitForSchedule() {
+    await waitFor(() => expect(screen.queryByText("Checking the schedule…")).not.toBeInTheDocument());
+  }
+
+  it("blocks confirmation until detail arrives and sends the newer date and window", async () => {
+    setup({ ...requestedVisit, visit_date: firstDate });
+    await openDetail();
+    serverVisit = { ...serverVisit, visit_date: revisedDate, window: "2 PM–4 PM" };
+    fireEvent.change(screen.getByLabelText("Cleaner"), { target: { value: DANIELLE.id } });
+    const assign = screen.getByRole("button", { name: "Assign & confirm visit" });
+    expect(assign).toBeDisabled();
+    await waitForSchedule();
+    expect(screen.getByLabelText("Confirmed visit date")).toHaveValue(revisedDate);
+    expect(screen.getByLabelText("Arrival start")).toHaveValue("14:00");
+    expect(screen.getByLabelText("Arrival end")).toHaveValue("16:00");
+    expect(assign).toBeEnabled();
+    fireEvent.click(assign);
+    await screen.findByText("Confirmed");
+    await waitForAssignmentToFinish();
+    expect(serverVisit.visit_date).toBe(revisedDate);
+    expect(serverVisit.window).toBe("2 PM–4 PM");
+  });
+
+  it("keeps a manual edit on unchanged refresh, then shows a new customer proposal", async () => {
+    setup({ ...requestedVisit, visit_date: firstDate });
+    await openDetail();
+    await waitForSchedule();
+    const date = screen.getByLabelText("Confirmed visit date");
+    fireEvent.change(date, { target: { value: revisedDate } });
+    fireEvent(document, new Event("visibilitychange"));
+    await act(async () => { await delay(350); });
+    expect(date).toHaveValue(revisedDate);
+    serverVisit = { ...serverVisit, proposed_pending: true, proposed_date: "2027-01-21" };
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(date).toHaveValue("2027-01-21"));
+    expect(screen.getByText(/The schedule changed/)).toBeInTheDocument();
+  });
+
+  it("ignores a stale background response after assignment of the same visit", async () => {
+    setup();
+    await openDetail();
+    await waitForSchedule();
+    const old = { ...serverVisit };
+    const original = globalThis.fetch;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    let captured = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (!captured && url.includes("view=detail")) {
+        captured = true;
+        await pending;
+        return { ok: true, json: async () => ({ ok: true, visit: old, photos: [], events: [] }) };
+      }
+      return original(url, init);
+    }));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(captured).toBe(true);
+    await assignDanielle();
+    await screen.findByText("Confirmed");
+    await waitForAssignmentToFinish();
+    await act(async () => { release(); });
+    expect(screen.getByText("Confirmed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Assign & confirm visit" })).not.toBeInTheDocument();
+  });
+
+  it("keeps confirmation disabled on a failed detail read and recovers on retry", async () => {
+    setup();
+    const original = globalThis.fetch;
+    let fail = true;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (fail && url.includes("view=detail")) {
+        fail = false;
+        return { ok: false, json: async () => ({ ok: false }) };
+      }
+      return original(url, init);
+    }));
+    await openDetail();
+    fireEvent.change(screen.getByLabelText("Cleaner"), { target: { value: DANIELLE.id } });
+    expect(screen.getByRole("button", { name: "Assign & confirm visit" })).toBeDisabled();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitForSchedule();
+    expect(screen.getByRole("button", { name: "Assign & confirm visit" })).toBeEnabled();
   });
 });

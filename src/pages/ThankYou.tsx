@@ -24,10 +24,11 @@ type SubmissionState = {
   // Set only on the immediate navigation from an accepted request, not
   // on its saved receipt. A history reload must re-check current status.
   justSubmitted?: boolean;
+  autostartCard?: boolean;
   kind?: "booking" | "contact" | "duplicate" | "custom";
   customerEmailSent?: boolean;
   bt?: string;
-  recap?: { price?: string; email?: string; date?: string; window?: string; entry?: string; status?: string; response?: string };
+  recap?: { originalCents?: number; price?: string; email?: string; date?: string; window?: string; entry?: string; status?: string; response?: string };
   plan?: Plan;
   // N23: the server recalculated the total after the quote tab priced
   // it — the summary below already shows the server totals.
@@ -217,8 +218,11 @@ const ThankYou = () => {
     }
   };
 
-  const startCard = async () => {
-    if (!bt || starting || !["needed", "failed", "choice"].includes(card.kind)) return;
+  const setupInFlight = useRef(false);
+  const autoOpened = useRef(false);
+  const startCard = useCallback(async () => {
+    if (!bt || starting || setupInFlight.current || !["needed", "failed", "choice"].includes(card.kind)) return;
+    setupInFlight.current = true;
     setStarting(true);
     setStartError(false);
     try {
@@ -240,8 +244,29 @@ const ThankYou = () => {
     } catch {
       setStartError(true);
       setStarting(false);
+    } finally {
+      setupInFlight.current = false;
     }
-  };
+  }, [bt, starting, card.kind, setupAttempt]);
+
+  // Only continue the explicit "Send request & save card" action from a
+  // verified promo quote. Never redirect on Back/reload or choose a saved card.
+  useEffect(() => {
+    if (!freshReceipt || !submission.autostartCard || autoOpened.current || card.kind === "checking") return;
+    autoOpened.current = true;
+    if (card.kind === "needed" && recap.originalCents && typeof plan.first === "number" &&
+        plan.first > 0 && Math.round(plan.first * 100) < recap.originalCents &&
+        parseMoney(statusBooking?.first) === plan.first) void startCard();
+  }, [freshReceipt, submission.autostartCard, card.kind, recap.originalCents, plan.first, statusBooking, startCard]);
+
+  if (recap.originalCents && typeof plan.first === "number" && statusBooking &&
+      card.kind !== "cancelled" && card.kind !== "invalid" && parseMoney(statusBooking.first) !== plan.first) {
+    return <div className="page-shell readable-flow container max-w-xl py-12">
+      <h1 className="font-heading text-3xl font-bold">Let’s check your promo price</h1>
+      <p className="my-4" role="alert">We couldn’t verify your agreed total. Your request is saved. Please contact Gatehouse before adding a card.</p>
+      <a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse</a>
+    </div>;
+  }
 
   if (submission.kind === "duplicate" || submission.kind === "custom") {
     const duplicate = submission.kind === "duplicate";
@@ -316,6 +341,12 @@ const ThankYou = () => {
             {summaryBooking?.first_service === "deep" ? " · First visit: Deep clean" : ""}
           </dd>
         </div>
+        {first !== null && recap.originalCents && recap.originalCents > Math.round(first * 100) && (
+          <div className="rounded-lg bg-sage/30 p-3">
+            <dt className="font-semibold">Promo applied</dt>
+            <dd>{fmtMoney(recap.originalCents / 100)} original quote · {fmtMoney((recap.originalCents - Math.round(first * 100)) / 100)} off</dd>
+          </div>
+        )}
         {first !== null && (
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
             <dt className="font-semibold">First visit</dt>
@@ -394,7 +425,6 @@ const ThankYou = () => {
           {requestStatusLine}
           {emailNotice}
         </div>
-        {summaryCard}
         <div className="mb-6 rounded-xl bg-sage/15 p-5">
           <h2 className="font-heading text-xl font-bold">Next: save a card with Stripe</h2>
           <p className="mt-2 text-base">If you have a saved card, you can choose it instead.</p>
@@ -405,6 +435,7 @@ const ThankYou = () => {
           </p>
           {(unavailable || card.slow) && <Button variant="hero" size="lg" className="mt-3" onClick={checkCard}>Check again</Button>}
         </div>
+        {summaryCard}
         <p className="text-center"><Link reloadDocument className="font-semibold underline" to={`/visit?bt=${encodeURIComponent(bt)}`}>Your visit</Link></p>
         <p className="mt-4 text-center text-sm"><a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse for help</a></p>
       </>,
@@ -602,6 +633,7 @@ const ThankYou = () => {
           {failed ? "Your card wasn't saved" : visitConfirmed ? "Your visit is confirmed" : "Request received"}
         </h1>
         {(!failed || visitConfirmed) && requestStatusLine}
+        {!failed && <p className="mb-5 font-semibold">Save your card with Stripe to continue.</p>}
         {emailNotice}
       </div>
 
@@ -614,9 +646,8 @@ const ThankYou = () => {
         </p>
       ) : (
         <p className="mb-8 text-base leading-relaxed">
-          Save your card with Stripe so you won’t need to enter it again after your cleaning.
-          Approve your photo report to pay, or report an issue to pause payment. If you take no action within 24 hours
-          of receiving the report, we’ll charge your card at the next scheduled billing time.
+          Approve your photo report to pay, or send an issue to pause payment. If you take no action within 24 hours
+          after we send your report, we’ll charge your card at the next scheduled billing time.
         </p>
       )}
 

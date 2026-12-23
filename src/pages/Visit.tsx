@@ -1,4 +1,7 @@
+import { priorityNames, type VisitPriority } from "../../api/_visit_priority";
+import { photoBlocked, unrecognizedZone, zoneParts } from "@/lib/photoPolicy";
 import { SameCleanerRequest } from "@/components/SameCleanerRequest";
+import { PaidVisitActions } from "@/components/PaidVisitActions";
 import { PENDING_VISIT_EMAIL, pendingVisitUpdate } from "@/lib/pending-visit";
 import { trackFunnel } from "@/lib/measurement";
 import { formatArrivalWindow } from "@/lib/utils";
@@ -6,18 +9,17 @@ import { fmtPrice } from "@/config/calculator";
 import { priceWithFrequency } from "@/lib/bookingFrequency";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { CheckCircle, CalendarClock, AlertTriangle, Loader2, RefreshCw, User } from "lucide-react";
+import { AlertTriangle, CalendarDays, CheckCircle2, Clock3, Loader2, RefreshCw, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
 import JourneySteps from "@/components/JourneySteps";
-import { ApprovalDateNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
-import { IssueForm } from "@/components/IssueForm";
+import { ApprovalDateNotice, ReviewNotice, ReportContent, ZoomablePhoto, type ApprovalDateBlock, type ReportChecklistData } from "@/components/ReportContent";
+import { IssueForm, IssueContact, draftHelp, damageHelp, paidHelp, ReceiptStatus, support } from "@/components/IssueForm";
 import { PhotoPrivacyNote } from "@/components/PhotoPrivacyNote";
 import { ISSUE_PHOTO_SAVE_FAILED } from "@/config/photo-privacy";
-import { convertToJpeg } from "@/lib/imageConvert";
 import { fmtDateUS } from "@/lib/formatDate";
 import { readCustomerPage, resolveLinkToken } from "@/lib/tokenStrip";
-import { toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
+import { CLIENT_CALL, CLIENT_WAIT, ENTRY_REMINDER, ENTRY_WAIT, toVisitMethod, entrySummaryLabel, entryChoiceSettled, type EntryMethodChoice, type EntryDetailChoice } from "@/config/entry";
 
 type VisitStateName =
   | "invalid_link"
@@ -55,10 +57,13 @@ type VisitData = {
     first?: string;
     recurring?: string | null;
   };
-  cleaner?: { name: string; photo: string; phone?: string } | null;
+  cleaner?: { name: string; photo: string; phone?: string; lead_name?: string } | null;
+  email_only?: boolean;
+  email_access_confirmed?: boolean;
   // The rooms this visit covers — the same list the cleaner checklist
   // and the owner report show (from the stored work scope).
   rooms?: string[];
+  visit_priority?: VisitPriority;
   alt_dates?: string[];
   proposed_date?: string;
   proposed_pending?: boolean;
@@ -71,6 +76,9 @@ type VisitData = {
   access_notes?: string;
   entry?: { available: boolean; method: string | null; note: string; has_secret: boolean; expires_at: string | null } | null;
   entry_available?: boolean;
+  entry_date?: string | null;
+  lockup_requested?: boolean;
+  locked_on?: string | null;
   entry_choice?: { method: EntryMethodChoice | null; detail: EntryDetailChoice | null; notes: string | null } | null;
   no_photo_zones?: string;
   has_card?: boolean;
@@ -78,6 +86,8 @@ type VisitData = {
   card_last4?: string;
   card_confirmed?: boolean;
   report_preparing?: boolean;
+  schedule_locked?: boolean;
+  cleaning_started?: boolean;
   scope_review_needed?: boolean;
   confirm_by?: string;
   error?: string;
@@ -114,7 +124,9 @@ const STATE_HEADLINE: Record<string, string> = {
 
 type ReportPhoto = { url: string | null; thumb_url?: string | null; room?: string; note?: string; kind?: string; unavailable?: boolean };
 type ReportData = {
-  booking?: { frequency?: string | null };
+  is_test?: boolean;
+  paid?: boolean;
+  booking?: { service?: string; frequency?: string | null };
   ok: boolean;
   state: string;
   // P0-4: a preview token (minted by the owner's preview link) is
@@ -134,6 +146,9 @@ type ReportData = {
   charge_timer_blocked?: boolean;
   charge_timer_block_reason?: string | null;
   receipt_sent?: boolean;
+  postpay_issue?: boolean;
+  issue_window_closed?: boolean;
+  review_elapsed?: boolean;
   payment_in_flight?: boolean;
   already?: boolean;
   followup_recorded?: boolean;
@@ -171,23 +186,10 @@ type ReportData = {
   payment_intent?: string;
 };
 
-const fmtDeadline = (iso: string): string => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  });
-};
 
 // §11: the report lives INSIDE the client cabinet — same booking, same
 // page, anchored at #report (the report email links straight here).
-function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; refreshVersion: number; visitState: string; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
+function ReportSection({ bt, visitPreview, emailOnly, cleanerName, cleanerPhoto, visitDate, visitWindow, cardLabel, refreshVersion, onChanged }: { bt: string; visitPreview: boolean; emailOnly?: boolean; refreshVersion: number; cleanerName?: string | null; cleanerPhoto?: string | null; visitDate?: string | null; visitWindow?: string | null; cardLabel?: string | null; onChanged: () => void }) {
   const [rep, setRep] = useState<ReportData | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -197,6 +199,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   // of the (false) "will appear after your cleaning" text.
   const [loadFailed, setLoadFailed] = useState(false);
   const repRef = useRef<ReportData | null>(null);
+  // A delayed refresh cannot replace a newer report or an acknowledged action.
+  const reportRead = useRef(0);
   useEffect(() => { repRef.current = rep; }, [rep]);
   // S13: Approve refused with card_confirmation_required — several
   // cards on file, none confirmed for this booking. The link below
@@ -206,40 +210,6 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   const [issueRoom, setIssueRoom] = useState("");
   const [showIssue, setShowIssue] = useState(false);
   const issueRequest = useRef<{ fingerprint: string; id: string } | null>(null);
-  const [issuePhoto, setIssuePhoto] = useState("");
-  const [issuePhotoNote, setIssuePhotoNote] = useState("");
-
-  // Photo for the issue form: compress on the phone (same convertToJpeg
-  // as the cleaner) instead of dropping anything over 1 MB — the
-  // server accepts up to 15 MB, and a phone photo is almost always
-  // over 1 MB (MB-33). When compression itself fails, a small photo
-  // still goes through as-is; a large one gets an honest note and the
-  // message itself still goes through.
-  const onPhotoPick = async (file: File | null) => {
-    setIssuePhoto("");
-    setIssuePhotoNote("");
-    if (!file) return;
-    const readAsDataUrl = (blob: Blob | File) => {
-      const reader = new FileReader();
-      reader.onload = () => setIssuePhoto(typeof reader.result === "string" ? reader.result : "");
-      reader.onerror = () => setIssuePhotoNote("We couldn't attach that photo — your message will still be sent.");
-      reader.readAsDataURL(blob);
-    };
-    try {
-      const blob = await convertToJpeg(file);
-      if (blob.size > 15_000_000) {
-        setIssuePhotoNote("That photo is too large to send — please pick a smaller one.");
-        return;
-      }
-      readAsDataUrl(blob);
-    } catch (err) {
-      if (file.size <= 1_000_000) {
-        readAsDataUrl(file);
-      } else {
-        setIssuePhotoNote(err instanceof Error ? err.message : "That photo is large, so we'll send your message without it.");
-      }
-    }
-  };
 
   // M7: the report fetch, refetchable — an unavailable photo tile
   // offers "Try again" (same as /report) instead of a dead end.
@@ -248,20 +218,19 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   // fetch that fails before anything loaded shows not_ready, and then
   // with a retry button.
   const reload = useCallback(() => {
-    readCustomerPage("report", bt)
+    const read = ++reportRead.current;
+    return readCustomerPage("report", bt)
       .then(async (r) => {
         const j = (await r.json()) as ReportData;
+        if (read !== reportRead.current) return;
         if (!r.ok || j.ok === false) throw new Error("bad");
         setRep(j);
         setLoadFailed(false);
       })
       .catch(() => {
-        if (repRef.current) {
-          setErr("Couldn't refresh your report — showing the last loaded version. Try again in a moment.");
-        } else {
-          setRep({ ok: false, state: "not_ready" });
-          setLoadFailed(true);
-        }
+        if (read !== reportRead.current) return;
+        setLoadFailed(true);
+        if (!repRef.current) setRep({ ok: false, state: "not_ready" });
       });
   }, [bt]);
 
@@ -305,13 +274,15 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
     return true;
   };
 
-  const act = async (payload: Record<string, unknown>) => {
+  const act = async (payload: Record<string, unknown>, issuePhoto = "") => {
+    if (visitPreview || rep?.preview || busy || (payload.action === "approve" && (showIssue || rep?.state === "payment_unknown"))) return;
     if (payload.action === "issue") {
       const fingerprint = JSON.stringify([payload.reason ?? "", payload.room ?? "", issuePhoto]);
       if (issueRequest.current?.fingerprint !== fingerprint) {
         issueRequest.current = { fingerprint, id: crypto.randomUUID?.() ?? `issue-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` };
       }
     }
+    reportRead.current++;
     setBusy(true);
     setErr("");
     setIssuePhotoWarning("");
@@ -358,12 +329,13 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         } else {
           setErr("You can approve the report after your scheduled visit.");
         }
-      } else if (j && j.error === "issue_window_expired") {
-        setErr("The 24-hour window for reporting an issue on this report has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
-      } else if (j && j.error === "claim_window_expired") {
-        setErr("The window for reporting an issue after this visit has passed — please email us at hello@gatehousehomecleaning.com and we'll look into it.");
+      } else if (j?.error === "issue_window_expired" || j?.error === "claim_window_expired") {
+        setRep((current) => current ? { ...current, issue_window_closed: true } : current);
+        setErr("Your message wasn’t sent. You can copy it below and email us.");
       } else if (j && j.state && j.state !== "invalid_link") {
+        reportRead.current++;
         setRep(j);
+        setLoadFailed(false);
         if (payload.action === "issue" && j.photo_save_failed) setIssuePhotoWarning(ISSUE_PHOTO_SAVE_FAILED);
         onChanged();
         // A sent issue clears the form (including the photo).
@@ -373,8 +345,6 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             setShowIssue(false);
             setIssueText("");
             setIssueRoom("");
-            setIssuePhoto("");
-            setIssuePhotoNote("");
           } else {
             setErr("We couldn't save your note. Your existing issue stays open. Please try again or email hello@gatehousehomecleaning.com.");
           }
@@ -404,13 +374,13 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         // not have gone through. Never show this as approved; the
         // retry re-checks the payment status first.
         if (j.error === "payment_unknown" || j.error === "payment_unconfirmed") {
-          setErr("We couldn't confirm whether your payment went through — please try again. You won't be charged twice; we'll check the payment status first.");
+          setErr("We haven’t confirmed the payment yet. Check its status before taking any other action.");
         }
       } else {
-        setErr("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+        setErr(payload.action === "issue" ? "We couldn’t confirm your message was received. Keep this page open and retry, or email hello@gatehousehomecleaning.com." : "Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
       }
     } catch {
-      setErr("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      setErr(payload.action === "issue" ? "We couldn’t confirm your message was received. Keep this page open and retry, or email hello@gatehousehomecleaning.com." : "Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
     }
     setBusy(false);
   };
@@ -451,11 +421,10 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       </div>
     );
   }
-  // H1: an unknown charge outcome is actionable — the client must be
-  // able to retry (the retry re-checks the payment status first).
+  // Unknown payments can only be checked, never retried from this state.
   // P0-4: preview mode is read-only — the server refuses every action
   // for preview tokens; the buttons hide here too.
-  const isPreview = rep?.preview === true;
+  const isPreview = visitPreview || rep?.preview === true;
   const canAct = !isPreview && (rep.state === "awaiting" || rep.state === "payment_issue" || rep.state === "payment_unknown");
   const approvalDateBlock = rep.approval_date_block;
   const futureApprovalDate = approvalDateBlock?.date ?? visitDate;
@@ -465,12 +434,18 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     return d > today;
   })();
-  const cardActionable = !isPreview && (visitState === "report_sent" || visitState === "issue_open" || visitState === "payment_issue" || visitState === "payment_unknown");
+  const cardActionable = !isPreview && !showIssue && (rep.state === "awaiting" || rep.state === "issue_open" || rep.state === "payment_issue");
   // A waived visit is closed without a charge: no card line, no
   // "Change card", no Approve — the banner below says so plainly.
   const isWaived = rep.state === "waived";
   // Rooms that appear in the report, for the issue-form room picker —
   // only real rooms, plus "Other / not listed" (shared IssueForm).
+  const paid = rep.state === "paid";
+  const uncertain = rep.state === "payment_unknown" || rep.payment_in_flight;
+  const issueAction = isPreview || showIssue ? null
+    : paid && rep.postpay_issue ? <p role="status">Your issue has been received. We’ll reply by email within one business day.</p>
+    : rep.issue_window_closed ? <IssueContact />
+    : <Button variant={paid ? "link" : "outline"} disabled={busy} onClick={() => setShowIssue(true)}>Report an issue</Button>;
   const reportRooms = Array.from(new Set([...(rep.checklist?.rooms ?? []).map((r) => r.name), ...(rep.photo_items ?? []).flatMap((p) => p.room ? [p.room] : [])]));
   // H17: "before" photos may be absent (e.g. QA-era reports) — say so
   // instead of letting the client compare a "before" that isn't there.
@@ -479,7 +454,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
   return (
     <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
       <h2 className="font-heading text-lg font-bold mb-2">Cleaning report</h2>
-      {isPreview && (
+      {loadFailed && <p className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950" role="alert">Couldn't refresh your report — showing the last loaded version. Try again in a moment.</p>}
+      {isPreview && !visitPreview && (
         <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-4" role="status">
           <p className="font-semibold">Preview — actions are disabled</p>
           <p className="text-sm text-muted-foreground">This is how the client page looks. Nothing you do here changes the visit: Approve, Report an issue and card actions are turned off in preview.</p>
@@ -508,8 +484,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
                   : `${rep.issue_photo_count} photos are available with your message.`}
             </p>
           )}
-          <p className="text-sm mt-1">We&apos;ll confirm by email and reply within one business day.</p>
-          <p className="text-sm">Questions? Email <a className="underline" href="mailto:hello@gatehousehomecleaning.com">hello@gatehousehomecleaning.com</a> or call <a className="underline" href="tel:+17705258599">(770) 525-8599</a>.</p>
+          {!rep.issue_decision && <p className="text-sm mt-1">We&apos;ll confirm by email and reply within one business day.</p>}
+          <p className="text-sm">Questions? Email {support}{!emailOnly && <> or call <a className="underline" href="tel:+17705258599">(770) 525-8599</a></>}.</p>
         </div>
       )}
       <div className="rounded-xl border border-border bg-background p-4 mb-4">
@@ -527,9 +503,9 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             </div>
           )}
           {rep.amount && (
-            <div className="flex justify-between gap-4 text-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-y border-border py-2 text-base">
               <dt className="text-muted-foreground">This visit</dt>
-              <dd className="font-semibold text-right">{priceWithFrequency(rep.amount, rep.booking?.frequency)}</dd>
+              <dd className="text-right text-xl font-bold text-sage-foreground">{priceWithFrequency(rep.amount, rep.booking?.frequency)}</dd>
             </div>
           )}
           {cleanerName && (
@@ -554,7 +530,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
               {/* Cabinets audit (fix 1): while a dispute is open the
                   card is on file, not "to be charged" — the top block
                   already says the payment is paused. */}
-              <dt className="text-muted-foreground">{visitState === "paid" ? "Card charged" : visitState === "issue_open" ? "Card on file" : "Card we'll charge"}</dt>
+              <dt className="text-muted-foreground">{rep.state === "paid" ? "Card charged" : rep.state === "issue_open" || rep.state === "payment_unknown" || rep.charge_timer_blocked || rep.charge_timer_block_reason ? "Card on file" : "Card we'll charge"}</dt>
               <dd className="font-semibold text-right">
                 {cardLabel}
                 {cardActionable && (
@@ -568,7 +544,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       {rep.amount && (
         <p className="text-sm text-muted-foreground">Price confirmed for this visit.</p>
       )}
-      {canAct && rep.state !== "awaiting" && (
+      {canAct && !showIssue && rep.state !== "awaiting" && (
         <div className="mb-4 rounded-xl border border-primary/40 bg-primary/5 p-4">
           {rep.state === "payment_issue" ? (
             <>
@@ -587,29 +563,20 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
                 <Button variant="outline" asChild>
                   <Link to={`/save-card?bt=${encodeURIComponent(bt)}&mode=change`}>Change card</Link>
                 </Button>
-                <Button variant="outline" disabled={busy} onClick={() => setShowIssue((v) => !v)}>
-                  Report an issue
-                </Button>
+                {issueAction}
               </div>
             </>
           ) : (
             <>
-              <p className="font-semibold mb-1">We couldn&apos;t confirm your payment.</p>
-              <p className="text-sm mb-3">
-                Your payment may or may not have gone through — we don&apos;t know yet, so we&apos;re not showing
-                this as paid or approved. Trying again first checks the payment status; you won&apos;t be charged twice.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {/* B: no retry charge for a future visit. */}
-                {!isFutureVisit && (
-                <Button variant="hero" disabled={busy} onClick={() => void act({ action: "approve" })}>
-                  {busy ? "Checking payment…" : rep.amount ? `Try charging ${rep.amount} again` : "Try the charge again"}
-                </Button>
-                )}
-                <Button variant="outline" asChild>
-                  <Link to={`/save-card?bt=${encodeURIComponent(bt)}&mode=change`}>Change card</Link>
-                </Button>
-              </div>
+              <p className="text-sm mb-3">Checking the status won’t charge your card. If it stays unconfirmed, contact {support}.</p>
+              <Button variant="hero" disabled={busy} onClick={async () => {
+                setBusy(true);
+                setErr("");
+                try { await reload(); onChanged(); } finally { setBusy(false); }
+              }}>
+                {busy ? "Checking payment…" : "Check payment status"}
+              </Button>
+              {issueAction}
             </>
           )}
         </div>
@@ -650,13 +617,18 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           <p className="mb-3">Nothing will be charged until you approve — the automatic charge stays blocked for this visit.</p>
           {isFutureVisit ? (
             <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />
-          ) : (
+          ) : isPreview ? null : (
             <>
               <p id="issue-payment-effect" className="mb-2 text-sm">Approving closes your concern and charges your saved card.</p>
               <Button variant="hero" aria-describedby="issue-payment-effect" disabled={busy} onClick={() => void act({ action: "approve", resolve_issue: true })}>
                 {busy ? "Processing payment…" : rep.issue_decision.decision === "payment_requested" && rep.amount ? `Approve & Pay ${rep.amount}` : rep.amount ? `Resolve issue & pay ${rep.amount}` : "Everything is fine now — approve"}
               </Button>
             </>
+          )}
+          {!isPreview && (
+            <Link to={`/report?bt=${encodeURIComponent(bt)}`} className="mt-2 flex min-h-11 items-center font-semibold underline underline-offset-4">
+              View report or add more details
+            </Link>
           )}
         </div>
       )}
@@ -667,7 +639,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
       )}
       {rep.state === "paid" && (
         <p className="mb-3 rounded-lg bg-sage/20 border border-sage/40 p-3 text-sm font-semibold">
-          Paid — thank you. {rep.receipt_sent ? "A receipt was emailed to you." : "Your receipt is on its way to your email."}
+          Paid — thank you. <ReceiptStatus report={rep} />
         </p>
       )}
       {rep.state === "cancelled" && (
@@ -680,6 +652,12 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           Refunded — no charge stands for this visit. If you have any questions, reply to your receipt email or contact us.
         </p>
       )}
+      {rep.state === "awaiting" && (
+        <ReviewNotice report={rep}>
+          If we receive your issue before the deadline, automatic payment stops for this visit. Otherwise, if you haven’t paid, your card may be charged at the next scheduled billing time, not at the review deadline.
+        </ReviewNotice>
+      )}
+      {rep.review_elapsed && !rep.issue_window_closed && !showIssue && (paid || canAct) && <p className="mb-3 text-sm">{damageHelp} Contact {support}.</p>}
       <ReportContent
         photoItems={rep.photo_items ?? []}
         checklist={rep.checklist}
@@ -714,7 +692,7 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             <figure>
               {/* Cabinets audit (fix 6): the grid loads the small
                   variant; the full size is requested only for zoom. */}
-              <img src={p.thumb_url ?? p.url} alt={`${p.room ?? "Your home"} — ${p.kind === "before" ? "before" : "after"} cleaning`} className="w-full rounded-lg object-cover aspect-[4/3]" loading="lazy" onError={(e) => { if (p.thumb_url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }} />
+              <img src={p.thumb_url ?? p.url} alt={`${p.room ?? "Your home"} — ${p.kind === "before" ? "before" : "after"} cleaning`} className="max-h-80 w-full rounded-lg object-contain aspect-[4/3] bg-muted" loading="lazy" onError={(e) => { if (p.thumb_url && e.currentTarget.src !== p.url) e.currentTarget.src = p.url; }} />
               <figcaption className="mt-1 text-xs text-muted-foreground">
                 {ctx.frameLabel}{p.note ? ` — ${p.note}` : ""}
               </figcaption>
@@ -729,22 +707,10 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
         <p className="mb-3 text-sm text-muted-foreground">After photos only — no before photos were taken for this visit.</p>
       )}
       <PhotoPrivacyNote />
-      {rep.state === "awaiting" && rep.charge_timer_block_reason === "issue_ever" && (
-        <p className="mb-3 text-sm">Automatic payment is paused for this visit because an issue was reported.</p>
-      )}
-      {rep.state === "awaiting" && fmtDeadline(rep.report_window_ends ?? (!rep.charge_timer_blocked ? rep.deadline ?? "" : "")) && (
-        <p className="mb-3 text-sm">
-          Review by <strong>{fmtDeadline(rep.report_window_ends ?? rep.deadline ?? "")}</strong> (Atlanta time).
-        </p>
-      )}
-      {rep.deadline && rep.state === "awaiting" && !rep.charge_timer_blocked && (
-        <p className="mb-3 text-sm">
-          If you don’t approve or report an issue in time, your card may be charged at the next scheduled billing time, not at the review deadline.
-        </p>
-      )}
+
       {issuePhotoWarning && <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" role="alert">{issuePhotoWarning}</p>}
       {err && <p className="mb-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">{err}</p>}
-      {needsCardChoice && (
+      {!isPreview && !showIssue && needsCardChoice && (
         <p className="mb-3 text-sm">
           <Link to={`/save-card?bt=${encodeURIComponent(bt)}`} className="underline font-semibold">Choose a card for this visit</Link>
         </p>
@@ -753,8 +719,8 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
           future date cannot be approved or paid. The server rejects an
           early Approve; this explains why the button is gone. */}
       {isFutureVisit && canAct && <ApprovalDateNotice date={futureApprovalDate} reclean={approvalDateBlock?.reclean} />}
-      {canAct && rep.state === "awaiting" && (
-        <div className="flex flex-wrap gap-2">
+      {canAct && !showIssue && rep.state === "awaiting" && (
+        <div className="grid gap-3 sm:grid-cols-2 [&>button]:min-h-12 [&>button]:text-base">
           {/* B: the Approve button is gone for a future visit (see the
               note above); "Report an issue" stays — the client can
               still flag a problem with the report. */}
@@ -763,18 +729,14 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             {busy ? "Processing payment…" : rep.amount ? `Approve & pay ${rep.amount}` : "Approve & pay"}
           </Button>
           )}
-          <Button variant="outline" disabled={busy} onClick={() => setShowIssue((v) => !v)}>
-            Report an issue
-          </Button>
+          {issueAction}
         </div>
       )}
-      {canAct && rep.state === "awaiting" && (
+      {canAct && !showIssue && !isFutureVisit && rep.state === "awaiting" && (
         <p className="mt-2 text-sm text-muted-foreground">Approving charges your saved card.</p>
       )}
-      {canAct && rep.state === "awaiting" && (
-        <p className="mt-2 text-sm text-muted-foreground">Not happy? Report an issue — the automatic charge is blocked until you approve again.</p>
-      )}
-      {canAct && showIssue && (
+      {paid && issueAction}
+      {!isPreview && (canAct || paid) && showIssue && (
         <div className="mt-4">
           <IssueForm
             rooms={reportRooms}
@@ -782,16 +744,16 @@ function ReportSection({ bt, visitState, cleanerName, cleanerPhoto, visitDate, v
             onRoom={setIssueRoom}
             text={issueText}
             onText={setIssueText}
-            photoNote={issuePhotoNote}
-            onPhotoPick={onPhotoPick}
             busy={busy}
-            submitLabel="Send issue — pause payment"
-            helper="Sending this pauses the automatic charge for this visit. We'll confirm by email and reply within one business day."
-            onSubmit={() => void act({ action: "issue", reason: issueText.trim(), room: issueRoom.trim() })}
+            closed={rep.issue_window_closed}
+            submitLabel={paid || uncertain || rep.review_elapsed ? "Send issue" : "Send issue — pause payment"}
+            helper={paid ? paidHelp : uncertain ? "A payment may already be in progress. Sending your issue won’t reverse it." : rep.review_elapsed ? damageHelp : draftHelp}
+            onSubmit={(photo) => void act({ action: "issue", reason: issueText.trim(), room: issueRoom.trim() }, photo)}
             onCancel={() => setShowIssue(false)}
           />
         </div>
       )}
+      {!isPreview && !showIssue && <PaidVisitActions report={rep} />}
       {/* C: the "Prefer the standalone page?" line is gone — the report
           already lives on this page; the standalone /report link is one
           tap away in the header-free cabinet, not a footer line. */}
@@ -824,6 +786,7 @@ const Visit = () => {
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [refreshFailed, setRefreshFailed] = useState(false);
   // G6: a failed refetch must not wipe a loaded visit, and a network
   // failure must never be labeled an invalid link.
   const dataRef = useRef<VisitData | null>(null);
@@ -839,11 +802,18 @@ const Visit = () => {
   const [entryNote, setEntryNote] = useState("");
   const [noteSaved, setNoteSaved] = useState(false);
   const [entrySecret, setEntrySecret] = useState("");
+  const [lockupDate, setLockupDate] = useState<string | null>(null);
   const [entrySaved, setEntrySaved] = useState(false);
   const [entryEditorOpen, setEntryEditorOpen] = useState(false);
   const entryToggleRef = useRef<HTMLButtonElement>(null);
 
-  const load = useCallback(async (refreshReport = true) => {
+  const [confirmingCard, setConfirmingCard] = useState(false);
+  const visitRead = useRef(0);
+  const activeVisitRead = useRef<number | null>(null);
+  const load = useCallback(async (refreshReport = true, background = false) => {
+    // A slow response must have a chance to finish before the next timer read.
+    if (background && activeVisitRead.current === visitRead.current) return;
+    const read = ++visitRead.current;
     if (!bt) {
       setData({ ok: false, state: "invalid_link" });
       setLoading(false);
@@ -854,6 +824,7 @@ const Visit = () => {
     // failure (with Retry), never an "invalid link"; a failed refetch
     // keeps the last loaded visit and only notes the refresh failure.
     // A refetch never flashes the loading screen over loaded content.
+    activeVisitRead.current = read;
     if (!dataRef.current) setLoading(true);
     try {
       const r = await readCustomerPage("visit", bt);
@@ -863,6 +834,7 @@ const Visit = () => {
       } catch {
         throw new Error("unparsable");
       }
+      if (read !== visitRead.current) return;
       if (!r.ok || j.ok === false) {
         if (j.state === "invalid_link") {
           setData({ ok: false, state: "invalid_link" });
@@ -871,23 +843,36 @@ const Visit = () => {
         }
       } else {
         setData(j);
+        setRefreshFailed(false);
         if (refreshReport) setRefreshVersion((version) => version + 1);
-        setZones(j.no_photo_zones ?? "");
-        // Pre-fill from the booking choice when no visit-form choice
-        // was saved yet (the quote-time method survives to /visit).
-        setEntryMethod(j.entry?.method ?? toVisitMethod(j.entry_choice?.method ?? null));
-        setEntryNote(j.entry?.note ?? j.entry_choice?.notes ?? "");
-        setEntrySecret("");
-        setEntrySaved(false);
-        setNoteSaved(false);
+        // A confirmation can arrive while the customer is typing.
+        // Refresh untouched fields only. Never refill a private code.
+        const previous = background ? dataRef.current : null;
+        const method = (v: VisitData) => v.entry?.method ?? toVisitMethod(v.entry_choice?.method ?? null);
+        const note = (v: VisitData) => v.entry?.note ?? v.entry_choice?.notes ?? "";
+        setZones(value => previous && value !== (previous.no_photo_zones ?? "") ? value : j.no_photo_zones ?? "");
+        setLockupDate(value => previous && previous.entry_date === j.entry_date &&
+          value !== (previous.lockup_requested ? previous.entry_date : null)
+          ? value : j.lockup_requested ? j.entry_date ?? null : null);
+        setEntryMethod(value => previous && value !== method(previous) ? value : method(j));
+        setEntryNote(value => previous && value !== note(previous) ? value : note(j));
+        if (!previous || previous.state !== j.state) setEntrySecret("");
+        if (!previous) {
+          setEntrySaved(false);
+          setNoteSaved(false);
+        }
       }
     } catch {
+      if (read !== visitRead.current) return;
       const prev = dataRef.current;
+      if (background && prev?.state === "awaiting_confirmation") return;
       if (prev && prev.state !== "invalid_link" && prev.state !== "transient_error") {
-        setError("Couldn't refresh your visit — showing the last loaded version. Try again in a moment.");
+        setRefreshFailed(true);
       } else {
         setData({ ok: false, state: "transient_error" });
       }
+    } finally {
+      if (activeVisitRead.current === read) activeVisitRead.current = null;
     }
     setLoading(false);
   }, [bt]);
@@ -896,20 +881,28 @@ const Visit = () => {
     void load();
   }, [load]);
 
-  // An already-open client page must pick up the owner's confirmation
-  // without a manual reload: refetch when the tab becomes visible again.
-  // No polling, no extra infrastructure — one fetch on return.
+  // The date is local to the service area. Keep the open visit current through
+  // arrival and report preparation, then stop before the payment screen.
+  const serviceDay = data?.state === "confirmed" && (data.cleaning_started || data.report_preparing ||
+    data.booking?.confirmed_date === new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
   useEffect(() => {
+    if (busy || confirmingCard) return;
     const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(true, true);
     };
+    const timer = (data?.state === "awaiting_confirmation" || serviceDay) && !data?.preview
+      ? window.setInterval(onVisible, 45_000) : undefined;
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [load]);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.clearInterval(timer);
+    };
+  }, [load, data?.state, data?.preview, serviceDay, busy, confirmingCard]);
 
   // V7: returns whether the write actually landed, so callers never
   // show a success note after a failed save.
   const post = async (payload: Record<string, unknown>): Promise<boolean> => {
+    visitRead.current++; // A late GET must not undo a successful write.
     setBusy(true);
     setError("");
     try {
@@ -930,8 +923,23 @@ const Visit = () => {
       }
       if (r.ok && j && j.ok !== false && j.state && j.state !== "invalid_link") {
         setData(j);
+        setRefreshFailed(false);
+        if (["save_entry", "delete_entry", "set_entry_choice"].includes(String(payload.action))) {
+          setLockupDate(j.lockup_requested ? j.entry_date ?? null : null);
+        }
         setReviewedCancelFee(null);
         return true;
+      }
+      if (j.error === "cleaning_started") {
+        await load();
+        setReviewedCancelFee(null);
+        setError("Cleaning has started. No changes were made. Contact Gatehouse for help.");
+        return false;
+      }
+      if (j.error === "report_locked") {
+        await load();
+        setError("The cleaner already submitted the report. No changes were made.");
+        return false;
       }
       if (j.error === "already_cancelled") {
         await load();
@@ -941,6 +949,8 @@ const Visit = () => {
         setError(j.error === "date_not_offered"
           ? "That date is no longer available. Refresh your visit or request a different date."
           : "Please choose a valid future date. That date is no longer available.");
+      } else if (j.error === "entry_sync_failed" || j.error === "entry_date_changed") {
+        setError("We couldn’t confirm your entry settings. Refresh and check them before your visit.");
       } else if (j.error === "proposal_not_saved") {
         setError("We couldn't save your date request. Your current date has not changed. Please try again.");
       } else {
@@ -955,9 +965,9 @@ const Visit = () => {
     }
   };
 
-  const [confirmingCard, setConfirmingCard] = useState(false);
   const confirmCard = async () => {
     if (!bt || confirmingCard) return;
+    visitRead.current++;
     setConfirmingCard(true);
     setError("");
     try {
@@ -986,16 +996,20 @@ const Visit = () => {
 
   const b = data?.booking ?? {};
   const fee = data?.cancel_fee_cents ?? 0;
+  const photoRooms = data?.rooms ?? [];
+  const excluded = photoRooms.filter(name => photoBlocked(zones, name, photoRooms));
+  const changeZones = (next: string) => { setAccessSaved(false); setZones(next); };
   // P0-4: preview mode is read-only — the server refuses every action
   // for preview tokens; the action sections hide here too.
   const isPreview = data?.preview === true;
-  const manageable =
+  const scheduleLocked = data?.schedule_locked || data?.report_preparing;
+  const manageable = !scheduleLocked &&
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined"].includes(data.state);
   // B6: a passed date is reschedulable/cancellable like a pending one —
   // but entry and no-photo zones only apply to a live visit.
-  const canReschedule =
+  const canReschedule = !scheduleLocked &&
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined", "date_passed"].includes(data.state);
-  const canCancel = canReschedule || (!isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
+  const canCancel = canReschedule || (!scheduleLocked && !isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
   // A parking-only note or an "add later" preference does not tell the cleaner how to get in.
   const entryReady = data?.entry?.method === "home" || data?.entry?.method === "someone"
     || (data?.entry?.method === "arrange" && (data.entry.has_secret
@@ -1003,9 +1017,25 @@ const Visit = () => {
     || (!data?.entry?.method && entryChoiceSettled(data?.entry_choice?.method));
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
-  // H15: step 2 ("Cleaning") is the visit day itself — a confirmed
-  // visit whose date is today (Atlanta time) is being cleaned today.
-  // Any other confirmed visit stays on step 1.
+  const savedEntryMethod = data?.entry?.method ?? toVisitMethod(data?.entry_choice?.method);
+  const entryNeeded = !isPreview && data?.entry_available && !entryReady && !data.cleaning_started && !data.report_preparing;
+  const paymentNote = data?.state === "confirmed" && !cardChoiceNeeded && !data.report_preparing &&
+    !data.charge_timer_blocked && !data.charge_timer_block_reason && (
+      <p className="my-3 rounded-xl bg-sage/30 px-3 py-2 text-left text-sm leading-relaxed text-sage-foreground">
+        <strong>No payment due now.</strong> Once we send your report, you’ll have 24 hours to approve payment or report a problem before automatic payment can start.
+      </p>
+    );
+  const pendingChange = canReschedule && data?.proposed_pending && data.proposed_date && (
+    <p className="mb-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-amber-950" role="status">
+      Requested change: <strong>{fmtDateUS(data.proposed_date)}</strong>. We’re checking availability.
+      <span className="mt-1 block text-sm">
+        {data.state === "confirmed" && b.confirmed_date
+          ? <>Current visit: <strong>{fmtDateUS(b.confirmed_date)}</strong>. This stays scheduled until we confirm the change.</>
+          : <>{b.confirmed_date && <>Previous date: <strong>{fmtDateUS(b.confirmed_date)}</strong>. </>}The new date isn’t booked yet. We’ll email you when it’s confirmed.</>}
+      </span>
+    </p>
+  );
+  // Today's date controls arrival help. Only a recorded start advances the journey.
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   // MB-29: a past date can never be confirmed (the server refuses it
   // later) — say so now instead of a generic error after the round trip.
@@ -1034,11 +1064,12 @@ const Visit = () => {
   // and the owner report show. A visit booked before the work scope
   // was stored has none, so the row is omitted.
   if (data?.rooms?.length) rows.push(["Rooms we'll clean", data.rooms.join(", ")]);
+  if (data?.visit_priority) rows.push(["Your priority", priorityNames[data.visit_priority]]);
   // The confirmed schedule is prominent above preparation, with no
   // duplicate date/window in the lower service and payment details.
   if (data?.state !== "confirmed") {
     if (b.confirmed_date) rows.push(["Visit date (confirmed)", fmtDateUS(b.confirmed_date)]);
-    else if (b.requested_date) rows.push([data?.state === "date_passed" ? "Requested date (already passed)" : "Requested date — not confirmed yet", fmtDateUS(b.requested_date)]);
+    else if (b.requested_date) rows.push([data?.state === "date_passed" ? "Requested date (already passed)" : "Requested date", fmtDateUS(b.requested_date)]);
     if (b.window) rows.push(["Arrival window (Atlanta time)", formatArrivalWindow(b.window)]);
   }
   if (b.first) rows.push(["This visit", priceWithFrequency(b.first, b.frequency)]);
@@ -1053,6 +1084,20 @@ const Visit = () => {
     rows.push(["Payment method", `${data.card_brand ? data.card_brand.replace(/\b\w/g, (c) => c.toUpperCase()) : "Card"} on file ••••${data.card_last4}`]);
   }
 
+  const bookingDetails = rows.length > 0 && (
+    <dl className={data?.state === "confirmed" ? "mt-3 space-y-2 border-t border-border pt-3" : "space-y-2"}>
+      {rows.map(([label, value]) => (
+        <div key={label} className={label === "This visit"
+          ? "flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2 text-base"
+          : "flex justify-between gap-3 text-sm"}>
+          <dt className="max-w-[48%] shrink-0 text-muted-foreground">{label}</dt>
+          <dd className={label === "This visit" ? "min-w-0 text-right text-xl font-bold text-sage-foreground" : "min-w-0 text-right font-semibold"}>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+
+  const emailGatehouse = <a className="underline font-semibold" href="mailto:hello@gatehousehomecleaning.com">email Gatehouse</a>;
   const cleanerProfile = data?.cleaner ? (
     <div className="flex items-center gap-4">
       <span className="relative w-16 h-16 rounded-full bg-sage flex items-center justify-center shrink-0 overflow-hidden">
@@ -1061,18 +1106,15 @@ const Visit = () => {
           <img src={data.cleaner.photo} alt="" className="absolute inset-0 w-16 h-16 rounded-full object-cover" onError={(e) => { e.currentTarget.style.display = "none"; }} />
         )}
       </span>
-      <div className="text-left">
-        <p className="text-sm uppercase tracking-wide text-muted-foreground">Your cleaner</p>
-        <p className="font-heading text-xl font-bold">{data.cleaner.name}</p>
-        {data.cleaner.phone && (
+      <div className="min-w-0 text-left">
+        <p className="text-sm uppercase tracking-wide text-muted-foreground">{data.cleaner.lead_name ? "Your cleaning team" : "Your cleaner"}</p>
+        <p className="font-heading text-xl font-bold break-words">{data.cleaner.name}</p>
+        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner and handles entry.</p>}
+        {!data.email_only && data.cleaner.phone && (
           <p className="text-sm">
-            <a className="underline" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.name}</a> · {data.cleaner.phone}
+            <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.lead_name || data.cleaner.name}</a> · {data.cleaner.phone}
           </p>
         )}
-        <p className="text-sm text-muted-foreground">
-          An independent cleaning professional matched to your home by Gatehouse. If your
-          cleaner ever changes, we tell you before the visit — never a surprise stranger.
-        </p>
       </div>
     </div>
   ) : null;
@@ -1085,17 +1127,7 @@ const Visit = () => {
         description="Check your visit status and your cleaner, and reschedule or cancel your date without filling out the form again."
         noindex
       />
-      <div className="container max-w-2xl py-12 pb-24 md:pb-12">
-        {/* MB-31: a small Refresh, reusing load() — the client waits on
-            the owner's confirmation and should not have to reload the
-            page (or leave the tab) to see it. */}
-        {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
-          <div className="flex justify-end mb-2">
-            <Button variant="outline" size="sm" onClick={() => void load()}>
-              <RefreshCw className="w-4 h-4 mr-1" /> Refresh
-            </Button>
-          </div>
-        )}
+      <div className="container max-w-2xl pt-5 pb-10 [overflow-wrap:anywhere]">
         {!loading && data?.preview === true && (
           <div className="mb-6 rounded-xl border border-amber-300 bg-amber-50 p-4 text-left" role="status">
             <p className="font-semibold">Preview — actions are disabled</p>
@@ -1137,18 +1169,26 @@ const Visit = () => {
 
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
-            <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4 text-center">
-              {STATE_HEADLINE[data.state] ?? "Your visit"}
-            </h1>
-            {data.state === "confirmed" && (
-              <section aria-label="Confirmed visit details" className="rounded-xl border border-border bg-card p-5 mb-6 text-left">
-                <dl className="grid gap-3 sm:grid-cols-2 mb-4">
+              <Button variant="ghost" size="sm" className="float-right ml-2 min-h-11 px-2" onClick={() => void load()}>
+                <RefreshCw aria-hidden="true" className="mr-1 h-4 w-4" /> Refresh
+              </Button>
+              <h1 className="mb-3 min-h-11 pt-1 text-left font-heading text-3xl font-bold text-sage-foreground md:text-4xl" aria-live="polite">
+                {data.cleaning_started ? "Cleaning in progress" : data.report_preparing && data.state !== "issue_open" ? "Your report is being prepared"
+                  : pendingChange && ["date_passed", "date_declined"].includes(data.state) ? "New date requested"
+                  : STATE_HEADLINE[data.state] ?? "Your visit"}
+              </h1>
+            {refreshFailed && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Couldn't refresh your visit — showing the last loaded version. Try again in a moment.</p>}
+            {pendingChange}
+            {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, {data.email_only ? emailGatehouse : <a className="underline" href="tel:+17705258599">call Gatehouse</a>}.</p>}
+        {data.state === "confirmed" && (
+              <section aria-label="Confirmed visit details" className="mb-3 rounded-2xl border border-border bg-card p-3 text-left sm:p-5">
+                <dl className="mb-3 grid gap-2 border-b border-border pb-3 min-[430px]:grid-cols-2">
                   <div>
-                    <dt className="text-sm text-muted-foreground">Visit date (confirmed)</dt>
+                    <dt className="flex items-center gap-1.5 text-sm text-muted-foreground"><CalendarDays aria-hidden="true" size={16} className="shrink-0" />Visit date (confirmed)</dt>
                     <dd className="font-heading text-xl font-bold">{b.confirmed_date ? fmtDateUS(b.confirmed_date) : "To be confirmed"}</dd>
                   </div>
                   <div>
-                    <dt className="text-sm text-muted-foreground">Arrival window (Atlanta time)</dt>
+                    <dt className="flex items-center gap-1.5 text-sm text-muted-foreground"><Clock3 aria-hidden="true" size={16} className="shrink-0" />Arrival window (Atlanta time)</dt>
                     <dd className="font-heading text-xl font-bold">{formatArrivalWindow(b.window)}</dd>
                   </div>
                 </dl>
@@ -1157,6 +1197,22 @@ const Visit = () => {
                     <p className="font-semibold">Cleaner assignment pending</p>
                     <p className="text-sm text-foreground">We’ll email you when your cleaner is assigned. If your visit is approaching and no cleaner is shown here, <a className="underline" href="mailto:hello@gatehousehomecleaning.com">contact Gatehouse</a>.</p>
                   </div>
+                )}
+                {data.email_only && !data.cleaning_started && !data.report_preparing && (
+                  <p role="status" className="mt-3 rounded-xl bg-sage/30 p-3">
+                    {data.email_access_confirmed ? <strong>Entry confirmed by email.</strong> : <>
+                      <strong>Confirm entry by email on your visit day.</strong> Reply to your confirmation or {emailGatehouse} before your cleaning team leaves for your home. Without confirmation, we’ll cancel at no charge. Keep entry codes on this private page.
+                    </>}
+                  </p>
+                )}
+                {bookingDetails}
+                {!entryNeeded && paymentNote}
+                {!isPreview && !data.cleaning_started && !data.report_preparing && isCleaningDay && (
+                  <details className="mt-2 border-t border-border">
+                    <summary className="cursor-pointer py-3 font-semibold">Cleaner hasn’t arrived?</summary>
+                    <p>If the arrival window has passed, {data.email_only ? emailGatehouse : "call us"} before cancelling. We’ll check with your cleaner. If they can’t come, we’ll offer a new date or cancel at no charge.</p>
+                    {!data.email_only && <a className="inline-flex min-h-11 items-center py-2 font-semibold underline" href="tel:+17705258599">Call Gatehouse (770) 525-8599</a>}
+                  </details>
                 )}
               </section>
             )}
@@ -1179,37 +1235,37 @@ const Visit = () => {
                 {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
               </div>
             )}
-            {!isPreview && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
-              <section className="rounded-xl border border-border bg-card p-4 mb-6 text-left" aria-labelledby="visit-entry-heading">
-                <h2 id="visit-entry-heading" className="font-heading text-lg font-bold">Home entry</h2>
+            {!isPreview && data.locked_on && (
+              <p role="status" className="mb-5 rounded-xl bg-sage p-4 text-sage-foreground">
+                Your cleaner confirmed they locked up and left your home on {fmtDateUS(data.locked_on)}.
+              </p>
+            )}
+            {!isPreview && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
+              <section className={entryReady ? "mb-4 rounded-2xl border border-border bg-card p-4 text-left" : "mb-4 rounded-2xl border border-primary/40 bg-card p-4 text-left"} aria-labelledby="visit-entry-heading">
+                <h2 id="visit-entry-heading" className="flex items-center gap-2 font-heading text-lg font-bold">
+                  {entryReady && <CheckCircle2 size={19} className="text-sage-foreground" aria-hidden="true" />}Home entry
+                </h2>
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
-                  {entryReady ? "Entry instructions saved."
-                    : data.entry?.method === "arrange" ? "Entry preference saved. Add any details your cleaner still needs."
+                  {entryReady ? <><span className="font-semibold text-sage-foreground">Entry instructions saved.</span>{" "}
+                    {savedEntryMethod === "home" ? "You’ll be home to let your cleaner in."
+                      : savedEntryMethod === "someone" ? "Someone will meet your cleaner." : null}</>
+                    : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
-                <div className="mt-4">
-                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
-                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Optional. Share a note with your assigned cleaner and Gatehouse. Keep codes out of this note; use encrypted Entry details under entry settings.</p>
-                  <textarea
-                    id="v-entry-note" value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
-                    aria-describedby="v-entry-note-help"
-                    className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
-                    placeholder="e.g. The dog will be in the yard. Please clean the office last."
-                  />
-                  <Button variant="outline" disabled={busy} onClick={() => {
-                    setNoteSaved(false);
-                    void post({ action: "update_access", notes: entryNote }).then((ok) => setNoteSaved(ok));
-                  }}>Save note</Button>
-                  {noteSaved && <p className="mt-2 text-sm text-sage-foreground" role="status">Your note is saved for this visit.</p>}
-                </div>
+                {!entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
+                  <p className="mt-2">Will the home be empty? You can request a lock-up confirmation in your entry instructions.</p>}
+                {data.lockup_requested && !entryEditorOpen &&
+                  <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email.</p>}
                 <Button
-                  ref={entryToggleRef} className="mt-3 min-h-[44px]" variant={entryReady ? "outline" : "hero"}
+                  ref={entryToggleRef} className="mt-3 w-full min-h-12 sm:w-auto" variant={entryReady ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
                   onClick={() => setEntryEditorOpen((open) => !open)}
                 >
                   {entryEditorOpen ? "Hide entry settings" : entryReady ? "Edit entry instructions" : "Add entry instructions"}
                 </Button>
+                {!data.email_only && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
+                {data.email_only && data.state === "issue_open" && data.entry_date && <p className="mt-2">Please {emailGatehouse} to confirm entry before your re-clean.</p>}
                 <div id="visit-entry-editor" hidden={!entryEditorOpen} className="mt-4">
                 <h3 className="font-semibold mb-3">How would you like to arrange entry?</h3>
                 {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
@@ -1227,7 +1283,7 @@ const Visit = () => {
                     { key: "arrange", label: "I’ll arrange entry before the visit." },
                   ].map((o) => (
                     <label key={o.key} className="flex min-h-[44px] items-center gap-2 text-sm">
-                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} onChange={() => { setEntryMethod(o.key); setEntrySaved(false); }} className="h-5 w-5" />
+                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} disabled={busy} onChange={() => { if (o.key !== "arrange" && entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return; if (o.key !== "arrange") setEntrySecret(""); setEntryMethod(o.key); if (o.key !== "arrange") setLockupDate(null); setEntrySaved(false); }} className="h-5 w-5" />
                       {o.label}
                     </label>
                   ))}
@@ -1237,9 +1293,17 @@ const Visit = () => {
                 )}
                 {entryMethod === "arrange" && (
                   <>
+                    {data.entry_date && (
+                      <label className="mb-3 flex min-h-12 items-start gap-3 rounded-xl border p-3">
+                        <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" disabled={busy}
+                          checked={lockupDate === data.entry_date}
+                          onChange={e => { setLockupDate(e.target.checked ? data.entry_date ?? null : null); setEntrySaved(false); }} />
+                        <span>No one will be home. Please lock up and confirm in my report email.</span>
+                      </label>
+                    )}
                     <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (optional — you can add these later)</label>
                     <input
-                      id="v-entry-secret" value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
+                      id="v-entry-secret" disabled={busy} value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
                       className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
                       placeholder="e.g. Temporary guest code, lockbox location"
                     />
@@ -1251,28 +1315,26 @@ const Visit = () => {
                     variant="hero" disabled={busy || !entryMethod}
                     onClick={() => {
                       setEntrySaved(false);
-                      void post({ action: "save_entry", method: entryMethod, note: entryNote, secret: entryMethod === "arrange" ? entrySecret : "", secret_action: entryMethod === "arrange" ? (entrySecret ? "replace" : "keep") : undefined }).then((ok) => { setEntrySaved(ok); if (ok) { setEntrySecret(""); setEntryEditorOpen(false); entryToggleRef.current?.focus(); } });
+                      const arrange = entryMethod === "arrange";
+                      const details = arrange && entrySecret.trim() ? entrySecret : "";
+                      void post({ action: "save_entry", method: entryMethod, lockup_on: arrange ? lockupDate ?? undefined : undefined, note: entryNote, secret: details, secret_action: arrange ? (details ? "replace" : "keep") : undefined }).then((ok) => {
+                        if (!ok) return;
+                        setEntrySaved(true);
+                        setEntrySecret("");
+                        setEntryEditorOpen(false);
+                        entryToggleRef.current?.focus();
+                      });
                     }}
                   >
-                    {entryMethod === "arrange" ? "Add entry details" : "Save entry choice"}
+                    {entryMethod !== "arrange" ? "Save entry choice" : entrySecret.trim() ? "Save entry details" : data.entry?.has_secret ? "Keep saved details" : "Add later"}
                   </Button>
-                  {entryMethod === "arrange" && (
-                    <Button
-                      variant="outline" disabled={busy}
-                      onClick={() => {
-                        setEntrySaved(false);
-                        void post({ action: "save_entry", method: "arrange", note: entryNote, secret: "", secret_action: "keep" }).then((ok) => { setEntrySaved(ok); setEntrySecret(""); });
-                      }}
-                    >
-                      Add later
-                    </Button>
-                  )}
                   {data.entry?.method && (
                     <Button
                       variant="outline" disabled={busy}
                       onClick={() => {
                         setEntrySaved(false);
-                        void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
+                        if (entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return;
+                      void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
                       }}
                     >
                       Remove entry arrangement
@@ -1282,6 +1344,7 @@ const Visit = () => {
                     variant="outline" disabled={busy}
                     onClick={() => {
                       setEntrySaved(false);
+                      if (entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return;
                       void post({ action: "set_entry_choice", method: "decide_later" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
                     }}
                   >
@@ -1291,46 +1354,43 @@ const Visit = () => {
                 {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
                 <details className="mt-3 text-sm text-muted-foreground">
                   <summary className="cursor-pointer font-medium">Who can see entry details?</summary>
-                  <p className="mt-2">Entry details are encrypted and available only to your assigned cleaner and the Gatehouse owner to coordinate this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
+                  <p className="mt-2">Entry details are encrypted and available only to your {data.cleaner?.lead_name ? "lead cleaner" : "assigned cleaner"} and the Gatehouse owner to coordinate this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
                   <p className="mt-2">If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.</p>
                 </details>
                 </div>
                 {entrySaved && entryEditorOpen && <p className="mt-3 text-sm text-sage-foreground" role="status">Entry preference saved.</p>}
+                <details className="mt-3 border-t border-border">
+                  <summary className="cursor-pointer pt-3 pb-2 font-medium">{entryNote.trim() ? "Your note for the cleaner" : "Add a note for your cleaner"}</summary>
+                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
+                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Gatehouse and your cleaner can see this note. Put codes in encrypted Entry details only.</p>
+                  <textarea
+                    id="v-entry-note" value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
+                    aria-describedby="v-entry-note-help"
+                    className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
+                    placeholder="e.g. The dog will be in the yard. Please clean the office last."
+                  />
+                  <Button variant="outline" disabled={busy} onClick={() => {
+                    setNoteSaved(false);
+                    void post({ action: "update_access", notes: entryNote }).then((ok) => setNoteSaved(ok));
+                  }}>Save note</Button>
+                  {noteSaved && <p className="mt-2 text-sm text-sage-foreground" role="status">Your note is saved for this visit.</p>}
+                </details>
               </section>
             )}
-            {data.state !== "cancelled" && (
-              <JourneySteps
-                current={
-                  // A paid visit is finished — every step is done, none is
-                  // current. (current past the last index marks all done.)
-                  ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
-                  : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed"].includes(data.state) ? 0
-                  : data.state === "confirmed" && isCleaningDay ? 2
-                  : ["confirmed", "date_declined"].includes(data.state) ? 1
-                  : data.report_preparing ? 3
-                  : 4
-                }
-              />
-            )}
-
+            {entryNeeded && paymentNote}
             {data.state === "card_needed" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 We have your request. Nothing is booked or charged yet — the next step is saving
                 your card ($0 today). {PENDING_VISIT_EMAIL}
               </p>
             )}
-            {data.state === "date_passed" && (
+            {!scheduleLocked && data.state === "date_passed" && (!pendingChange || b.confirmed_date) && (
               <p className="text-lg text-foreground mb-6 text-center">
-                The date for this visit has already passed, so nothing is booked for that day and
-                no card is needed. Pick a new date below or review your cancellation options.
-                If you have any questions, email us and we&apos;ll reply within one business day.
-              </p>
-            )}
-            {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
-              <p className="text-lg text-foreground mb-6 text-center">
-                Your requested date is{" "}
-                <strong>not confirmed yet</strong>. {pendingVisitUpdate(data.confirm_by)}
-                If it doesn&apos;t work, we&apos;ll offer alternatives here — no forms to refill.
+                {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, {data.email_only ? emailGatehouse : <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a>} before choosing a new date or cancelling.</> : <>
+                  The date for this visit has already passed, so nothing is booked for that day and
+                  no card is needed. Pick a new date below or review your cancellation options.
+                  If you have any questions, email us and we&apos;ll reply within one business day.
+                </>}
               </p>
             )}
             {data.state === "card_failed" && (
@@ -1339,18 +1399,11 @@ const Visit = () => {
                 request details are kept.
               </p>
             )}
-            {data.state === "date_declined" && (
+            {!scheduleLocked && !pendingChange && data.state === "date_declined" && (
               <p className="text-lg text-foreground mb-6 text-center">
                 The date you picked doesn&apos;t work on our side. Pick one of the alternatives, or
                 suggest your own — your request and your saved card stay exactly as they are, and
                 nothing is charged.
-              </p>
-            )}
-            {data.state === "payment_unknown" && (
-              <p className="text-lg text-foreground mb-6 text-center">
-                We couldn&apos;t confirm whether your payment went through — your visit isn&apos;t
-                shown as approved or paid. Try again in the report section below: checking first
-                makes sure you won&apos;t be charged twice.
               </p>
             )}
             {data.state === "cancelled" && (
@@ -1364,8 +1417,9 @@ const Visit = () => {
               </p>
             )}
             {data.state === "awaiting_confirmation" && !cardChoiceNeeded && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
+              <div className="rounded-xl bg-sage/50 p-4 mb-3 text-left">
                 <p className="text-foreground font-semibold mb-1">Next step is ours.</p>
+                <p className="mb-2">{pendingVisitUpdate(data.confirm_by)}</p>
                 <p className="text-sm text-muted-foreground">
                   Your card is saved — $0 charged today.
                 </p>
@@ -1377,12 +1431,11 @@ const Visit = () => {
                 )}
               </div>
             )}
-            {data.report_preparing && data.state !== "report_sent" && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <p className="text-foreground font-semibold mb-1">Your cleaning is complete.</p>
+            {data.report_preparing && !["issue_open", "report_sent", "cancelled", "waived", "paid", "refunded"].includes(data.state) && (
+              <div ref={focusReport} id="report" className="scroll-mt-28 rounded-xl border border-border bg-card p-4 mb-6 text-left">
+                <p className="text-foreground font-semibold mb-1">We received your cleaner’s report.</p>
                 <p className="text-sm text-muted-foreground">
-                  We&apos;re preparing your photo report. Your review period has not started —
-                  it begins only when the report reaches you.
+                  We’ll email you when it’s ready. Your 24-hour review period starts when we send your report. No action is needed now.
                 </p>
               </div>
             )}
@@ -1396,95 +1449,21 @@ const Visit = () => {
 
             {(data.state === "report_sent" || data.state === "issue_open" || data.state === "approved" || data.state === "paid" || data.state === "payment_issue" || data.state === "payment_unknown" || data.state === "waived" || data.state === "refunded") && (
               <section ref={focusReport} id="report" className="scroll-mt-28">
-                <ReportSection bt={bt} refreshVersion={refreshVersion} visitState={data.state} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
+                <ReportSection bt={bt} visitPreview={isPreview} emailOnly={data.email_only} refreshVersion={refreshVersion} cleanerName={data.cleaner?.name ?? null} cleanerPhoto={data.cleaner?.photo ?? null} visitDate={b.confirmed_date || b.requested_date} visitWindow={b.window} cardLabel={cardLabel} onChanged={() => void load(false)} />
               </section>
             )}
 
 
-            {rows.length > 0 && !["report_sent", "issue_open", "approved", "paid", "payment_issue", "payment_unknown", "waived", "refunded"].includes(data.state) && (
-              <div className="rounded-xl border border-border bg-card p-4 text-left mb-6">
-                <dl className="space-y-1.5">
-                  {rows.map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-4 text-sm">
-                      <dt className="text-muted-foreground">{k}</dt>
-                      <dd className="font-semibold text-right">{v}</dd>
-                    </div>
-                  ))}
-                </dl>
+            {rows.length > 0 && !["confirmed", "report_sent", "issue_open", "approved", "paid", "payment_issue", "payment_unknown", "waived", "refunded"].includes(data.state) && (
+              <div className="rounded-xl border border-border bg-card p-4 text-left mb-4">
+                {bookingDetails}
               </div>
             )}
 
 
             {data.cleaner && data.state === "awaiting_confirmation" && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6">
+              <div className="mb-4">
                 {cleanerProfile}
-              </div>
-            )}
-
-            {(data.state !== "report_sent" && data.state !== "issue_open" && data.state !== "approved" && data.state !== "paid" && data.state !== "payment_issue" && data.state !== "payment_unknown" && data.state !== "waived" && data.state !== "refunded") && (
-              <section ref={focusReport} id="report" className="scroll-mt-28 rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-2">Cleaning report</h2>
-                <p className="text-sm text-foreground">Your photos and checklist will appear here after your cleaning.</p>
-              </section>
-            )}
-
-            {(data.state === "confirmed" || data.state === "awaiting_confirmation") && (
-              <details className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <summary className="cursor-pointer font-semibold">Before your visit</summary>
-                <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-foreground">
-                  <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
-                  <li>Secure pets, or add a note in Home entry about where they&apos;ll be.</li>
-                  <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
-                  <li>If anything about the arrival changes, we email you the same day.</li>
-                </ul>
-                <p className="text-sm text-muted-foreground mt-3">
-                  If entry fails, we re-check your instructions, contact you and wait before we count the visit as missed.
-                  You can meet your cleaner in person — no code needed.
-                </p>
-              </details>
-            )}
-
-            {manageable && (data.state !== "confirmed" || !data.entry_available) && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">Entry</h2>
-                {data.state === "confirmed" ? (
-                  <p className="text-sm text-foreground">You&apos;ll arrange entry here once your cleaner is assigned. You don&apos;t need to share any entry details before then.</p>
-                ) : (
-                  <p className="text-sm text-foreground">You will arrange entry here after your visit is confirmed and your cleaner is assigned. You don&apos;t need to share any entry details before then.</p>
-                )}
-                {data.entry_choice?.method === "decide_later" && (
-                  <p className="mt-2 text-sm text-foreground">You chose to decide later — we will email you to help arrange entry before your visit.</p>
-                )}
-              </div>
-            )}
-            {manageable && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">
-                  <CalendarClock className="inline w-5 h-5 mr-1 -mt-1" aria-hidden="true" />
-                  Rooms you&apos;d rather we skip in photos
-                </h2>
-                <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">
-                  Rooms you&apos;d rather we skip in photos (optional) — e.g. kids&apos; bedrooms.
-                </label>
-                <input
-                  id="v-zones"
-                  value={zones}
-                  onChange={(e) => setZones(e.target.value)}
-                  maxLength={200}
-                  className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
-                  placeholder="e.g. Home office, nursery"
-                />
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => {
-                    setAccessSaved(false);
-                    void post({ action: "update_access", no_photo_zones: zones }).then((ok) => setAccessSaved(ok));
-                  }}
-                >
-                  Save
-                </Button>
-                {accessSaved && <span className="ml-3 text-sm text-sage-foreground">Saved.</span>}
               </div>
             )}
 
@@ -1502,45 +1481,117 @@ const Visit = () => {
                     </div>
                   </div>
                 )}
-                <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                  <h2 className="font-heading text-lg font-bold mb-3">Need a different date?</h2>
+                <details className="border-t border-border pb-1 text-left open:rounded-xl open:border open:bg-card open:px-4 open:mb-4" open={(!pendingChange && (data.state === "date_passed" || data.state === "date_declined")) || window.location.hash === "#choose-date"}>
+                  <summary className="cursor-pointer font-semibold py-3">Need a different date?</summary>
                   <div className="flex flex-col sm:flex-row gap-3">
                     <input
                       type="date"
                       value={proposed}
                       min={tomorrowET}
                       onChange={(e) => setProposed(e.target.value)}
-                      className="rounded-xl border border-border bg-background p-3 text-sm"
+                      className="w-full min-w-0 rounded-xl border border-border bg-background p-3 text-base sm:flex-1"
                       aria-label="Propose a new date"
                     />
                     <Button variant="outline" disabled={busy || !proposed} onClick={() => requestProposedDate()}>
                       Request this date
                     </Button>
                   </div>
-                  <p className="text-xs text-muted-foreground mt-2">
+                  <p className="text-base text-muted-foreground mt-2 mb-4">
                     {data.state === "date_passed"
                       ? "Your old date has already passed — pick any future date and we'll confirm it within one business day."
                       : "We confirm or offer the closest alternative within one business day. Your old date stays until the new one is confirmed."}
                   </p>
-                  {data.proposed_pending && data.proposed_date && (
-                    <p className="text-sm mt-3" role="status">
-                      You asked for <strong>{fmtDateUS(data.proposed_date)}</strong> — we&apos;re checking it.
-                      {b.confirmed_date ? <> Your confirmed date {fmtDateUS(b.confirmed_date)} stays until the new one is confirmed.</> : " Your request stays as it is until the new date is confirmed."}
-                    </p>
-                  )}
-                </div>
+                </details>
               </section>
             )}
 
+            {!data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.state === "awaiting_confirmation") && (
+              <details className="border-t border-border pb-1 text-left">
+                <summary className="cursor-pointer py-3 font-semibold">Before your visit</summary>
+                <ul className="mt-3 list-disc pl-5 space-y-1 text-sm text-foreground">
+                  <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
+                  <li>Secure pets, or add a note in Home entry about where they&apos;ll be.</li>
+                  <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
+                  <li>If anything about the arrival changes, we email you the same day.</li>
+                </ul>
+                <p className="text-sm text-muted-foreground mt-3">
+                  {data.email_only ? <>
+                    {data.state === "awaiting_confirmation" && "Once booked, confirm entry by email on your visit day before the team leaves for your home. "}
+                    If the team can’t get in, we’ll email you. The team may leave if you don’t reply within {ENTRY_WAIT} of that email.
+                  </> : <>{ENTRY_REMINDER} {(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}</>}
+                </p>
+              </details>
+            )}
+
+            {manageable && (data.state !== "confirmed" || !data.entry_available) && (
+              <details open={data.entry_choice?.method === "decide_later"} className="border-t border-border pb-1 text-left">
+                <summary className="cursor-pointer py-3 font-semibold">Entry</summary>
+                {data.state === "confirmed" ? (
+                  <p className="text-sm text-foreground">You&apos;ll arrange entry here once your cleaner is assigned. You don&apos;t need to share any entry details before then.</p>
+                ) : (
+                  <p className="text-sm text-foreground">You will arrange entry here after your visit is confirmed and your cleaner is assigned. You don&apos;t need to share any entry details before then.</p>
+                )}
+                {data.entry_choice?.method === "decide_later" && (
+                  <p className="mt-2 text-sm text-foreground">You chose to decide later — we will email you to help arrange entry before your visit.</p>
+                )}
+              </details>
+            )}
+            {manageable && (
+              <details className="border-t border-border pb-1 text-left">
+                <summary className="cursor-pointer font-semibold py-3">Photo preferences</summary>
+                <fieldset disabled={busy} className="mb-2">
+                  <legend className="font-semibold">Which rooms should we leave out of photos?</legend>
+                  <p className="text-sm">We’ll still clean them. Confirm room numbers with your cleaner before the visit.</p>
+                  {photoRooms.map(name => (
+                    <label key={name} className="flex min-h-11 items-center gap-3">
+                      <input type="checkbox" className="h-5 w-5" checked={zoneParts(zones).includes(name)}
+                        onChange={event => changeZones((event.target.checked ? [...zoneParts(zones), name] : zoneParts(zones).filter(value => value !== name)).join(", "))} />
+                      {name}
+                    </label>
+                  ))}
+                  <button type="button" className="min-h-11 font-semibold underline" onClick={() => changeZones("No photos")}>Skip all photos</button>
+                </fieldset>
+                <label htmlFor="v-zones" className="block text-sm font-medium mb-1.5">Rooms you’d like us to skip in photos (separate with commas)</label>
+                <input
+                  id="v-zones"
+                  value={zones}
+                  disabled={busy}
+                  onChange={(e) => changeZones(e.target.value)}
+                  maxLength={200}
+                  className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
+                  placeholder="e.g. Bedroom 2"
+                />
+                {zones.trim() && <p role="status" className="mb-3 text-sm">
+                  {unrecognizedZone(zones, photoRooms) || !photoRooms.length
+                    ? "We can’t match every name. We’ll skip all photos for privacy. Clear the field and choose specific rooms to narrow this down."
+                    : "No photos in: " + excluded.join(", ") + "."}
+                </p>}
+                {zones.length > 200 && <p role="alert">This list is too long. Shorten it or choose Skip all photos.</p>}
+                <Button
+                  variant="outline"
+                  disabled={busy || zones.length > 200}
+                  onClick={() => {
+                    setAccessSaved(false);
+                    void post({ action: "update_access", no_photo_zones: zones }).then((ok) => setAccessSaved(ok));
+                  }}
+                >
+                  Save
+                </Button>
+                {accessSaved && <span className="ml-3 text-sm text-sage-foreground">Saved.</span>}
+              </details>
+            )}
+
             {canCancel && (
-              <div className="rounded-xl border border-border bg-card p-4 mb-6 text-left">
-                <h2 className="font-heading text-lg font-bold mb-3">Cancel</h2>
+              <div className="mb-2 border-t border-border pt-1 text-left">
                 {reviewedCancelFee === null ? (
-                  <Button variant="outline" disabled={busy} onClick={() => { setReviewedCancelFee(fee); setError(""); }}>
+                  <Button variant="link" className="px-1" disabled={busy} onClick={() => { setReviewedCancelFee(fee); setError(""); }}>
                     Cancel options…
                   </Button>
                 ) : (
                   <div>
+                    {reviewedCancelFee > 0 && data.state === "confirmed" && !data.report_preparing && (
+                      <p className="mb-3">Cleaner can’t come? {data.email_only ? <>Please {emailGatehouse}</> : <a className="font-semibold underline" href="tel:+17705258599">Call Gatehouse at (770) 525-8599</a>} so we can reschedule or cancel at no charge.</p>
+                    )}
                     <div className="space-y-2 mb-3 text-sm">
                       <label className="flex gap-2 items-start">
                         <input type="radio" name="scope" checked={cancelScope === "once"} onChange={() => setCancelScope("once")} className="mt-1" />
@@ -1571,16 +1622,27 @@ const Visit = () => {
               </div>
             )}
 
+            {canReschedule && !data.report_preparing && (
+              <section ref={focusReport} id="report" className="scroll-mt-28 border-t border-border py-3 text-left">
+                <h2 className="font-semibold">Cleaning report</h2>
+                <p className="text-base text-muted-foreground">Your photos and checklist will appear here after your cleaning.</p>
+              </section>
+            )}
             {error && <p className="text-sm text-destructive mb-4 text-center" role="alert">{error}</p>}
-
-            {/* C: the "Questions about your visit? Email hello@…" line
-                is gone — the same address already sits in the page
-                footer, so it duplicated it. */}
-            {data.state === "confirmed" && (
-              <p className="text-center mt-4">
-                <CheckCircle className="inline w-4 h-4 text-sage-foreground mr-1" aria-hidden="true" />
-                <span className="text-sm">You&apos;re all set. See you soon.</span>
-              </p>
+            {data.state !== "cancelled" && (
+              <details className="mt-3 border-t border-border text-left">
+                <summary className="py-3 cursor-pointer font-medium">Visit progress</summary>
+              <JourneySteps
+                current={
+                  ["paid", "waived", "refunded"].includes(data.state) ? STEPS_DONE
+                  : data.report_preparing ? 3
+                  : data.cleaning_started ? 2
+                  : ["card_needed", "card_failed", "awaiting_confirmation", "date_passed", "date_declined"].includes(data.state) ? 0
+                  : data.state === "confirmed" ? 1
+                  : 4
+                }
+              />
+              </details>
             )}
           </div>
         )}

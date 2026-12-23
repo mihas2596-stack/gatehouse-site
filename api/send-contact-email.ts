@@ -1,4 +1,6 @@
-import { RECLEAN_TERMS_VERSION } from "../src/config/reclean.js";
+import { addAgreedRooms, readInvitation, promoMatches, quotePreview } from "./_invitation.js";
+import { bookingPriority, visitPriorities } from "./_visit_priority.js";
+import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
@@ -7,7 +9,7 @@ import { z } from "zod";
 import { buildWorkRooms } from "./_work_scope.js";
 import { dbConfigured, dbSelect, dbSelectStrict, dbInsert, dbDelete, logEvent, logEventStrict } from "./_db.js";
 import { ownerNotificationEmail, ownerPanelUrl, ownerRequestEmailBody } from "./_owner_email.js";
-import { emailDate, emailArrivalWindow, emailDocument, paymentEmailCopy } from "./_email_copy.js";
+import { emailDate, emailArrivalWindow, emailDocument, paymentEmailCopy, paymentReviewCopy } from "./_email_copy.js";
 import { createHmac, timingSafeEqual, randomUUID, createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
 
 type BookingPayload = {
@@ -249,7 +251,7 @@ export function bidFromRequestId(requestId: string): string {
 export const NATURAL_DEDUP_WINDOW_MS = 60 * 60 * 1000;
 
 export type VisitDedupRow = {
-  checklist?: { contact_receipt?: string } | null;
+  checklist?: { email_only?: boolean; contact_receipt?: string } | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -501,6 +503,8 @@ const ContactSchema = z.object({
   // rejects non-canonical forms the old contract accepted, which
   // broke idempotency for retried submissions (P1-3).
   request_id: z.guid().optional(),
+  invite: z.string().min(1).max(1600).optional(),
+  promo_code: z.string().max(32).optional(),
   website: z.string().max(300).optional(),
   name: z.string().trim().min(1).max(255),
   phone: z.string().max(50).optional().or(z.literal("")),
@@ -535,6 +539,7 @@ const ContactSchema = z.object({
   // never trusts the browser-sent price for the signed booking token.
   frequency: z.enum(["every2weeks", "onetime"]).optional(),
   service_key: z.enum(["standard", "deep", "moveinout"]).optional(),
+  visit_priority: z.enum(visitPriorities).optional(),
   cleaned_recently: z.boolean().optional(),
   addons: z.object({
     insideOven: z.boolean().optional(),
@@ -551,7 +556,7 @@ const ContactSchema = z.object({
   }).optional(),
   source: z.enum(["quote", "contact"]).default("contact"),
   terms_consent: z.boolean().optional(),
-  terms_version: z.literal(RECLEAN_TERMS_VERSION).optional(),
+  terms_version: z.enum(RECLEAN_TERMS_VERSIONS).optional(),
   reviewed_price_cents: z.number().int().nonnegative().optional(),
   photo_consent: z.boolean().optional(),
   sms_consent: z.boolean().optional(),
@@ -712,6 +717,13 @@ export default async function handler(req: Req, res: Res) {
       logErr("parse", "empty or non-object body");
       return json(400, { ok: false, errors: { form: "The request could not be read. Please try again." } });
     }
+    if ("action" in body && body.action === "preview_invite") {
+      const preview = body as Record<string, unknown>;
+      const offer = readInvitation(preview.invite);
+      const safe = offer && quotePreview(offer, preview.promo_code);
+      res.setHeader("Cache-Control", "private, no-store");
+      return safe ? json(200, {ok:true, quote:safe}) : json(400, {ok:false,error:"invalid_invitation"});
+    }
     log("parse", "ok");
 
     // Step: validate
@@ -723,6 +735,24 @@ export default async function handler(req: Req, res: Res) {
       }
       log("validate", { fields: Object.keys(errors) });
       return json(400, { ok: false, errors });
+    }
+    const d = parsed.data;
+    const invite = readInvitation(d.invite);
+    if (d.invite || d.promo_code) {
+      if (!invite || d.source !== "quote" || !promoMatches(invite, d.promo_code) || d.test_token ||
+          d.force_new_booking || d.phone?.trim() || d.sms_consent || d.sms_version || d.extra_zones?.trim() ||
+          d.service_key !== "deep" || d.frequency !== "onetime" || d.zip !== invite.zip ||
+          d.bedrooms !== String(invite.bedrooms) || d.full_baths !== String(invite.full_baths) ||
+          d.half_baths !== String(invite.half_baths) || (d.addons?.interiorWindows ?? 0) !== invite.windows ||
+          !!d.addons?.pets !== invite.pets || d.reviewed_price_cents !== (invite.promo_amount_cents ?? invite.amount_cents) ||
+          !d.terms_version || !dbConfigured()) {
+        return json(400,{ok:false,errors:{invite:"Check the invitation and promo code or ask Gatehouse for a new quote."}});
+      }
+      if (invite.email !== d.email?.trim().toLowerCase()) return json(400, {ok:false,errors:{email:"Use the email address that received this quote."}});
+      d.service = "Deep cleaning";
+      d.request_id = invite.id;
+      d.price = String(d.reviewed_price_cents / 100);
+      d.extra_zones = [invite.basement && "Finished basement", invite.laundry && "Laundry room", invite.garage && "Garage"].filter(Boolean).join(", ");
     }
     const activeQuoForm = parsed.data.sms_version === QUO_QUOTE_SMS.version &&
       (process.env.QUO_SMS_MODE === "live" ||
@@ -881,8 +911,12 @@ export default async function handler(req: Req, res: Res) {
           },
         });
       }
+      if (invite) {
+        if (!server || cutScale || testScale) return json(409,{ok:false,error:"invalid_invitation"});
+        server.first_total = server.recurring_total = (invite.promo_amount_cents ?? invite.amount_cents) / 100;
+      }
       needsCustomQuote = !server;
-      if (!needsCustomQuote && !parsed.data.phone?.trim()) {
+      if (!invite && !needsCustomQuote && !parsed.data.phone?.trim()) {
         return json(400, { ok: false, errors: { phone: "Enter a 10-digit US phone number." } });
       }
       if (needsCustomQuote && parsed.data.sms_consent) {
@@ -928,7 +962,7 @@ export default async function handler(req: Req, res: Res) {
         service: (service ?? "").trim() || undefined,
         date: (date ?? "").trim() || undefined,
         // A second visit is independent, but retries of that same intent share an ID.
-        bid: parsed.data.request_id
+        bid: invite ? bidFromRequestId("invite:" + invite.id) : parsed.data.request_id
           ? bidFromRequestId(forceNewBooking ? `second:${parsed.data.request_id}` : parsed.data.request_id)
           : undefined,
       });
@@ -971,7 +1005,8 @@ export default async function handler(req: Req, res: Res) {
           const fullBathsForRooms = fullBathsRaw !== ""
             ? fullBathsRaw
             : String(Math.max(0, Math.floor(parseFloat(bathrooms ?? "") - (parseFloat(parsed.data.half_baths ?? "") || 0) / 2)));
-          const rooms = buildWorkRooms({ bedrooms, fullBaths: fullBathsForRooms, halfBaths: parsed.data.half_baths, extraZones: extra_zones, deep: server?.first_service === "deep", addons: parsed.data.addons });
+          const rooms = buildWorkRooms({ bedrooms, fullBaths: fullBathsForRooms, halfBaths: parsed.data.half_baths, extraZones: invite ? undefined : extra_zones, deep: server?.first_service === "deep", addons: parsed.data.addons });
+          if (invite) addAgreedRooms(rooms, invite);
           // M6/N-upsert: insert-only, never merge. A retried or
           // concurrent submission reproduces the same booking id by
           // design — it must never regress a visit that has already
@@ -1045,7 +1080,7 @@ export default async function handler(req: Req, res: Res) {
               // stored in the row, Stripe metadata, or email.
               access_notes: null,
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
-              checklist: { rooms, ...(receipt ? { contact_receipt: receipt } : {}) },
+              checklist: { rooms, free_cancellation: true, ...(invite ? {email_only:true} : {}), ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
               is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
                 process.env.QUO_SMS_MODE === "pilot" && /^(sk|rk)_test_/.test(signingSecret)),
@@ -1100,6 +1135,10 @@ export default async function handler(req: Req, res: Res) {
           }
           if (!visitRow) return json(503, { ok: false, error: "booking_save_failed" });
           if (visitRow) {
+            if (invite && (!visitRow.checklist?.email_only || visitRow.visit_date !== naturalKey.date ||
+                (visitRow.window ?? "") !== naturalKey.window || visitRow.amount_cents !== naturalKey.amountCents || visitRow.address?.trim().toLowerCase() !== naturalKey.address ||
+                visitRow.client_email?.trim().toLowerCase() !== naturalKey.email || visitRow.status === "cancelled"))
+              return json(409,{ok:false,errors:{invite:"This quote was already used. Open your original visit email."}});
             visitRowId = visitRow.id;
             // Keep contact with this visit. Older versions only put the phone
             // in the owner email, so neither private portal could read it.
@@ -1135,6 +1174,7 @@ export default async function handler(req: Req, res: Res) {
                 frequency: requestFrequency,
                 first_service: server ? server.first_service : null,
                 ...(parsed.data.terms_version ? { terms_version: parsed.data.terms_version } : {}),
+                ...(invite ? { email_only:true, quoted_cents:invite.amount_cents, discount_cents:invite.amount_cents - (invite.promo_amount_cents ?? invite.amount_cents) } : {}),
                 first_total: server ? server.first_total : null,
                 recurring_total: server ? server.recurring_total : null,
               });
@@ -1349,7 +1389,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           return Number.isFinite(n) ? `$${n.toFixed(2)}` : `$${v}`;
         };
         const priceDisplay = serverFirst ? fmtUsd(serverFirst) : price ? fmtUsd(price) : "—";
-        const testNote = testScale ? "\nThis is a test booking at reduced test prices for an owner payment check.\n" : "";
+        const testNote = testScale ? "\nTest booking with reduced prices.\n" : "";
         // Equal first and recurring prices collapse into one line — "$189 for
         // the first visit, then $189 per visit" reads like a typo.
         const sameVisitPrice = !!serverRecurring && !!serverFirst && serverFirst === serverRecurring && !firstVisitDeep;
@@ -1392,37 +1432,38 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         }
         const received = new Date();
         const deadline = needsCustomQuote ? confirmDeadlineLabel(received) : pendingVisitDeadline(date, received, received);
-        const scopeNote = scope_review
-          ? "One note: we may check a couple of scope details with you before confirming. The quoted price above won't change unless you agree to a change."
+        const scopeNote = scope_review && !needsCustomQuote
+          ? "We may ask about the work first. Your price won’t change without your approval."
           : "";
         const hasPrice = !needsCustomQuote && Boolean(serverFirst || price);
-        const requestLines =
-          `Requested date: ${date ? emailDate(date) : "To be confirmed"}${time ? `\nArrival preference: ${emailArrivalWindow(time)}` : ""}\nService: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}\n${hasPrice
-            ? `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`
-            : "Price: we'll confirm the exact price together with your visit confirmation — nothing is charged until after your cleaning."}`;
-        const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: "Your visit" } : undefined;
+        const requestLines = [
+          date && `Requested date: ${emailDate(date)}`,
+          time && `Arrival preference: ${emailArrivalWindow(time)}`,
+          `Service: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}`,
+          invite?.promo_amount_cents && `Original quote: ${fmtUsd(String(invite.amount_cents / 100))}. Promo discount: ${fmtUsd(String((invite.amount_cents - invite.promo_amount_cents) / 100))}.`,
+          invite ? `Total for this one-time cleaning: ${priceDisplay}. We’ll arrange entry by email.` :
+          hasPrice && `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`,
+          !needsCustomQuote && !hasPrice && "We’ll confirm your price before booking.",
+        ].filter(Boolean).join("\n");
+        const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: cardOnFile ? "Choose a card" : "Save a card" } : undefined;
         const heading = needsCustomQuote ? "Custom quote requested" : "Cleaning request received";
         const nextStep = needsCustomQuote
-          ? "We’ll email you a custom price before you choose a card or confirm a visit. Nothing is charged today."
-          : cardOnFile
-          ? "Choose a card on Your visit. $0 today."
-          : "Save a card through Stripe on Your visit. $0 today.";
-        const payment = "After cleaning, approve the photo report to pay. If you don’t approve or report an issue within 24 hours, we’ll charge at the next scheduled billing time after that window. Choose \"Report an issue\" within 24 hours to stop automatic payment; closing the issue does not restart it.";
+          ? `We’ll email you about pricing by ${deadline}, before you choose a card. No action needed now.`
+          : action ? "Your visit is not confirmed yet. $0 due today."
+          : "Your visit is not confirmed yet. Reply to this email for help with your card.";
         const paragraphs = [
           nextStep,
           requestLines,
-          needsCustomQuote ? `We’ll contact you about your quote by ${deadline}.` : deadline
-            ? `If your card is ready, we’ll email you an update by ${deadline}. Your visit is not confirmed yet.`
-            : PENDING_VISIT_EMAIL,
+          !needsCustomQuote && (deadline ? `If your card is ready, we’ll email you an update by ${deadline}.` : PENDING_VISIT_EMAIL),
           scopeNote,
           testNote.trim(),
           deepPara.trim(),
-          payment,
-        ].filter(Boolean);
+          !needsCustomQuote && paymentReviewCopy,
+        ].filter((line): line is string => Boolean(line));
         const textBody = !isQuote
           ? `Hi ${firstName},\n\nThanks for your question. We’ll reply within one business day. This is a general inquiry, not a booking request.\n\nGatehouse Home Cleaning`
           : `Hi ${firstName},\n\n${heading}\n\n${nextStep}\n\n${action ? `${action.label}: ${action.url}\n\n` : ""}${paragraphs.slice(1).join("\n\n")}\n\nGatehouse Home Cleaning`;
-        const htmlBody = isQuote ? emailDocument({ firstName, heading, paragraphs, action }) : undefined;
+        const htmlBody = isQuote ? emailDocument({ firstName, heading, paragraphs, action, actionAfter: 1 }) : undefined;
 
         const auto = await sendEmail(RESEND_API_KEY, {
           from: FROM_AUTO,
