@@ -1109,7 +1109,7 @@ const Visit = () => {
       <div className="min-w-0 text-left">
         <p className="text-sm uppercase tracking-wide text-muted-foreground">{data.cleaner.lead_name ? "Your cleaning team" : "Your cleaner"}</p>
         <p className="font-heading text-xl font-bold break-words">{data.cleaner.name}</p>
-        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner and handles entry.</p>}
+        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner{data.email_only ? ". Gatehouse coordinates entry by email." : " and handles entry."}</p>}
         {!data.email_only && data.cleaner.phone && (
           <p className="text-sm">
             <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.lead_name || data.cleaner.name}</a> · {data.cleaner.phone}

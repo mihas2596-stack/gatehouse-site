@@ -30,7 +30,8 @@ describe("confirmed visit summary", () => {
     expect(within(summary).getByText("Confirm entry by email on your visit day.")).toBeVisible();
     expect(within(summary).getByRole("link", { name: "email Gatehouse" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
     expect(container.querySelector('a[href^="tel:"]')).toBeNull();
-    expect(container).not.toHaveTextContent(/will call|call or text|opted in to texts/i);
+    expect(summary).toHaveTextContent("Gatehouse coordinates entry by email.");
+    expect(container).not.toHaveTextContent(/handles entry|will call|call or text|opted in to texts/i);
     fireEvent.click(screen.getByText("Before your visit"));
     expect(screen.getByText(/reply within 15 minutes of that email/)).toBeVisible();
   });
@@ -45,6 +46,7 @@ describe("confirmed visit summary", () => {
   it("keeps regular visits on the phone flow, using only the lead's contact for a team", async () => {
     const { container } = open({ ...confirmed, cleaner: team });
     expect(await screen.findByRole("link", { name: "Call cleaner Taylor Morgan" })).toHaveAttribute("href", "tel:7705550111");
+    expect(container).toHaveTextContent("Taylor Morgan is your lead cleaner and handles entry.");
     expect(container).toHaveTextContent("Your cleaner will call");
     expect(container).not.toHaveTextContent("Confirm entry by email");
   });
