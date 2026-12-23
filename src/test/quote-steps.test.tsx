@@ -99,7 +99,7 @@ describe("quote steps", () => {
   it("step 1 prices Standard immediately after an eligible ZIP", () => {
     openQuote();
     expect(screen.getByRole("heading", { name: "See your cleaning price" })).toBeInTheDocument();
-    expect(screen.getByText("No email or card needed to see your price.")).toBeInTheDocument();
+    expect(screen.getByText("No email or card needed to get started.")).toBeInTheDocument();
     expect(screen.queryByText("$219")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     expect(screen.getByRole("region", { name: "Your price" })).toBeInTheDocument();

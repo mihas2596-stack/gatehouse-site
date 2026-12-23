@@ -34,6 +34,7 @@ test("city landings start fresh and browser Back/Forward preserve the current qu
 });
 
 test("a newly tagged landing replaces the prior creative and survives an untagged return", async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { Termly: { getConsentState: () => ({ analytics: true }) } }));
   await page.goto("/quote?utm_source=google&utm_content=oldcreative");
   const campaign = () => page.evaluate(() => JSON.parse(sessionStorage.getItem("gh_campaign") || "{}"));
   await expect.poll(campaign).toEqual({ utm_source: "google", utm_content: "oldcreative" });
@@ -44,6 +45,7 @@ test("a newly tagged landing replaces the prior creative and survives an untagge
 });
 
 test("contact preserves the question, explains length and recovers from a lost response", async ({ page, context }) => {
+  await page.addInitScript(() => Object.assign(window, { Termly: { getConsentState: () => ({ analytics: true }) } }));
   await page.goto("/contact");
   await page.locator("#name").fill("Example");
   await page.locator("#email").fill("client@example.test");
@@ -73,4 +75,7 @@ test("contact preserves the question, explains length and recovers from a lost r
   await send.click();
   await expect(page).toHaveURL(/\/thank-you$/);
   expect(attempts[1]).toBe(attempts[0]);
+  const events = await page.evaluate(() => ((window as Window & { dataLayer?: { event: string }[] }).dataLayer ?? [])
+    .map(item => item.event).filter(name => name.endsWith("_submit") || name === "gh_card_saved"));
+  expect(events).toEqual(["gh_contact_submit"]);
 });

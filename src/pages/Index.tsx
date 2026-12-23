@@ -17,17 +17,17 @@ const howItWorks = [
   {
     n: "01",
     title: "See your price",
-    text: "Enter your ZIP code, bedroom count and number of full bathrooms.",
+    text: "Enter your ZIP code and room counts. For 6+ bedrooms or 6+ full baths, we’ll email you a custom quote.",
   },
   {
     n: "02",
     title: "Request a date",
-    text: "We’ll email you to confirm your date, arrival window and who’s coming.",
+    text: "Choose a date and save a card with Stripe. Your visit is pending until we confirm your date, arrival window and cleaner by email.",
   },
   {
     n: "03",
     title: "Check the results",
-    text: "Get a private photo report and checklist after the visit. Approve to pay or tell us what we missed.",
+    text: "Get a private photo report and checklist after the visit. Review each room and tell us if we missed anything.",
   },
 ];
 
@@ -99,9 +99,9 @@ const Index = () => {
           </p>
           <div className="mt-4 flex flex-col items-center md:mt-6 md:items-start xl:flex-row xl:flex-wrap xl:items-center xl:gap-x-2">
             <Button asChild variant="hero" size="lg" className="min-h-12 w-full rounded-full px-8 md:w-auto">
-              <Link to="/quote" data-main-cta>See My Price</Link>
+              <Link to="/quote" data-main-cta aria-describedby="price-hint">See My Price</Link>
             </Button>
-            <p className="mt-2 w-full text-sm text-muted-foreground xl:order-last">No email or card needed to see your price.</p>
+            <p id="price-hint" className="mt-2 w-full text-sm text-muted-foreground xl:order-last">No email or card needed to get started.</p>
             <AskNick />
           </div>
         </div>
@@ -164,9 +164,7 @@ const Index = () => {
             <h3 id="when-you-pay-heading" className="font-heading !text-[1.625rem] font-bold leading-tight text-sage-foreground sm:!text-[1.875rem] lg:!text-[2rem]">When you pay</h3>
             <p className="mt-3 text-base leading-normal text-sage-foreground lg:text-lg"><strong>Save your card at booking — you pay $0 today.</strong></p>
             <p className="mt-3 max-w-[60ch] text-base leading-normal text-foreground lg:text-lg">
-              See your photo report before payment. Approve to pay, or report an issue.{" "}
-              <br />
-              You have <strong>24 hours</strong> to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
+              You have <strong>24 hours</strong> after we send your photo report to review it. Approve to pay, or report a problem to stop automatic payment for that visit. If you do neither, we’ll charge your card at the next scheduled billing time after that window.
             </p>
             <Link to="/faq#reclean" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">How free re-cleans work</Link>
           </section>

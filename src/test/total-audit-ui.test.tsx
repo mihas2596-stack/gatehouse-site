@@ -123,12 +123,22 @@ describe("card-saved conversion classification", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({
       ok: true, verified: true, status: "saved", booking: { request_received: classification, ...evidence, has_card: "1", card_confirmed: "1" },
     }) }));
-    render(<MemoryRouter initialEntries={[`/save-card?saved=1&session_id=cs_test_private&bt=${bt}`]}><SaveCard /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={[`/save-card?saved=1&session_id=cs_live_fixture&bt=${bt}`]}><SaveCard /></MemoryRouter>);
     await screen.findByRole("heading", { name: expected ? "Cleaning request received" : "Card saved" });
     expect(analyticsWindow.dataLayer ?? []).toEqual(expected ? [{ event: "gh_card_saved", form_type: "quote" }] : []);
-    expect(JSON.stringify(analyticsWindow.dataLayer ?? [])).not.toMatch(/private-classification|cs_test_private/);
+    expect(JSON.stringify(analyticsWindow.dataLayer ?? [])).not.toMatch(/private-classification|cs_live_fixture/);
     expect(sessionStorage.getItem("gh_funnel_emitted") ?? "").not.toContain(bt);
     if (!expected) expect(screen.queryByRole("link", { name: "Your visit" })).not.toBeInTheDocument();
+  });
+
+  it("shows a verified test receipt without counting it as a booking conversion", async () => {
+    analyticsWindow.Termly = { getConsentState: () => ({ analytics: true }) };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+      ok: true, verified: true, status: "saved", booking: { request_received: "1", has_card: "1", card_confirmed: "1" },
+    }) }));
+    render(<MemoryRouter initialEntries={["/save-card?saved=1&session_id=cs_test_fixture&bt=fixture-test"]}><SaveCard /></MemoryRouter>);
+    await screen.findByRole("heading", { name: "Cleaning request received" });
+    expect(analyticsWindow.dataLayer ?? []).toEqual([]);
   });
 
   it("does not turn explicit standalone card confirmation into a quote conversion", async () => {

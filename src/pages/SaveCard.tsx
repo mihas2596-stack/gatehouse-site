@@ -6,10 +6,10 @@ import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle, CreditCard, AlertTriangle, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import ChooseNewVisitDate from "@/components/ChooseNewVisitDate";
-import PaymentSummary from "@/components/PaymentSummary";
+import CardTerms from "@/components/CardTerms";
 import SEO from "@/components/SEO";
 import { formatDateLong, formatArrivalWindow } from "@/lib/utils";
-import { trackFunnel } from "@/lib/measurement";
+import { cardMeasurementHeaders, finishCardMeasurement, retryCardMeasurement, trackFunnel } from "@/lib/measurement";
 import { resolveLinkToken } from "@/lib/tokenStrip";
 
 type SavedCardOption = { id: string; brand: string; last4: string; exp_month?: number; exp_year?: number };
@@ -60,7 +60,7 @@ export default function SaveCard() {
     if (returning && !sessionId) { setStatus("unknown"); return; }
     setStatus("loading");
     try {
-      const { response, data } = await requestJson<{ ok?: boolean; error?: string; booking?: BookingSummary; verified?: boolean; status?: string }>(`/api/card-status?${new URLSearchParams({ ...(bt ? { bt } : {}), ...(sessionId ? { session_id: sessionId } : {}) })}`);
+      const { response, data } = await requestJson<{ ok?: boolean; error?: string; booking?: BookingSummary; verified?: boolean; status?: string }>(`/api/card-status?${new URLSearchParams({ ...(bt ? { bt } : {}), ...(sessionId ? { session_id: sessionId } : {}) })}`, returning ? { headers: cardMeasurementHeaders(bt, sessionId) } : {});
       if (request !== statusRequest.current) return;
       if (response.status === 409 && data?.error === "visit_cancelled") {
         setStatus("cancelled");
@@ -71,7 +71,8 @@ export default function SaveCard() {
       if (returning) {
         if (data.verified && data.status === "saved") {
           setStatus("saved"); setEntry(false);
-          if (bt && isCleaningBooking(data.booking)) trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
+          finishCardMeasurement(bt, sessionId);
+          if (bt && sessionId.startsWith("cs_live_") && isCleaningBooking(data.booking)) trackFunnel("gh_card_saved", { form_type: "quote" }, bt);
         }
         else setStatus(data.status === "pending" ? "pending" : data.status === "failed" ? "failed" : "unknown");
       } else setStatus("ready");
@@ -125,6 +126,7 @@ export default function SaveCard() {
         return;
       }
       if (!r.ok || !data.ok || typeof data.url !== "string") throw new Error("checkout");
+      if (bt) retryCardMeasurement(bt, data.url);
       window.location.href = data.url;
     } catch { setError("We couldn't open Stripe's secure page. Please try again."); setBusy(false); }
   };
@@ -137,6 +139,7 @@ export default function SaveCard() {
   const choice = status === "ready" && hasCard && !chosen && !entry;
   const done = !entry && (status === "saved" || (hasCard && chosen)) && !unknown;
   const hasVisit = Boolean(bt && isCleaningBooking(booking));
+  const cardTerms = <CardTerms confirmed={confirmed} blocked={blocked} standalone={!hasVisit} />;
   const awaitingConfirmation = done && hasVisit && !confirmed;
   const showForm = !cancelled && !unknown && status !== "loading" && !done && (!hasCard || entry);
   const visitLink = `/visit?bt=${encodeURIComponent(bt)}`;
@@ -180,7 +183,7 @@ export default function SaveCard() {
           <ChooseNewVisitDate bookingToken={bt} />
         ) : <>
           {done ? <CheckCircle className="mx-auto mb-6 h-12 w-12 text-sage-foreground" aria-hidden="true" /> : <CreditCard className="mx-auto mb-6 h-12 w-12 text-sage-foreground" aria-hidden="true" />}
-          <h1 className="font-heading text-3xl font-bold mb-4">{entry ? "Save a card for this visit" : choice ? "Choose a card for this visit" : awaitingConfirmation ? "Cleaning request received" : done ? "Card saved" : "Save a card for this visit"}</h1>
+          <h1 className="font-heading text-3xl font-bold mb-4">{choice ? (hasVisit ? "Choose a card for this visit" : "Choose a card") : awaitingConfirmation ? "Cleaning request received" : done ? "Card saved" : hasVisit ? "Save a card for this visit" : "Save a card"}</h1>
           {done && (
             <p className="mt-2 mb-4 text-base font-semibold text-foreground">
               Card saved. $0 charged today.
@@ -193,18 +196,20 @@ export default function SaveCard() {
           )}
           {awaitingConfirmation ? (
             <p className="mb-6 text-lg leading-relaxed"><strong>No action needed right now.</strong> Your visit isn’t confirmed yet. {pendingVisitUpdate(booking?.confirm_by)}</p>
-          ) : (
-            <p className="text-lg mb-6">{entry ? "Update your payment method securely through Stripe. Saving a different card does not change your visit." : choice ? "A card saved earlier is used for this booking only after you choose it." : done ? !hasVisit ? "Your payment method is saved. To request a cleaning, choose your service and date below." : `Your cleaning is confirmed for ${formatDateLong(booking?.confirmed_date)}${booking?.confirmed_window ? ` · ${formatArrivalWindow(booking.confirmed_window)}` : ""}.` : bt ? "Save a card for this visit through Stripe. The card alone does not confirm your date." : "Save a payment method through Stripe. This page alone does not create a cleaning request."}</p>
+          ) : done ? (
+            <p className="text-lg mb-6">{!hasVisit ? "Your payment method is saved. To request a cleaning, choose your service and date below." : `Your cleaning is confirmed for ${formatDateLong(booking?.confirmed_date)}${booking?.confirmed_window ? ` · ${formatArrivalWindow(booking.confirmed_window)}` : ""}.`}</p>
+          ) : choice && hasVisit && (
+            <p className="mb-4">We’ll use a saved card for this visit only if you choose it.</p>
           )}
           {done && hasVisit && <Button asChild variant="hero" size="lg" className="mb-6 w-full"><Link to={visitLink}>Your visit</Link></Button>}
-          {booking && <dl className="rounded-xl border border-border bg-card p-5 text-left space-y-3 mb-6">
+          {booking && (hasVisit || hasCard) && <dl className="rounded-xl border border-border bg-card p-4 text-left space-y-2 mb-4">
             {booking.service && <div><dt className="font-semibold">Service</dt><dd>{booking.service}</dd></div>}
             {(booking.confirmed_date || booking.date) && <div><dt className="font-semibold">{confirmed ? "Confirmed date" : "Requested date"}</dt><dd>{formatDateLong(booking.confirmed_date || booking.date)}</dd></div>}
             {booking.first && <div><dt className="font-semibold">This visit</dt><dd>{priceWithFrequency(fmtMoney(booking.first), booking.frequency)}</dd></div>}
             {hasCard && <div><dt className="font-semibold">Card on file</dt><dd>{cardIdentified ? cardLabel : "Couldn't identify"}</dd></div>}
-            <div><dt className="font-semibold">Due today</dt><dd>$0</dd></div>
+            {done && <div><dt className="font-semibold">Due today</dt><dd>$0</dd></div>}
           </dl>}
-          {blocked && <p role="status" className="rounded-xl bg-sage/15 p-5 mb-6 text-left">Automatic payment is blocked for this visit because an issue was reported. Updating your card does not restart it. You choose when to approve your report and pay.</p>}
+          {blocked && done && cardTerms}
           {error && <p role="alert" className="mb-4 rounded-lg bg-destructive/10 p-4">{error}</p>}
           {/* Item 6: the saved-card choice. An identified card is
               confirmed by one tap; several unidentified cards are a
@@ -212,8 +217,6 @@ export default function SaveCard() {
               all is the safe "add a card" fallback — never a blind
               confirm of an unknown card. The payment block stands
               above the button in both scenarios. */}
-          {choice && !blocked && <div className="mb-6"><PaymentSummary showCard /></div>}
-          {choice && cardIdentified && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy} onClick={() => void confirm()}>{busy ? "Confirming…" : `Use ${cardLabel} for this booking`}</Button>}
           {choice && !cardIdentified && cardOptions.length > 0 && (
             <div className="mb-3 text-left" role="radiogroup" aria-label="Choose a card for this visit">
               {cardOptions.map((c) => {
@@ -230,7 +233,9 @@ export default function SaveCard() {
               })}
             </div>
           )}
-          {choice && !cardIdentified && cardOptions.length > 0 && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy || !selectedCard} onClick={() => void confirm()}>{busy ? "Confirming…" : "Use selected card"}</Button>}
+          {choice && cardTerms}
+          {choice && cardIdentified && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy} aria-describedby="card-terms" onClick={() => void confirm()}>{busy ? "Confirming…" : `Use ${cardLabel} for this booking`}</Button>}
+          {choice && !cardIdentified && cardOptions.length > 0 && <Button variant="hero" size="lg" className="w-full mb-3" disabled={busy || !selectedCard} aria-describedby="card-terms" onClick={() => void confirm()}>{busy ? "Confirming…" : "Use selected card"}</Button>}
           {needsNewCardEntry && (
             <>
               <p className="mb-4 text-base">We couldn&rsquo;t identify a saved card for this visit. Add a card to continue.</p>
@@ -239,14 +244,14 @@ export default function SaveCard() {
           )}
           {hasCard && !entry && !needsNewCardEntry && <Button variant={done ? "link" : "outline"} size="lg" className={done ? "underline" : "w-full mb-4"} onClick={() => setEntry(true)}>Add a different card</Button>}
           {showForm && <>
-            {!blocked && <div className="mb-6"><PaymentSummary showCard /></div>}
             {params.get("canceled") === "1" && <p className="mb-6" role="status">Card entry was cancelled. You can try again when you're ready.</p>}
             <form onSubmit={submit} className="text-left space-y-4" noValidate>
               {!bt && <>
                 <div><label className="block font-medium mb-1" htmlFor="sc-name">Full name</label><input className="w-full rounded-lg border p-3 text-base" id="sc-name" value={name} autoComplete="name" onChange={(e) => setName(e.target.value)} aria-invalid={!!errors.name} aria-describedby={errors.name ? "sc-name-error" : undefined} />{errors.name && <p id="sc-name-error" className="text-destructive">{errors.name}</p>}</div>
                 <div><label className="block font-medium mb-1" htmlFor="sc-email">Email</label><input className="w-full rounded-lg border p-3 text-base" id="sc-email" type="email" value={email} autoComplete="email" onChange={(e) => setEmail(e.target.value)} aria-invalid={!!errors.email} aria-describedby={errors.email ? "sc-email-error" : undefined} />{errors.email && <p id="sc-email-error" className="text-destructive">{errors.email}</p>}</div>
               </>}
-              <Button type="submit" variant="hero" size="lg" className="w-full" disabled={busy}>{busy ? "Opening Stripe's secure page…" : "Add card"}</Button>
+              {cardTerms}
+              <Button type="submit" aria-describedby="card-terms" variant="hero" size="lg" className="w-full" disabled={busy}>{busy ? "Opening Stripe's secure page…" : "Add card"}</Button>
               <p className="text-base text-muted-foreground text-center">You'll enter your card securely on Stripe. No Link account is required.</p>
             </form>
           </>}
