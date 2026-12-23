@@ -14,6 +14,7 @@ const dollars = (cents: number) => "$" + (cents / 100).toFixed(cents % 100 ? 2 :
 const count = (n: number, label: string) => `${n} ${label}${n === 1 ? "" : "s"}`;
 function privateExtras(q: Preview) {
   return [
+    q.all_windows && "All safely reachable interior windows with blinds and sills",
     q.windows > 0 && `${count(q.windows, "interior window")} with blinds and sills`,
     q.pets && "Extra pet hair removal (pet waste excluded)",
     q.basement && "Finished basement · reachable surfaces and floors",
@@ -27,6 +28,7 @@ function validPreview(q: Preview, code?: string) {
   const inRange = (n: number, max: number, min = 0) => Number.isInteger(n) && n >= min && n <= max;
   return q && SERVICE_ZIPS.has(q.zip) && inRange(q.amount_cents, MAX_QUOTE_CENTS, MIN_QUOTE_CENTS) &&
     inRange(q.bedrooms, 5, 1) && inRange(q.full_baths, 5, 1) && inRange(q.half_baths, 2) &&
+    (q.all_windows === undefined || (q.all_windows === true && q.windows === 0)) &&
     inRange(q.windows, 40) && [q.has_promo, q.pets, q.garage, q.basement, q.laundry].every(v => typeof v === "boolean") &&
     Number.isFinite(q.exp) && q.exp > Date.now() &&
     (code ? q.has_promo && amount !== undefined && inRange(amount, q.amount_cents - 1, MIN_QUOTE_CENTS) : amount === undefined);

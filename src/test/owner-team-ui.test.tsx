@@ -26,7 +26,7 @@ const second = "https://example.test/cleaner?ct=second";
 const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const partnerLabel = "Second cleaner (optional)";
-async function setup(assigned = false, links = { url: lead, partner_url: second }, extra = false) {
+async function setup(assigned = false, links = { url: lead, partner_url: second }, extra = false, emailOnly = false) {
   window.history.replaceState({}, "", "/owner");
   window.scrollTo = vi.fn();
   Element.prototype.scrollIntoView = vi.fn();
@@ -37,6 +37,7 @@ async function setup(assigned = false, links = { url: lead, partner_url: second 
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const calls: Record<string, string>[] = [];
   let visit: Record<string, unknown> = assigned ? team : base;
+  if (emailOnly) visit = { ...visit, checklist: { ...base.checklist, email_only: true }, client_phone: "4045550100" };
   const other = { ...team, id: "v2", booking_id: "b2", client_name: "Other", cleaner_id: "c" };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const u = new URL(url, "https://example.test");
@@ -83,6 +84,21 @@ describe("owner two-person assignment", () => {
     expect(calls.filter(c => c.action === "assign_confirm")).toEqual([
       expect.objectContaining({ booking_id: "b1", cleaner_id: "a", partner_id: "b", expected_cleaner_id: "", expected_partner_id: "" }),
     ]);
+  });
+
+  it("previews the split before confirming and keeps email-only entry with the owner", async () => {
+    const { calls } = await setup(false, undefined, false, true);
+    expect(screen.queryByLabelText("Client phone")).toBeNull();
+    expect(document.querySelector('a[href^="tel:"],a[href^="sms:"]')).toBeNull();
+    expect(document.querySelector('a[href="mailto:client@example.test"]')).not.toBeNull();
+    change("Cleaner", "a");
+    change(partnerLabel, "b");
+    expect(screen.getByText(/You confirm entry by email/)).toBeInTheDocument();
+    const preview = screen.getByText("Preview room assignments");
+    fireEvent.click(preview);
+    expect(preview.parentElement).toHaveTextContent("Alex · Kitchen");
+    expect(preview.parentElement).toHaveTextContent("Bailey · Bathroom, Bedroom");
+    expect(calls.some(c => c.action === "assign_confirm")).toBe(false);
   });
 
   it("checks second assignments on other visits too", async () => {

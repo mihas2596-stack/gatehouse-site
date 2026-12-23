@@ -14,6 +14,7 @@ const fields = z.object({
   promo_amount_cents: money.optional(),
   bedrooms: z.number().int().min(1).max(5), full_baths: z.number().int().min(1).max(5),
   half_baths: z.number().int().min(0).max(2), windows: z.number().int().min(0).max(40),
+  all_windows: z.literal(true).optional(),
   pets: z.boolean(), garage: z.boolean(), basement: z.boolean(), laundry: z.boolean(),
 });
 const payload = fields.extend({ id: z.string().uuid(), exp: z.number(), promo_digest: z.string().optional() });
@@ -23,7 +24,7 @@ const key = (secret: string) => digest("gatehouse/deep-quote/v1/" + gatehouseSit
 
 export function createInvitation(input: unknown, secret: string, now = Date.now()) {
   const parsed = fields.safeParse(input);
-  if (!secret || !parsed.success || (parsed.data.promo_amount_cents ?? 0) >= parsed.data.amount_cents) return null;
+  if (!secret || !parsed.success || (parsed.data.all_windows && parsed.data.windows !== 0) || (parsed.data.promo_amount_cents ?? 0) >= parsed.data.amount_cents) return null;
   const code = parsed.data.promo_amount_cents ? randomBytes(6).toString("hex").toUpperCase() : undefined;
   const invitation: Invitation = { ...parsed.data, id: randomUUID(), exp: now + 72 * 3600000,
     ...(code ? { promo_digest: digest(code).toString("hex") } : {}) };
@@ -68,7 +69,8 @@ export function addAgreedRooms(rooms: WorkRoom[], o: Invitation) {
   let extras = rooms.find(r => r.name === "Additional agreed work");
   if (!extras) { extras = { name: "Additional agreed work", items: [] }; rooms.push(extras); }
   extras.items.push(...items("Baseboards and doors wiped", "Reachable ceiling fans and vents dusted",
-    "Under accessible furniture cleaned", "Stairs cleaned", ...(o.windows ? ["Blinds and window sills cleaned"] : [])));
+    "Under accessible furniture cleaned", "Stairs cleaned", ...(o.all_windows ? ["All safely reachable interior windows cleaned"] : []),
+    ...(o.windows || o.all_windows ? ["Blinds and window sills cleaned"] : [])));
 }
 
 type AccessVisit = { visit_date?: string | null; window?: string | null; cleaner_id?: string | null;

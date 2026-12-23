@@ -22,6 +22,7 @@ import { ReportChecklistView } from "@/components/ReportContent";
 import { createAutosaveQueue, type AutosaveState } from "@/lib/autosaveQueue";
 import ClientContact from "@/components/ClientContact";
 import CleanerDispatch, { type DispatchInfo, type JobUpdate } from "@/components/CleanerDispatch";
+import { formatArrivalWindow } from "@/lib/utils";
 import { photoBlocked } from "@/lib/photoPolicy";
 
 import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, type Checklist, type CleanerConcern } from "../../api/_room_report";
@@ -49,7 +50,7 @@ type CleanerView = {
   };
   email_only?: boolean;
   email_pending?: boolean;
-  team?: { role: "lead" | "partner"; teammate: string; partner_done: boolean; other_rooms: string[]; completed: number; total: number };
+  team?: { role: "lead" | "partner"; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
   checklist: Checklist;
   photos: Photo[];
   // MB-05: the revision the next checklist save/submit must echo back
@@ -563,7 +564,7 @@ const Cleaner = () => {
       }
       if (r.error === "lockup_changed") {
         setSubmitStale(true);
-        setSubmitError("Entry instructions changed. Reload and check with the client before finishing.");
+        setSubmitError(data?.email_only ? "Entry instructions changed. Reload and check with Gatehouse before finishing." : "Entry instructions changed. Reload and check with the client before finishing.");
         return;
       }
       // MB-05: a stale submit loses like a stale save — reload the
@@ -756,9 +757,13 @@ const Cleaner = () => {
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
       <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6 space-y-3">
         <h1 className="font-heading text-3xl font-bold">Wait for Gatehouse</h1>
-        <p>{fmtDate(workDate)} · {v.service}</p>
+        <p>{fmtDate(workDate)} · {formatArrivalWindow(v.window)} · {v.service}</p>
         <p role="status" className="rounded-xl bg-amber-50 text-amber-950 p-4 text-lg font-medium">Do not travel yet. Gatehouse will confirm entry by email with the client on the day of the visit. Check here before leaving.</p>
-        {data.team && <p>Work with {data.team.teammate}. Your rooms are listed once entry is confirmed.</p>}
+        {data.team && <div className="space-y-2 break-words">
+          <p>{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</p>
+          {!!data.team.own_rooms?.length && <p><strong>Your rooms</strong> · {data.team.own_rooms.join(", ")}</p>}
+          <p>{partner ? "Confirm your availability directly with Gatehouse. Your lead starts the visit and sends the report." : "You start the visit and send one report when both cleaners finish."}</p>
+        </div>}
         {dispatch && !partner && !preview && dispatch.answer !== "accepted" && <div className="flex flex-wrap gap-3">
           <Button disabled={busy || dispatchPending || refreshError} onClick={() => void updateDispatch("accept")}>Accept job</Button>
           <Button variant="outline" disabled={busy || dispatchPending || refreshError} onClick={() => void updateDispatch("decline")}>Decline</Button>
@@ -813,7 +818,7 @@ const Cleaner = () => {
     !Object.values(uploads).some((u) => u.room === room.name)).length;
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
   const noWork = allRoomsSkipped(checklist.rooms);
-  const scopeReview = scopeReviewRooms(checklist.rooms).length > 0;
+  const scopeReview = scopeReviewRooms(checklist.rooms).length > 0 || data.team?.review_required === true;
   const waitingForOwner = noWork || awaitingDecision || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
   const failedUploadCount = Object.values(uploads).filter((u) => u.status === "error").length;
@@ -821,7 +826,7 @@ const Cleaner = () => {
   // "arrival window to be agreed" is stale history — show the date
   // alone instead of a window that will never be agreed.
   const windowLabel = v.window && !(v.window === "flexible" && (data.report_status === "submitted" || data.report_status === "sent"))
-    ? ({ morning: "7–11 AM ET", midday: "11 AM–2 PM ET", afternoon: "2–5 PM ET", flexible: "Arrival window to be agreed" } as Record<string, string>)[v.window] ?? v.window
+    ? formatArrivalWindow(v.window)
     : null;
   // Cabinets audit (fix 5): rooms with a published gallery (photos or
   // a skip reason) — the room-jump nav and the galleries below use the
@@ -839,6 +844,7 @@ const Cleaner = () => {
   const followUpRooms = canWork ? checklist.rooms.filter((r) =>
     roomAwaitingOwner(r) || messages.some((c) => c.room === r.name)) : [];
   const needsOwnerReview = scopeReview || !!data.reclean || (data.report_status === "returned" && !!data.client_issue);
+  const entryContact = data.email_only ? "Gatehouse" : "the client";
   const arrivalDetails = (
     <>
       {data.email_only ? (!locked && !inside && <p className="rounded-xl bg-sage/25 p-3 font-semibold">Gatehouse confirmed entry by email. Contact Gatehouse directly if you can’t get in.</p>) : partner ? null : dispatch && !preview && (!v.date || v.date >= todayET) ? (
@@ -889,17 +895,17 @@ const Cleaner = () => {
               </div>
             );
             if (v.entry.secret_undecryptable) return <div className="text-base space-y-1">
-              <p>The saved entry code couldn’t be read. Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse.</p>
+              <p>The saved entry code couldn’t be read. {data.email_only ? "Call Gatehouse before leaving." : "Ask the client how to get in before you leave. If you can’t reach them, contact Gatehouse."}</p>
             </div>;
             if (v.entry_choice?.detail === "other" && v.entry.note?.trim()) return (
               <div className="space-y-1">
-                <p>Confirm these entry instructions with the client before leaving.</p>
+                <p>Confirm these entry instructions with {entryContact} before leaving.</p>
                 <p><span className="font-semibold">Note:</span> {v.entry.note}</p>
               </div>
             );
             return (
               <div className="text-base space-y-1">
-                <p>No entry code has been provided. Contact the client before you leave.</p>
+                <p>No entry code has been provided. Contact {entryContact} before you leave.</p>
                 {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
               </div>
             );
@@ -920,14 +926,14 @@ const Cleaner = () => {
           if (choice?.method === "arrange_before" && (choice.detail === "door_code" || choice.detail === "lockbox")) {
             return (
               <div className="text-base space-y-1">
-                <p>No entry code has been provided. Contact the client before you leave.</p>
+                <p>No entry code has been provided. Contact {entryContact} before you leave.</p>
                 {choice.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
               </div>
             );
           }
           return (
             <div className="text-base space-y-1">
-              <p>Entry arrangements are still missing. Contact the client before you leave.</p>
+              <p>Entry arrangements are still missing. Contact {entryContact} before you leave.</p>
               {choice?.notes && <p><span className="font-semibold">Note:</span> {choice.notes}</p>}
             </div>
           );
@@ -953,8 +959,8 @@ const Cleaner = () => {
         {data.team && <section role="status" className="mt-3 rounded-xl border bg-card p-4 space-y-2">
           <h2 className="text-lg font-semibold">{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</h2>
           {data.team.partner_done && partner ? <p>Your rooms are saved. Your lead sends the combined report.</p>
-            : <p>{partner ? "Check with your lead before traveling. Your lead handles entry and sends one report. Finish only your rooms."
-              : "Confirm both cleaners can attend. You handle entry and send one report after both sets of rooms are ready."}</p>}
+            : <p>{partner ? "Check with your lead before traveling. Your lead starts the visit and sends one report. Finish only your rooms."
+              : data.email_only ? "Gatehouse coordinates entry. You start the visit and send one report after both sets of rooms are ready." : "Confirm both cleaners can attend. You handle entry and send one report after both sets of rooms are ready."}</p>}
           <p>Team progress · {data.team.completed} of {data.team.total} rooms marked</p>
           <details><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
             <p>Your rooms · {checklist.rooms.map(r => r.name).join(", ")}</p>
@@ -1056,7 +1062,7 @@ const Cleaner = () => {
           <div className="mt-2 space-y-3 rounded-2xl border border-border bg-card p-3 sm:p-5">
           {inside ? (
             <details>
-              <summary className="cursor-pointer py-3 font-semibold">1. Visit details &amp; client contact</summary>
+              <summary className="cursor-pointer py-3 font-semibold">1. Visit details{!partner && !data.email_only && " & client contact"}</summary>
               <div className="mt-2 space-y-3">{arrivalDetails}</div>
             </details>
           ) : (
@@ -1067,7 +1073,7 @@ const Cleaner = () => {
               {!dispatch && <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>}
             </>
           )}
-          {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with the client before you go."}</p>}
+          {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with " + entryContact + " before you go."}</p>}
           {checkPriority && !locked && (
             <p className="rounded-lg bg-sage/20 px-3 py-2 text-sage-foreground">
               <strong>Client priority: {priorityNames[checkPriority]}.</strong> Double-check this area before you leave. Follow the full checklist and photo restrictions.
@@ -1079,7 +1085,7 @@ const Cleaner = () => {
           )}
           {v.no_photo_zones && (
             <p className="text-base text-destructive"><span className="font-semibold">Do not photograph:</span> {v.no_photo_zones}
-              <span className="block">Confirm the room labels with the client before taking pictures. If you’re unsure, skip the photo and mark it in the checklist.</span></p>
+              <span className="block">Confirm the room labels with {partner && !data.email_only ? "your lead" : entryContact} before taking pictures. If you’re unsure, skip the photo and mark it in the checklist.</span></p>
           )}
         </div>
         )}
@@ -1181,7 +1187,13 @@ const Cleaner = () => {
           </div>
         )}
 
-        {needsStart && partner && <p className="mt-4 font-semibold">Wait for your lead to start cleaning inside the home. Then refresh to open your rooms.</p>}
+        {needsStart && partner && <section className="mt-4 rounded-xl border bg-card p-4">
+          <p className="font-semibold">Wait for your lead to start cleaning inside the home. Then refresh to open your rooms.</p>
+          <details>
+            <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
+            <ReportChecklistView checklist={checklist} />
+          </details>
+        </section>}
         {needsStart && !partner && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
             <h2 className="font-heading text-xl font-bold">2. Start at the home</h2>
             <p>Tap only when you’re inside and ready to clean. Wait for the checklist to open before starting. The client can cancel for free until then.</p>
@@ -1336,9 +1348,11 @@ const Cleaner = () => {
                   I reviewed the client’s priority ({priorityNames[checkPriority]}) and noted any missed work.
                 </label>
               )}
-              {v.lockup_on ? (
+              {waitForPartner ? <p className="my-2">Wait for your teammate to finish before securing the home or sending the report.</p>
+                : partner ? <p className="my-2">Gather your supplies and check out with your lead. Your lead handles lock-up.</p>
+                : v.lockup_on ? (
                 <div className="my-3 space-y-2">
-                  <p>Take your supplies outside, lock up as agreed and check the door. If you can’t lock up, contact the client and Gatehouse right away.</p>
+                  <p>Take your supplies outside, lock up as agreed and check the door. If you can’t lock up, contact {data.email_only ? "Gatehouse" : "the client and Gatehouse"} right away.</p>
                   <label className={needsLockup && allRoomsReady && !waitingForOwner
                     ? "flex min-h-12 items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 font-semibold text-amber-950"
                     : "flex min-h-12 items-center gap-3 rounded-xl border p-3 font-semibold"}>
@@ -1361,7 +1375,7 @@ const Cleaner = () => {
                 the cleaner must not have to guess. */}
             <Button variant="hero" size="lg" className="w-full mt-4" disabled={waitForPartner || preview || busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
-                ? "Sending report…"
+                ? partner ? "Finishing your rooms…" : "Sending report…"
                 : isFutureVisit
                   ? `Finish unlocks on ${fmtDateShort(workDate)}`
                   : uploadingCount > 0

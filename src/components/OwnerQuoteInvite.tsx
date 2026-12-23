@@ -35,6 +35,7 @@ function readQuote(form: HTMLFormElement) {
     ...(values.has("promo_price") ? { promo_amount_cents: Math.round(Number(values.get("promo_price")) * 100) } : {}),
     bedrooms: Number(values.get("bedrooms")), full_baths: Number(values.get("full_baths")),
     half_baths: Number(values.get("half_baths")), windows: Number(values.get("windows")),
+    ...(values.has("all_windows") ? { all_windows: true as const } : {}),
     pets: values.has("pets"), garage: values.has("garage"), basement: values.has("basement"), laundry: values.has("laundry"),
   };
 }
@@ -44,6 +45,7 @@ export function OwnerQuoteInvite({ headers }: Auth) {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [allWindows, setAllWindows] = useState(false);
   const [addPromo, setAddPromo] = useState(false);
   const [promoCode, setPromoCode] = useState("");
   const [copy, setCopy] = useState<"copied" | "manual" | "promo" | "manual-promo" | "">("");
@@ -107,9 +109,13 @@ export function OwnerQuoteInvite({ headers }: Auth) {
           {([["bedrooms", "Bedrooms", 1, 5], ["full_baths", "Full baths", 1, 5],
             ["half_baths", "Half baths", 0, 2], ["windows", "Interior windows with blinds", 0, 40]] as const).map(([name, label, min, max]) =>
             <label key={name} className="flex min-w-0 flex-col justify-between">{label}
-              <input className={input} name={name} type="number" inputMode="numeric" required min={min} max={max} defaultValue={min === 0 ? 0 : undefined} />
+              <input className={input} name={name} disabled={name === "windows" && allWindows} type="number" inputMode="numeric" required min={min} max={max} defaultValue={min === 0 ? 0 : undefined} />
             </label>)}
         </div>
+        <label className="flex min-h-11 items-center gap-2">
+          <input type="checkbox" className="size-5 shrink-0" name="all_windows" checked={allWindows} onChange={e => setAllWindows(e.target.checked)} />
+          All safely reachable interior windows with blinds and sills (no count)
+        </label>
         <label className="flex min-h-11 items-center gap-2">
           <input type="checkbox" className="size-5 shrink-0" checked={addPromo} onChange={e => setAddPromo(e.target.checked)} />
           Include a private promo code
@@ -134,7 +140,7 @@ export function OwnerQuoteInvite({ headers }: Auth) {
         </div>}
         <p>ZIP {quote.zip} · {quote.bedrooms} bedrooms · {quote.full_baths} full baths · {quote.half_baths} half baths</p>
         <p>Deep clean including oven, fridge, cabinets and microwave interiors, reachable fans and vents, baseboards, doors, stairs and floors under accessible furniture.</p>
-        <p>{quote.windows} interior windows with blinds</p>
+        <p>{quote.all_windows ? "All safely reachable interior windows with blinds and sills" : `${quote.windows} interior windows with blinds`}</p>
         {extras.map(([name, label]) => quote[name] && <p key={name}>{label}</p>)}
         {url ? <>
           <p>This private link expires in 72 hours. No message has been sent.</p>
@@ -159,7 +165,7 @@ export function OwnerQuoteInvite({ headers }: Auth) {
             {copy === "manual-promo" && <p role="status">Select the code above and copy it manually.</p>}
           </div>}
           <Button type="button" variant="outline" className="w-full" onClick={() => {
-            setPromoCode(""); setAddPromo(false); setQuote(null); setUrl(""); setCopy(""); setFormKey(k => k + 1);
+            setPromoCode(""); setAllWindows(false); setAddPromo(false); setQuote(null); setUrl(""); setCopy(""); setFormKey(k => k + 1);
           }}>New quote</Button>
         </> : <>
           <p>{quote.promo_amount_cents !== undefined

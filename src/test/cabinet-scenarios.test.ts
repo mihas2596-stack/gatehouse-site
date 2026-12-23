@@ -848,6 +848,71 @@ describe("two-cleaner visit through the real handlers", () => {
     return { date, bid, lead, partner, client, amount };
   }
 
+  it("keeps an email-only private quote out of the phone repair workflow", async () => {
+    const { bid } = await bookPair("promo");
+    const result = await BA({ action: "set_client_phone", booking_id: bid, client_phone: "7705550100" });
+    expect(result.code).toBe(409);
+    expect(result.body.error).toBe("email_only");
+    expect(evts.some(e => e.event === "client_contact")).toBe(false);
+  });
+
+  it("uses the private visit total for confirmation even when Stripe still shows the old amount", async () => {
+    const { bid } = await bookPair("promo");
+    customers[0].metadata.gh_first_price_cents = "51000";
+    expect((await BA({ action: "resend_confirmation", booking_id: bid })).body.email_sent).toBe(true);
+    const sent = vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === "https://api.resend.com/emails");
+    const message = JSON.parse(String(sent.at(-1)?.[1]?.body));
+    expect(message.text.includes("Price for this visit: $270")).toBe(true);
+    expect(message.text.includes("$510")).toBe(false);
+    expect(message.text.includes("confirm entry by email")).toBe(true);
+    expect(piCalls).toHaveLength(0);
+  });
+
+  it("previews complementary room names before email confirmation without opening the home", async () => {
+    const { lead, partner } = await bookPair("promo");
+    const pending = await Promise.all([read(lead), read(partner)]);
+    const [a, b] = pending.map(r => r.body.team as { own_rooms: string[]; other_rooms: string[] });
+    expect(a.own_rooms).toEqual(b.other_rooms);
+    expect(b.own_rooms).toEqual(a.other_rooms);
+    const names = (rows[0].checklist as ReturnType<typeof checklist>).rooms.map(r => r.name);
+    expect([...a.own_rooms, ...b.own_rooms].sort()).toEqual(names.sort());
+    for (const { body } of pending) {
+      expect(body).toMatchObject({ restricted: true, editable: false, email_pending: true, checklist: { rooms: [] },
+        photos: [], visit: { address: null, client_name: null, client_phone: null, entry: null } });
+    }
+  });
+
+  it("flags unfinished agreed garage, basement and laundry work on the private quote", async () => {
+    await bookPair("promo");
+    const extras = (rows[0].checklist as ReturnType<typeof checklist>).rooms.filter(r =>
+      ["Garage", "Finished basement", "Laundry room"].includes(r.name));
+    expect(extras).toHaveLength(3);
+    for (const result of ["partial", "skipped"] as const) {
+      expect(scopeReviewRooms(extras.map(r => ({ ...r, result, client_requested_skip: true })))).toHaveLength(3);
+    }
+    expect(scopeReviewRooms(extras.map(r => ({ ...r, result: "complete" })))).toHaveLength(0);
+  });
+
+  it("keeps a finished partner's photo opt-out when a client later relaxes restrictions", async () => {
+    const lead = confirmedWorld();
+    Object.assign(rows[0], { updated_at: new Date().toISOString(),
+      cleaner_profile: { lead_name: "Ana Torres", partner: { id: partnerId, name: "Lee Smith" } } });
+    const links = await BA({ action: "get_cleaner_link", booking_id: BID });
+    const partner = new URL(String(links.body.partner_url)).searchParams.get("ct")!;
+    photos = photos.filter(ph => ph.room !== "Bathrooms");
+    expect((await VS({ action: "update_access", no_photo_zones: "Bathrooms" })).code).toBe(200);
+    const finish = async (ct: string) => {
+      const { body } = await read(ct);
+      return CL({ ct, action: "submit", checklist: body.checklist, checklist_revision: body.checklist_revision });
+    };
+    expect((await finish(partner)).body.partner_done).toBe(true);
+    expect((await VS({ action: "update_access", no_photo_zones: "" })).code).toBe(200);
+    expect(rows[0].no_photo_zones).toBe("");
+    expect((await finish(lead)).body).toMatchObject({ ok: true, published: true });
+    expect((rows[0].checklist as ReturnType<typeof checklist>).rooms[1]).toMatchObject({ name: "Bathrooms", no_photos: true });
+    expect(evts.filter(e => e.event === "report_sent")).toHaveLength(1);
+  });
+
   it("invalidates both old links together and preserves one customer request", async () => {
     const { bid, lead, partner } = await bookPair();
     expect((await read(lead)).body.team).toMatchObject({ role: "lead" });
@@ -878,9 +943,10 @@ describe("two-cleaner visit through the real handlers", () => {
     ["web", "approve"],
     ["promo", "approve"],
     ["promo", "replace declined card"],
+    ["promo", "unfinished garage"],
     ["invite", "replace declined card"],
     ["promo", "resolve issue"],
-  ] as const)("%s — two phones merge a deep clean, %s and charge once", async (kind, resolution) => {
+  ] as const)("%s — two phones merge a deep clean, %s", async (kind, resolution) => {
     const { date, bid, lead, partner, client, amount } = await bookPair(kind);
     const confirmAccess = () => ownerPost({ action: "email_access", visit_id: rows[0].id, revision: rows[0].updated_at });
     if (kind !== "web") expect((await confirmAccess()).code).toBe(409);
@@ -923,7 +989,10 @@ describe("two-cleaner visit through the real handlers", () => {
         const { body } = await read(ct);
         expect(body.team).toMatchObject({ role, partner_done: false });
         const rooms = (body.checklist as Work).rooms.map(room => ({
-          name: room.name, result: "complete", items: room.items.map(item => ({ ...item, done: true })),
+          name: room.name, items: room.items.map(item => ({ ...item, done: true })),
+          ...(resolution === "unfinished garage" && room.name === "Garage"
+            ? { result: "partial", skip_reason: "Stored items blocked access to part of the floor." }
+            : { result: "complete" }),
         }));
         expect(rooms.length).toBeGreaterThan(0);
         expect(body.checklist_revision).toBeTruthy();
@@ -974,12 +1043,25 @@ describe("two-cleaner visit through the real handlers", () => {
       const finish = { ...a, action: "submit" };
       expect((await CL(finish)).body.error).toBe("partner_pending");
       const partnerDone = { ...b, action: "submit" };
-      expect((await CL(partnerDone)).body).toMatchObject({ ok: true, partner_done: true });
+      const partnerSubmissions = await Promise.all([CL(partnerDone), CL(partnerDone)]);
+      for (const submission of partnerSubmissions) expect(submission.body).toMatchObject({ ok: true, partner_done: true });
+      expect(evts.filter(e => e.event === "partner_finished")).toHaveLength(1);
       expect((await CL(partnerDone)).body.partner_done).toBe(true);
       expect((await read(lead)).body.team).toMatchObject({ partner_done: true });
       expect(rows[0].report_status).toBe("draft");
       expect(reportEmailLink).toBe("");
       expect(piCalls).toHaveLength(0);
+
+      if (resolution === "unfinished garage") {
+        expect((await read(lead)).body.team).toMatchObject({ review_required: true });
+        expect((await CL(finish)).body).toMatchObject({ ok: true, held: true, published: false });
+        expect((await CL(finish)).body).toMatchObject({ already: true, held: true });
+        expect((await BA({ action: "send_report", booking_id: bid })).body.error).toBe("scope_review_required");
+        expect(rows[0]).toMatchObject({ report_status: "submitted", report_sent_at: null, amount_cents: 27000 });
+        expect(reportEmailLink).toBe("");
+        expect(piCalls).toHaveLength(0);
+        return;
+      }
 
       const submissions = await Promise.all([CL(finish), CL(finish)]);
       expect(submissions.some(r => r.body.published === true)).toBe(true);
