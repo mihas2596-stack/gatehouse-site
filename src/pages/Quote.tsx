@@ -1,4 +1,4 @@
-import { PrivateQuote, type PrivateOffer } from "@/components/PrivateQuote";
+import { PrivateQuote, type PrivateOffer, type QuoteCardStep } from "@/components/PrivateQuote";
 import type { RepeatVisit } from "@/lib/repeatVisit";
 import { priorityNames, readPriority, visitPriorities, type VisitPriority } from "../../api/_visit_priority";
 import { RECLEAN_TERMS_VERSION } from "@/config/reclean";
@@ -129,13 +129,15 @@ const Quote = () => {
   const formKey = draftKey === "gh_quote_draft_v1" ? location.search : draftKey ?? location.search;
   if (fromInvite) {
     return <PrivateQuote key={location.key} invite={fragment.get("invite") || initialToken}>
-      {offer => <QuoteForm draftKey={null} offer={offer} />}
+      {(offer, card) => <QuoteForm draftKey={null} offer={offer} card={card} />}
     </PrivateQuote>;
   }
   return receipt ? <SubmittedQuote receipt={receipt} /> : <QuoteForm key={formKey} draftKey={draftKey} />;
 };
 
-const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: PrivateOffer }) => {
+const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?: PrivateOffer; card?: QuoteCardStep }) => {
+  const collectDetails = !!card && !card.active;
+  const waitingForCode = card?.active && !offer?.promo_amount_cents;
   const location = useLocation();
   const [params] = useSearchParams();
   const navigate = useNavigate();
@@ -469,6 +471,7 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
       const msg = fieldError(f, booking[f]);
       if (msg) errs[f] = msg;
     });
+    if (collectDetails) return errs;
     if (!booking.photoConsent) errs.photoConsent = "Please agree to photos for your private report.";
     if (!booking.termsConsent) errs.termsConsent = "Please agree to the Terms of Service and Privacy Policy.";
     return errs;
@@ -521,10 +524,16 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
   const serviceAndFrequency = `${SERVICE_LABEL_CALC[service]} · ${isRecurring ? FREQUENCY_LABEL.every2weeks : FREQUENCY_LABEL.onetime}`;
   const homeSummary = `${bedrooms} bedroom${bedrooms === 1 ? "" : "s"} · ${fullBaths} full bathroom${fullBaths === 1 ? "" : "s"}${halfBaths > 0 ? ` · ${halfBaths} half bathroom${halfBaths === 1 ? "" : "s"}` : ""}`;
 
+  const editDetails = () => {
+    card?.show(false);
+    setBooking(b => ({ ...b, photoConsent: false, termsConsent: false }));
+    setSubmitError("");
+    setBookingErrors({});
+  };
   const handleBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitLock.current) return;
-    if (offer && (offer.exp <= Date.now() || (offer.has_promo && (!offer.promo_code || !offer.promo_amount_cents)))) {
+    if (offer && (offer.exp <= Date.now() || (!collectDetails && offer.has_promo && (!offer.promo_code || !offer.promo_amount_cents)))) {
       setSubmitError("Reopen your private link or ask Gatehouse for a new quote.");
       return;
     }
@@ -553,6 +562,11 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
           return;
         }
       }
+      return;
+    }
+    if (collectDetails) {
+      setSubmitError("");
+      card?.show(true);
       return;
     }
     submitLock.current = true;
@@ -672,6 +686,7 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
             if (key in refs) fieldErrs[key] = v;
             else other.push(v);
           }
+          if (card?.active && Object.keys(fieldErrs).some(field => field !== "photoConsent" && field !== "termsConsent")) editDetails();
           setBookingErrors((p) => ({ ...p, ...fieldErrs }));
           setSubmitError([...Object.values(fieldErrs), ...other].join(" ") || "Please review your details and try again.");
           const first = Object.keys(fieldErrs)[0] as keyof typeof refs | undefined;
@@ -757,7 +772,7 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
         submission,
       };
       navigate(offer ? location.pathname : location.pathname + location.search, { replace: true, state: { quoteReceipt } });
-      navigate("/thank-you", { state: { ...submission, justSubmitted: true } });
+      navigate("/thank-you", { state: { ...submission, justSubmitted: true, ...(card?.active && offer?.promo_amount_cents ? { autostartCard: true } : {}) } });
     } catch (err) {
       console.error("Quote booking error");
       if (!offer) trackFunnel("gh_form_error", { form_type: "quote", error_stage: "delivery" });
@@ -795,7 +810,11 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
       />}
       <section className={`container pb-8 pt-3 sm:pt-6 ${step === 2 ? "max-w-6xl" : "max-w-4xl"}`}>
         <div className="mb-3 sm:mb-4">
-          {offer ? <>
+          {card?.active ? <div className="mx-auto max-w-xl break-words">
+            <p className="font-medium">{fmtDate(booking.date)} · {fullAddress}</p>
+            <p>{booking.name} · {booking.email}</p>
+            <Button variant="link" type="button" disabled={isSubmitting} className="min-h-11 px-0" onClick={editDetails}>Edit visit details</Button>
+          </div> : offer ? <>
             <h2 className="font-heading text-2xl font-bold text-sage-foreground">Request your visit</h2>
             <p className="mt-1 text-base">We’ll confirm the date and arrival window by email. On the day of the visit, please reply by email to confirm access before the cleaners leave for your home.</p>
           </> : <>
@@ -1135,10 +1154,10 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
               noValidate
               className="scroll-mt-24"
             >
-              {step === 2 && (<fieldset disabled={isSubmitting} className="min-w-0">
+              {step === 2 && !waitingForCode && (<fieldset disabled={isSubmitting} className="min-w-0">
               <div className="grid min-w-0 grid-cols-1 items-start gap-y-4 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.58fr)] lg:gap-x-10">
               <div className="min-w-0">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-3">
+              {!card?.active && <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-3">
                 <div className="text-sm text-muted-foreground sm:col-start-2 sm:row-start-1 sm:self-center">
                   {!isLargeHome && <p className="font-medium text-foreground">Next, save or choose a card with Stripe. <strong className="text-sage-foreground">$0 charged today</strong></p>}
                   <p className="mt-1">* Required</p>
@@ -1256,7 +1275,8 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
                   </div>
                 )}
                 <p className="text-sm text-muted-foreground sm:col-span-2">Add entry, parking and pet details on your private visit page after confirmation.</p>
-              </div>
+              </div>}
+              {!collectDetails && <>
               <h2 className="mt-4 border-t border-border pt-3 font-heading text-xl font-bold mb-2">Your private photo report</h2>
               <p className="mb-3 text-sm">You can exclude rooms from photos on your visit page before cleaning.</p>
               <div className="flex items-start gap-3">
@@ -1317,6 +1337,7 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
                   </p>
                 </section>
               )}
+              </>}
               </div>
               <aside aria-labelledby="request-heading" className="min-w-0 rounded-xl border border-border bg-background p-3 sm:p-5 lg:sticky lg:top-28 lg:col-start-2 lg:row-start-1 lg:row-span-2">
                 <div className="mb-2">
@@ -1332,7 +1353,8 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
                   </div>
                   <div className="border-t border-border pt-2 sm:max-lg:max-w-[15rem] sm:max-lg:border-l sm:max-lg:border-t-0 sm:max-lg:pl-4 sm:max-lg:pt-0">
                     {offer?.promo_amount_cents && <p className="mb-1 text-sm">Quoted {fmt$(offer.amount_cents / 100)} · Promo applied · {fmt$((offer.amount_cents - offer.promo_amount_cents) / 100)} off</p>}
-                    <p className="text-lg leading-snug text-sage-foreground"><strong>Your price:</strong> {reviewPrice}</p>
+                    {collectDetails && !offer?.promo_amount_cents ? <p className="text-base font-semibold">Apply your promo code on the next screen before you save a card.</p> :
+                      <p className="text-lg leading-snug text-sage-foreground"><strong>Your price:</strong> {reviewPrice}</p>}
                     {capNote}
                   </div>
                 </div>
@@ -1343,9 +1365,10 @@ const QuoteForm = ({ draftKey, offer }: { draftKey: string | null; offer?: Priva
                     ? "Sending..."
                     : !canProceed
                       ? "Enter a ZIP in our service area"
+                      : collectDetails ? "Continue to card" : card?.active ? "Send request & save card"
                       : isLargeHome ? "Request my custom quote" : "Send request"}
                 </Button>
-                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</p>}
+                {!isLargeHome && <p id="booking-next-step" className="mt-2 text-center text-sm text-foreground">{collectDetails ? "Nothing is sent yet. Review your final price first." : card?.active ? "Your request will be sent to Gatehouse. Save or choose a card securely. $0 charged today." : <>Next: save your card with Stripe. $0 charged today. {PENDING_VISIT_EMAIL}</>}</p>}
                 <div role="alert" className="mt-4 text-sm text-destructive empty:hidden">{submitError}</div>
               </div>
               </div>

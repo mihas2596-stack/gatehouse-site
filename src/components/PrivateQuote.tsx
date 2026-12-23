@@ -1,3 +1,4 @@
+import { MAX_QUOTE_CENTS, MIN_QUOTE_CENTS } from "@/config/privateQuote";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import SEO from "@/components/SEO";
@@ -6,6 +7,7 @@ import { requestJson } from "@/lib/requestJson";
 import type { Invitation } from "../../api/_invitation";
 
 type Preview = Omit<Invitation, "id" | "promo_digest" | "email"> & { has_promo: boolean };
+export type QuoteCardStep = { active: boolean; show: (active: boolean) => void };
 export type PrivateOffer = Preview & { invite: string; promo_code?: string; extras: string[] };
 
 const dollars = (cents: number) => "$" + (cents / 100).toFixed(cents % 100 ? 2 : 0);
@@ -23,11 +25,11 @@ function privateExtras(q: Preview) {
 function validPreview(q: Preview, code?: string) {
   const amount = q.promo_amount_cents;
   const inRange = (n: number, max: number, min = 0) => Number.isInteger(n) && n >= min && n <= max;
-  return q && SERVICE_ZIPS.has(q.zip) && inRange(q.amount_cents, 300000, 10000) &&
+  return q && SERVICE_ZIPS.has(q.zip) && inRange(q.amount_cents, MAX_QUOTE_CENTS, MIN_QUOTE_CENTS) &&
     inRange(q.bedrooms, 5, 1) && inRange(q.full_baths, 5, 1) && inRange(q.half_baths, 2) &&
     inRange(q.windows, 40) && [q.has_promo, q.pets, q.garage, q.basement, q.laundry].every(v => typeof v === "boolean") &&
     Number.isFinite(q.exp) && q.exp > Date.now() &&
-    (code ? q.has_promo && amount !== undefined && inRange(amount, q.amount_cents - 1, 10000) : amount === undefined);
+    (code ? q.has_promo && amount !== undefined && inRange(amount, q.amount_cents - 1, MIN_QUOTE_CENTS) : amount === undefined);
 }
 
 async function preview(invite: string, code?: string) {
@@ -42,10 +44,20 @@ async function preview(invite: string, code?: string) {
 
 // Never open the public calculator or restore a public draft from an
 // invitation. Only a verified price unlocks the visit request form.
-export function PrivateQuote({ invite, children }: { invite: string; children: (offer: PrivateOffer) => ReactNode }) {
+export function PrivateQuote({ invite, children }: { invite: string; children: (offer: PrivateOffer, card?: QuoteCardStep) => ReactNode }) {
   const [quote, setQuote] = useState<Preview>();
   const [status, setStatus] = useState<"loading" | "invalid" | "offline" | "ready">("loading");
   const [attempt, setAttempt] = useState(0);
+  const [cardStep, setCardStep] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const stepped = useRef(false);
+  useLayoutEffect(() => {
+    if (cardStep || stepped.current) {
+      heading.current?.focus({ preventScroll: true });
+      heading.current?.scrollIntoView?.({ block: "start" });
+      stepped.current = true;
+    }
+  }, [cardStep]);
   const [code, setCode] = useState("");
   const [applied, setApplied] = useState<string>();
   const [checking, setChecking] = useState(false);
@@ -84,7 +96,7 @@ export function PrivateQuote({ invite, children }: { invite: string; children: (
     try {
       const verified = await preview(invite, value);
       if (!verified) {
-        setError("Check the code in your email. If it still doesn’t work, ask Gatehouse for a new quote.");
+        setError("Check the code from Gatehouse. If it still doesn’t work, ask Gatehouse for a new quote.");
         return;
       }
       // Applying a code can only introduce the verified total. A mismatched
@@ -110,19 +122,20 @@ export function PrivateQuote({ invite, children }: { invite: string; children: (
   return <>
     <SEO title="Your private deep cleaning quote | Gatehouse" description="Review your cleaning details and request a date." noindex />
     <section className="page-shell readable-flow container max-w-6xl pb-3 pt-4 sm:pt-6">
-      <h1 className="font-heading text-3xl font-bold text-sage-foreground sm:text-4xl">Your one-time deep clean</h1>
+      <h1 ref={heading} tabIndex={-1} className="scroll-mt-24 font-heading text-3xl font-bold text-sage-foreground sm:text-4xl outline-none">{cardStep ? "Save a card" : "Your one-time deep clean"}</h1>
       {status === "loading" && <p className="mt-3" role="status">Checking your private quote…</p>}
       {status === "invalid" && <p className="mt-3" role="alert">This private link is incomplete or expired. Reopen the original link in your email or <a className="underline" href="mailto:hello@gatehousehomecleaning.com">request a fresh quote</a>.</p>}
       {status === "offline" && <div className="mt-3">
         <p role="alert">We couldn’t load your quote. Please check your connection.</p>
         <Button className="mt-3" onClick={() => { setStatus("loading"); setAttempt(n => n + 1); }}>Try again</Button>
       </div>}
-      {ready && <div className="mt-3 grid min-w-0 items-start gap-4 rounded-2xl border border-border bg-card p-3 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.58fr)] lg:gap-8 lg:p-7">
+      {ready && <div className={cardStep ? "mt-3 mx-auto max-w-xl rounded-2xl bg-card" : "mt-3 grid min-w-0 items-start gap-4 rounded-2xl border border-border bg-card p-3 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(19rem,0.58fr)] lg:gap-8 lg:p-7"}>
         <div className="min-w-0 rounded-xl bg-sage p-4 text-sage-foreground lg:col-start-2 lg:row-start-1">
           <p className="flex flex-wrap justify-between gap-1">Quoted price <strong>{dollars(quote.amount_cents)}</strong></p>
-          {quote.has_promo && !applied && <form onSubmit={apply} className="mt-3" autoComplete="off">
+          {quote.has_promo && !cardStep && !applied && <p className="mt-2">Enter your promo code at the card step to see your final price. No request is sent until you confirm it.</p>}
+          {cardStep && !applied && <form onSubmit={apply} className="mt-3" autoComplete="off">
             <label className="block text-lg font-semibold" htmlFor="private-code">Promo code</label>
-            <p className="mb-2 text-sm" id="code-hint">Apply the code we emailed you to see your total and request a date.</p>
+            <p className="mb-2 text-sm" id="code-hint">Enter the code from Gatehouse to confirm your total before opening Stripe.</p>
             <div className="flex flex-wrap gap-2">
               <input type="text" id="private-code" className="min-h-12 min-w-0 flex-1 basis-36 rounded-lg border border-input bg-background px-3 text-base" required
                 autoComplete="off" spellCheck={false} autoCapitalize="characters" maxLength={31} value={code} disabled={checking}
@@ -136,9 +149,9 @@ export function PrivateQuote({ invite, children }: { invite: string; children: (
             {final !== undefined && <p className="mt-2 flex flex-wrap justify-between gap-1 border-t border-sage-foreground/25 pt-2 text-xl font-bold">Your total <span>{dollars(final)}</span></p>}
           </div>
           <p className="mt-2 font-semibold">$0 due today</p>
-          <p className="mt-1 text-sm">Save a card with Stripe after your request. Review your private photo report before payment.</p>
+          <p className="mt-1 text-sm">{cardStep ? "Enter your card details securely on Stripe. We never see your full card number." : "Review your private photo report before payment."}</p>
         </div>
-        <div className="min-w-0 text-base leading-snug">
+        {!cardStep && <div className="min-w-0 text-base leading-snug">
           <h2 className="font-heading text-xl font-bold">What’s included · ZIP {quote.zip}</h2>
           <p className="mt-2 font-medium">{[count(quote.bedrooms, "bedroom"), count(quote.full_baths, "full bath"), quote.half_baths && count(quote.half_baths, "half bath")].filter(Boolean).join(" · ")}</p>
           <ul className="mt-2 list-disc space-y-1.5 pl-5">
@@ -148,9 +161,9 @@ export function PrivateQuote({ invite, children }: { invite: string; children: (
             {extras.map(item => <li key={item}>{item}</li>)}
           </ul>
           <p className="mt-3 text-sm">Need a change? Reply to your quote email before booking.</p>
-        </div>
+        </div>}
       </div>}
     </section>
-    {ready && final !== undefined && (!quote.has_promo || applied) && children({ ...quote, invite, promo_code: applied, extras })}
+    {ready && children({ ...quote, invite, promo_code: applied, extras }, quote.has_promo ? { active: cardStep, show: setCardStep } : undefined)}
   </>;
 }

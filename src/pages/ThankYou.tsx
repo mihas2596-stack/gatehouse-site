@@ -24,6 +24,7 @@ type SubmissionState = {
   // Set only on the immediate navigation from an accepted request, not
   // on its saved receipt. A history reload must re-check current status.
   justSubmitted?: boolean;
+  autostartCard?: boolean;
   kind?: "booking" | "contact" | "duplicate" | "custom";
   customerEmailSent?: boolean;
   bt?: string;
@@ -217,8 +218,11 @@ const ThankYou = () => {
     }
   };
 
-  const startCard = async () => {
-    if (!bt || starting || !["needed", "failed", "choice"].includes(card.kind)) return;
+  const setupInFlight = useRef(false);
+  const autoOpened = useRef(false);
+  const startCard = useCallback(async () => {
+    if (!bt || starting || setupInFlight.current || !["needed", "failed", "choice"].includes(card.kind)) return;
+    setupInFlight.current = true;
     setStarting(true);
     setStartError(false);
     try {
@@ -240,8 +244,29 @@ const ThankYou = () => {
     } catch {
       setStartError(true);
       setStarting(false);
+    } finally {
+      setupInFlight.current = false;
     }
-  };
+  }, [bt, starting, card.kind, setupAttempt]);
+
+  // Only continue the explicit "Send request & save card" action from a
+  // verified promo quote. Never redirect on Back/reload or choose a saved card.
+  useEffect(() => {
+    if (!freshReceipt || !submission.autostartCard || autoOpened.current || card.kind === "checking") return;
+    autoOpened.current = true;
+    if (card.kind === "needed" && recap.originalCents && typeof plan.first === "number" &&
+        plan.first > 0 && Math.round(plan.first * 100) < recap.originalCents &&
+        parseMoney(statusBooking?.first) === plan.first) void startCard();
+  }, [freshReceipt, submission.autostartCard, card.kind, recap.originalCents, plan.first, statusBooking, startCard]);
+
+  if (recap.originalCents && typeof plan.first === "number" && statusBooking &&
+      card.kind !== "cancelled" && card.kind !== "invalid" && parseMoney(statusBooking.first) !== plan.first) {
+    return <div className="page-shell readable-flow container max-w-xl py-12">
+      <h1 className="font-heading text-3xl font-bold">Let’s check your promo price</h1>
+      <p className="my-4" role="alert">We couldn’t verify your agreed total. Your request is saved. Please contact Gatehouse before adding a card.</p>
+      <a className="underline" href="mailto:hello@gatehousehomecleaning.com">Email Gatehouse</a>
+    </div>;
+  }
 
   if (submission.kind === "duplicate" || submission.kind === "custom") {
     const duplicate = submission.kind === "duplicate";

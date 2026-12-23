@@ -80,6 +80,29 @@ describe("owner email-only quote", () => {
     expect(screen.getByLabelText("Customer email")).toHaveValue("");
   });
 
+  it("treats $270 as the final price and shares the link and code separately", async () => {
+    const write = setup();
+    expect(screen.getByText("Promo code").closest("summary")).toBeVisible();
+    fireEvent.click(screen.getByLabelText("Include a private promo code"));
+    expect(screen.getByLabelText("Final total with code ($)")).toHaveAccessibleDescription(/price the client will pay/);
+    change("Final total with code ($)", "270");
+    click("Review quote");
+    expect(screen.getByText("Regular total · $520.00")).toBeVisible();
+    expect(screen.getByText("Discount · $250.00 off")).toBeVisible();
+    expect(screen.getByText("With promo code · $270.00 total")).toBeVisible();
+    expect(fetch).not.toHaveBeenCalled();
+    click("Create private link");
+    await screen.findByText("Copy promo code");
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toMatchObject({ amount_cents: 52000, promo_amount_cents: 27000 });
+    expect(screen.getByText(/give it to the client in person/)).toBeVisible();
+    click("Copy private quote link");
+    await screen.findByText(/before copying the code/);
+    click("Copy promo code");
+    await screen.findByText("Promo code copied.");
+    expect(write.mock.calls).toEqual([[url], ["EXAMPLE"]]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("requires a current customer email reply and rechecks the team after saving", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) })));
     const refresh = vi.fn().mockResolvedValue(undefined);

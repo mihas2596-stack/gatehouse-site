@@ -1,3 +1,4 @@
+import { MAX_QUOTE_CENTS, MIN_QUOTE_CENTS } from "../src/config/privateQuote.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { SERVICE_ZIPS } from "../src/config/service-area.js";
@@ -6,7 +7,7 @@ import { todayInNewYork } from "./_visit_date.js";
 import type { Checklist } from "./_room_report.js";
 import type { WorkRoom } from "./_work_scope.js";
 
-const money = z.number().int().min(10000).max(300000);
+const money = z.number().int().min(MIN_QUOTE_CENTS).max(MAX_QUOTE_CENTS);
 const fields = z.object({
   email: z.string().trim().email().max(255).toLowerCase(),
   zip: z.string().refine(z => SERVICE_ZIPS.has(z)), amount_cents: money,

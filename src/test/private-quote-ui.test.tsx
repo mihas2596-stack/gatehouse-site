@@ -46,11 +46,23 @@ function open(options: { fixed?: boolean; unavailable?: boolean; mismatch?: bool
   </Routes></MemoryRouter>);
   return calls;
 }
-function send() {
-  fillVisitDetails({ includePhone: false });
+function consent() {
   fireEvent.click(screen.getByLabelText(/I agree to photos/));
   fireEvent.click(screen.getByLabelText(/I agree to the Terms/));
+}
+function send() {
+  fillVisitDetails({ includePhone: false });
+  consent();
   fireEvent.click(screen.getByRole("button", { name: "Send request" }));
+}
+function continueToCard() {
+  fireEvent.click(screen.getByRole("button", { name: "Continue to card" }));
+}
+function cannotBook() {
+  expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
+  const submit = screen.queryByRole("button", { name: "Send request & save card" });
+  if (submit) expect(submit).toBeDisabled();
+  expect(screen.queryByText(/Card step/)).toBeNull();
 }
 function apply(value: string) {
   fireEvent.change(screen.getByLabelText("Promo code"), { target: { value } });
@@ -75,22 +87,39 @@ it("requires a verified code and submits only locked deep-clean inputs and the v
   expect(screen.getByText(/23 interior windows with blinds/)).toBeVisible();
   expect(screen.getByText(/Inside the oven, fridge, microwave and cabinets/)).toBeVisible();
   for (const text of [/Finished basement/, /Laundry room/, /Garage/, /Extra pet hair removal/]) expect(screen.getByText(text)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
+  expect(screen.getByLabelText("Email *")).toHaveValue("");
+  expect(screen.queryByLabelText(/Phone|ZIP code|Bedrooms|Text updates/)).toBeNull();
+  expect(screen.queryByText("Back to price")).toBeNull();
+  expect(screen.queryByLabelText("Promo code")).toBeNull();
+  expect(screen.queryByLabelText(/I agree to photos/)).toBeNull();
+  expect(screen.queryByLabelText(/I agree to the Terms/)).toBeNull();
+  cannotBook();
+  fillVisitDetails({ includePhone: false });
+  continueToCard();
+  expect(await screen.findByRole("heading", { name: "Save a card" })).toBeVisible();
+  expect(screen.getByLabelText("Promo code")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+  cannotBook();
+  expect(calls).toHaveLength(1);
   apply("invalid");
-  expect(await screen.findByText(/Check the code in your email/)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Send request" })).toBeNull();
+  expect(await screen.findByText(/Check the code from Gatehouse/)).toBeVisible();
+  cannotBook();
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toEqual({ action: "preview_invite", invite: token, promo_code: "invalid" });
+  expect(screen.queryByText("$250")).toBeNull();
   apply(promo);
   expect(await screen.findByText("$250")).toBeVisible();
   expect(screen.getByText("−$183.50")).toBeVisible();
   expect(screen.getByText("$0 due today")).toBeVisible();
   expect(screen.getByText("Your price:").parentElement).toHaveTextContent("$250 one-time");
   expect(screen.getByText(/Quoted \$433.50 · Promo applied/)).toHaveTextContent("$183.50 off");
-  expect(screen.getByLabelText("Email *")).toHaveValue("");
-  expect(screen.queryByLabelText(/Phone|ZIP code|Bedrooms|Text updates/)).toBeNull();
-  expect(screen.queryByText("Back to price")).toBeNull();
-  send();
+  expect(calls).toHaveLength(3);
+  consent();
+  fireEvent.click(screen.getByRole("button", { name: "Send request & save card" }));
   const next = await screen.findByText(/Card step/);
   expect(next.textContent).toContain('"first":250');
+  expect(next.textContent).toContain('"originalCents":43350');
+  expect(next.textContent).toContain('"autostartCard":true');
   expect(next.textContent).not.toContain(token);
   expect(next.textContent).not.toContain(promo);
   expect(calls).toHaveLength(4);
@@ -98,6 +127,7 @@ it("requires a verified code and submits only locked deep-clean inputs and the v
   expect(calls[2]).toEqual({ action: "preview_invite", invite: token, promo_code: promo });
   expect(calls[3]).toMatchObject({
     invite: token, promo_code: promo, zip: "30518", reviewed_price_cents: 25000,
+    terms_consent: true, photo_consent: true, email: "test@example.com",
     service_key: "deep", frequency: "onetime", bedrooms: "5", full_baths: "3", half_baths: "1",
     addons: { insideOven: true, insideFridge: true, insideCabinets: true, interiorWindows: 23, pets: true },
   });
@@ -112,12 +142,55 @@ it("requires a verified code and submits only locked deep-clean inputs and the v
   expect(events).toHaveLength(0);
 });
 
+it("validates the visit before exposing a promo and preserves details but clears consent on edit", async () => {
+  const calls = open();
+  await screen.findByLabelText("Email *");
+  continueToCard();
+  expect(screen.getByLabelText("Preferred date *")).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByLabelText("Promo code")).toBeNull();
+  expect(calls).toHaveLength(1);
+  fillVisitDetails({ includePhone: false });
+  continueToCard();
+  await screen.findByLabelText("Promo code");
+  apply(promo);
+  await screen.findByText("$250");
+  consent();
+  expect(screen.getByLabelText(/I agree to photos/)).toBeChecked();
+  expect(screen.getByLabelText(/I agree to the Terms/)).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Edit visit details" }));
+  expect(await screen.findByLabelText("Email *")).toHaveValue("test@example.com");
+  expect(screen.getByLabelText("Preferred date *")).toHaveValue("2099-12-01");
+  expect(screen.getByLabelText("Street address *")).toHaveValue("123 Test Street");
+  expect(screen.getByLabelText("Your name *")).toHaveValue("Test Person");
+  expect(screen.queryByLabelText("Promo code")).toBeNull();
+  expect(screen.queryByLabelText(/I agree to the Terms/)).toBeNull();
+  fireEvent.change(screen.getByLabelText("Street address *"), { target: { value: "124 Test Street" } });
+  continueToCard();
+  expect(await screen.findByRole("heading", { name: "Save a card" })).toBeVisible();
+  expect(screen.getByText("$250")).toBeVisible();
+  expect(screen.queryByLabelText("Promo code")).toBeNull();
+  expect(await screen.findByLabelText(/I agree to photos/)).not.toBeChecked();
+  expect(screen.getByLabelText(/I agree to the Terms/)).not.toBeChecked();
+  const submit = screen.getByRole("button", { name: "Send request & save card" });
+  fireEvent.click(submit);
+  expect(calls.every(body => body.action === "preview_invite")).toBe(true);
+  consent();
+  fireEvent.click(submit);
+  await screen.findByText(/Card step/);
+  const sent = calls.filter(body => !body.action);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ address: expect.stringContaining("124 Test Street"), reviewed_price_cents: 25000 });
+});
+
 it("accepts a fixed-price invitation without asking for a promo code", async () => {
   const calls = open({ fixed: true });
   await screen.findByLabelText("Email *");
   expect(screen.queryByLabelText("Promo code")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Continue to card" })).toBeNull();
   send();
-  expect((await screen.findByText(/Card step/)).textContent).toContain('"first":433.5');
+  const receipt = await screen.findByText(/Card step/);
+  expect(receipt.textContent).toContain('"first":433.5');
+  expect(receipt.textContent).not.toContain('"autostartCard":true');
   expect(calls[1]).toMatchObject({ invite: token, reviewed_price_cents: 43350 });
   expect(calls[1]).not.toHaveProperty("promo_code");
 });

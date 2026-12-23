@@ -760,7 +760,7 @@ describe("two-cleaner visit through the real handlers", () => {
     teamServices();
     const date = nyDate(2);
     const headers = { origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": `192.0.2.${scenario}` };
-    const amount = kind === "web" ? 51000 : kind === "invite" ? 40000 : 25000;
+    const amount = kind === "web" ? 51000 : kind === "invite" ? 40000 : 27000;
     const quoteData: Row = {
       source: "quote", request_id: "85d12987-0734-403b-a7b4-608961b755a0",
       name: "Casey Client", email: EMAIL, phone: kind === "web" ? "7705550100" : "", sms_consent: false,
@@ -819,7 +819,7 @@ describe("two-cleaner visit through the real handlers", () => {
       expect(rows[0].sms_opt_in_phone).toBeFalsy();
       expect(evts.filter(e => e.event === "visit_created")).toHaveLength(1);
       expect(evts.find(e => e.event === "visit_created")?.detail).toMatchObject({
-        email_only: true, quoted_cents: kind === "promo" ? 51000 : amount, discount_cents: kind === "promo" ? 26000 : 0,
+        email_only: true, quoted_cents: kind === "promo" ? 51000 : amount, discount_cents: kind === "promo" ? 24000 : 0,
       });
     }
     // Database column defaults omitted by the in-memory PostgREST fixture.
@@ -877,6 +877,7 @@ describe("two-cleaner visit through the real handlers", () => {
   it.each([
     ["web", "approve"],
     ["promo", "approve"],
+    ["promo", "replace declined card"],
     ["invite", "replace declined card"],
     ["promo", "resolve issue"],
   ] as const)("%s — two phones merge a deep clean, %s and charge once", async (kind, resolution) => {
@@ -1058,15 +1059,15 @@ describe("two-cleaner visit through the real handlers", () => {
       await owner.getByText("Custom deep clean · email only", { exact: true }).click();
       await owner.getByLabel("Include a private promo code").check();
       for (const [field, value] of Object.entries({
-        email: EMAIL, zip: "30518", amount: "510", promo_price: "250",
+        email: EMAIL, zip: "30518", amount: "510", promo_price: "270",
         bedrooms: "4", full_baths: "3", half_baths: "1", windows: "12",
       })) await owner.locator(`input[name="${field}"]`).fill(value);
       for (const field of ["pets", "garage", "basement", "laundry"]) await owner.locator(`input[name="${field}"]`).check();
       await owner.getByRole("button", { name: "Review quote" }).click();
-      await owner.getByText(/With promo code.*\$250\.00/).waitFor();
+      await owner.getByText(/With promo code.*\$270\.00/).waitFor();
       await owner.getByRole("button", { name: "Create private link" }).click();
       await owner.getByRole("button", { name: "Copy private quote link" }).click();
-      await owner.getByText("Copied. Send the link by email.").waitFor();
+      await owner.getByText("Copied. Send the link privately to the client before copying the code.").waitFor();
       const link = new URL(await owner.evaluate(() => sessionStorage.getItem("fixtureCopy")!));
       await owner.getByRole("button", { name: "Copy promo code" }).click();
       await owner.getByText("Promo code copied.").waitFor();
@@ -1074,47 +1075,72 @@ describe("two-cleaner visit through the real handlers", () => {
       expect(Boolean(code && link.hash.startsWith("#invite=") && !link.href.includes(code))).toBe(true);
       expect(resendSubjects).toHaveLength(0);
 
+      let checkoutRequests = 0;
+      page.on("request", request => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/create-checkout-session") checkoutRequests++;
+      });
       await page.goto(origin + link.pathname + link.hash);
       const promo = page.getByLabel("Promo code", { exact: true });
-      await promo.waitFor();
+      const submit = page.getByRole("button", { name: "Send request & save card", exact: true });
+      const next = page.getByRole("button", { name: "Continue to card", exact: true });
+      await next.waitFor();
       expect(new URL(page.url()).hash === "#invite").toBe(true);
-      await page.getByText("$510", { exact: true }).waitFor();
-      await page.getByText(/12 interior windows with blinds and sills/).waitFor();
-      await page.getByText(/Finished basement/).waitFor();
-      await page.getByText(/Garage · sweep/).waitFor();
-      await promo.fill("INVALID-CODE");
-      await page.getByRole("button", { name: "Apply", exact: true }).click();
-      await page.getByText(/Check the code in your email/).waitFor();
-      expect(await page.locator("#booking-request").count()).toBe(0);
-      expect(await page.getByText("$250", { exact: true }).count()).toBe(0);
-      expect(rows).toHaveLength(0);
-      await promo.fill(code);
-      await page.getByRole("button", { name: "Apply", exact: true }).click();
-      await page.getByRole("heading", { name: "Request your visit" }).waitFor();
-      const review = page.locator('aside[aria-labelledby="request-heading"]');
-      await review.getByText(/Promo applied.*\$260 off/).waitFor();
-      await review.getByText(/\$250 one-time/).waitFor();
-      await review.getByText(/1 half bathroom.*30518/).waitFor();
+      await page.getByText("$510", { exact: true }).first().waitFor();
+      await page.getByText(/12 interior windows with blinds and sills/).first().waitFor();
+      await page.getByText(/Finished basement/).first().waitFor();
+      await page.getByText(/Garage · sweep/).first().waitFor();
+      expect(await promo.count()).toBe(0);
       expect(await page.locator("#q-zip, #b-phone, #b-sms").count()).toBe(0);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
       const date = nyDate(3);
       for (const [field, value] of Object.entries({ date, name: "Casey Client", email: EMAIL, address: "123 Example St", city: "Sugar Hill" })) {
         await page.locator("#b-" + field).fill(value);
       }
+      await next.click();
+      await page.getByRole("heading", { name: "Save a card", exact: true }).waitFor();
+      await promo.waitFor();
+      expect(rows).toHaveLength(0);
+      expect(checkoutRequests).toBe(0);
+      const apply = page.getByRole("button", { name: "Apply", exact: true });
+      for (const width of [320, 390, 430, 820, 1440]) {
+        await page.setViewportSize({ width, height: width < 390 ? 640 : 900 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+        for (const field of [promo, apply]) {
+          expect(await field.evaluate(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.left >= -1 && rect.right <= window.innerWidth + 1 && rect.width > 0 && rect.height >= 44;
+          })).toBe(true);
+        }
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await promo.fill("INVALID-CODE");
+      await apply.click();
+      await page.getByText(/Check the code from Gatehouse/).waitFor();
+      expect(await submit.count()).toBe(0);
+      expect(await page.getByText("$270", { exact: true }).count()).toBe(0);
+      expect(rows).toHaveLength(0);
+      expect(checkoutRequests).toBe(0);
+      await promo.fill(code);
+      await apply.click();
+      const review = page.locator('aside[aria-labelledby="request-heading"]');
+      await review.getByText(/Promo applied.*\$240 off/).waitFor();
+      await review.getByText(/\$270 one-time/).waitFor();
+      await review.getByText(/1 half bathroom.*30518/).waitFor();
+      expect(await page.locator("#b-phone, #b-sms").count()).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+      expect(rows).toHaveLength(0);
+      expect(checkoutRequests).toBe(0);
       await page.locator("#b-photo").check();
       await page.locator("#b-terms").check();
-      await page.getByRole("button", { name: "Send request" }).click();
-      const save = page.getByRole("button", { name: "Save my card with Stripe" });
-      await save.waitFor();
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ status: "requested", amount_cents: 25000, visit_date: date, checklist: { email_only: true } });
-      expect(rows[0].sms_opt_in_phone).toBeFalsy();
-      await save.click();
+      await submit.click();
       await page.getByText("Card saved. $0 charged today.").waitFor();
       await page.getByRole("heading", { name: "Cleaning request received" }).waitFor();
-      await page.locator("dd").filter({ hasText: /\$250/ }).waitFor();
+      await page.locator("dd").filter({ hasText: /\$270/ }).waitFor();
+      expect(checkoutRequests).toBe(1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ status: "requested", amount_cents: 27000, visit_date: date, checklist: { email_only: true } });
+      expect(rows[0].sms_opt_in_phone).toBeFalsy();
       expect(customers).toHaveLength(1);
-      expect(customers[0].metadata.gh_first_price_cents).toBe("25000");
+      expect(customers[0].metadata.gh_first_price_cents).toBe("27000");
       expect(evts.filter(event => event.event === "card_confirmed")).toHaveLength(1);
       expect(rows[0].status).toBe("requested");
       expect(piCalls).toHaveLength(0);

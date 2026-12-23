@@ -1,3 +1,4 @@
+import { MAX_QUOTE_CENTS, MIN_QUOTE_CENTS } from "@/config/privateQuote";
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SERVICE_ZIPS } from "@/config/service-area";
@@ -56,8 +57,8 @@ export function OwnerQuoteInvite({ headers }: Auth) {
       return;
     }
     if (details.promo_amount_cents !== undefined &&
-        (details.promo_amount_cents < 10000 || details.promo_amount_cents >= details.amount_cents)) {
-      setError("The discounted total must be at least $100 and less than the regular total.");
+        (details.promo_amount_cents < MIN_QUOTE_CENTS || details.promo_amount_cents >= details.amount_cents)) {
+      setError("The discounted total must be at least $0.50 and less than the regular total.");
       return;
     }
     setError("");
@@ -87,9 +88,12 @@ export function OwnerQuoteInvite({ headers }: Auth) {
 
   return (
     <details className="mb-3 rounded-xl border border-border bg-card px-4 text-sm">
-      <summary className="cursor-pointer py-3 font-semibold">Custom deep clean · email only</summary>
+      <summary className="cursor-pointer py-3 font-semibold">
+        <span>Custom deep clean · email only</span>{" "}
+        <span className="inline-block rounded bg-sage px-2 py-1 text-sage-foreground">Promo code</span>
+      </summary>
       <form key={formKey} hidden={!!quote} onSubmit={review} className="pb-3" autoComplete="off">
-        <p className="mb-3">Create a private booking link after agreeing on the scope and total. No client phone number required.</p>
+        <p className="mb-3">Enter the full price before discounts. The client must book with the email below. You’ll share the link yourself.</p>
         <label className="block">Customer email
           <input className={input} name="email" type="email" required maxLength={254} />
         </label>
@@ -98,7 +102,7 @@ export function OwnerQuoteInvite({ headers }: Auth) {
             <input className={input} name="zip" inputMode="numeric" pattern="[0-9]{5}" required maxLength={5} />
           </label>
           <label className="min-w-0">Total price ($)
-            <input className={input} name="amount" type="number" inputMode="decimal" required min={100} max={3000} step="0.01" />
+            <input className={input} name="amount" type="number" inputMode="decimal" required min={MIN_QUOTE_CENTS / 100} max={MAX_QUOTE_CENTS / 100} step="0.01" />
           </label>
           {([["bedrooms", "Bedrooms", 1, 5], ["full_baths", "Full baths", 1, 5],
             ["half_baths", "Half baths", 0, 2], ["windows", "Interior windows with blinds", 0, 40]] as const).map(([name, label, min, max]) =>
@@ -110,33 +114,42 @@ export function OwnerQuoteInvite({ headers }: Auth) {
           <input type="checkbox" className="size-5 shrink-0" checked={addPromo} onChange={e => setAddPromo(e.target.checked)} />
           Include a private promo code
         </label>
-        {addPromo && <label className="mb-2 block">Final total with code ($)
-          <input className={input} name="promo_price" type="number" inputMode="decimal" min={100} max={3000} step="0.01" required />
-        </label>}
+        {addPromo && <div className="mb-2 rounded-lg bg-sage/30 p-3">
+          <label className="block font-semibold">Final total with code ($)
+            <input className={input} name="promo_price" type="number" inputMode="decimal" min={MIN_QUOTE_CENTS / 100} max={MAX_QUOTE_CENTS / 100} step="0.01" required aria-describedby="promo-total-hint" />
+          </label>
+          <p id="promo-total-hint" className="mt-2">Enter the price the client will pay. We’ll calculate the discount and generate a code when you create the link.</p>
+        </div>}
         {extras.map(([name, label]) => <label key={name} className="flex min-h-11 items-center gap-2">
           <input type="checkbox" className="size-5 shrink-0" name={name} />{label}
         </label>)}
         <Button type="submit" variant="outline" className="mt-2 w-full">Review quote</Button>
       </form>
       {quote && <div className="space-y-2 pb-3">
-        <p className="text-base font-semibold break-words">${(quote.amount_cents / 100).toFixed(2)} · {quote.email}</p>
-        {quote.promo_amount_cents !== undefined && <p className="font-semibold">With promo code · ${(quote.promo_amount_cents / 100).toFixed(2)} total</p>}
+        <p className="text-base font-semibold break-words">{quote.email}</p>
+        <p>{quote.promo_amount_cents !== undefined ? "Regular total" : "Total"} · ${(quote.amount_cents / 100).toFixed(2)}</p>
+        {quote.promo_amount_cents !== undefined && <div className="rounded-lg bg-sage/30 p-3">
+          <p>Discount · ${((quote.amount_cents - quote.promo_amount_cents) / 100).toFixed(2)} off</p>
+          <p className="text-base font-semibold">With promo code · ${(quote.promo_amount_cents / 100).toFixed(2)} total</p>
+        </div>}
         <p>ZIP {quote.zip} · {quote.bedrooms} bedrooms · {quote.full_baths} full baths · {quote.half_baths} half baths</p>
         <p>Deep clean including oven, fridge, cabinets and microwave interiors, reachable fans and vents, baseboards, doors, stairs and floors under accessible furniture.</p>
         <p>{quote.windows} interior windows with blinds</p>
         {extras.map(([name, label]) => quote[name] && <p key={name}>{label}</p>)}
         {url ? <>
-          <p>This private link expires in 72 hours. Copy {promoCode ? "the link and code" : "it"} before leaving this page. No message has been sent.</p>
+          <p>This private link expires in 72 hours. No message has been sent.</p>
+          <p className="font-semibold">{promoCode ? "1. Copy and share the link first." : "Copy and share the link before leaving this page."}</p>
           <Button type="button" className="w-full" onClick={async () => {
             try { await navigator.clipboard.writeText(url); setCopy("copied"); }
             catch { setCopy("manual"); }
           }}>Copy private quote link</Button>
-          {copy === "copied" && <p role="status">Copied. Send the link by email.</p>}
+          {copy === "copied" && <p role="status">Copied. Send the link privately to the client{promoCode ? " before copying the code" : ""}.</p>}
           {copy === "manual" && <label className="block">Select and copy the link
             <input className={input} readOnly value={url} onFocus={e => e.target.select()} />
           </label>}
           {promoCode && <div className="space-y-2 rounded-lg border p-3">
-            <p>Send this code separately. The client must apply it before saving a card to lock in the discounted price.</p>
+            <p className="font-semibold">2. Share the code separately.</p>
+            <p>Copy it or give it to the client in person. They must apply it before saving a card to lock in the discounted total.</p>
             <p className="break-all font-mono text-base font-semibold">{promoCode}</p>
             <Button type="button" className="w-full" onClick={async () => {
               try { await navigator.clipboard.writeText(promoCode); setCopy("promo"); }
@@ -149,7 +162,9 @@ export function OwnerQuoteInvite({ headers }: Auth) {
             setPromoCode(""); setAddPromo(false); setQuote(null); setUrl(""); setCopy(""); setFormKey(k => k + 1);
           }}>New quote</Button>
         </> : <>
-          <p>Check the full price and scope before creating the link. You’ll send it yourself.</p>
+          <p>{quote.promo_amount_cents !== undefined
+            ? "Check both prices and the scope. Creating the link also generates your promo code."
+            : "Check the full price and scope before creating the link. You’ll send it yourself."}</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" disabled={busy} onClick={() => { setQuote(null); setError(""); }}>Edit quote</Button>
             <Button type="button" disabled={busy} onClick={create}>{busy ? "Creating…" : "Create private link"}</Button>
