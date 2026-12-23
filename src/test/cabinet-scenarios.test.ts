@@ -1284,6 +1284,7 @@ describe("two-cleaner visit through the real handlers", () => {
     try {
       teamServices(origin);
       const owner = await openOwner(context, origin + "/owner");
+      await owner.getByRole("button", { name: "Owner tools" }).click();
       await owner.getByText("Custom deep clean · email only", { exact: true }).click();
       await owner.getByLabel("Include a private promo code").check();
       for (const [field, value] of Object.entries({

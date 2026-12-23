@@ -124,6 +124,36 @@ describe("owner login and visit switching", () => {
     expect(await screen.findByRole("button", { name: /Casey Beta/ })).toBeInTheDocument();
   });
 
+  it("opens on active visits with one discount button and keeps history and custom quotes accessible", async () => {
+    sessionStorage.setItem("gh_owner_session", "test-owner-session");
+    const normal = vi.mocked(fetch).getMockImplementation()!;
+    const rows = [
+      visits[0],
+      { ...visits[1], status: "paid" },
+      { ...visits[1], id: "urgent", client_name: "Check Issue", status: "paid", issue_open: true },
+      { ...visits[1], id: "cancelled", client_name: "Cancelled Visit", status: "cancelled" },
+    ];
+    vi.mocked(fetch).mockImplementation(async (url, init) =>
+      String(url).includes("view=list")
+        ? { ok: true, json: async () => ({ ok: true, visits: rows }) } as Response
+        : normal(url, init));
+    open();
+    expect(await screen.findByRole("button", { name: "Active (2)" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Casey Alpha/ })).toBeVisible();
+    expect(screen.getAllByText("Check Issue")).toHaveLength(1);
+    expect(screen.queryByText("Casey Beta")).toBeNull();
+    expect(screen.queryByText("Cancelled Visit")).toBeNull();
+    expect(screen.getByRole("button", { name: "Personal discount" })).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Custom deep clean · email only")).not.toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "All visits (4)" }));
+    expect(screen.getByText("Casey Beta")).toBeVisible();
+    expect(screen.getByText("Cancelled Visit")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Owner tools" }));
+    expect(screen.getByText("Custom deep clean · email only")).toBeVisible();
+    expect(screen.getByText("Cleaners — directory")).toBeVisible();
+  });
+
   it("restores every loaded row when stored filters hide all visible results", async () => {
     sessionStorage.setItem("gh_owner_session", "test-owner-session");
     localStorage.setItem("gh_hide_test", "1");
