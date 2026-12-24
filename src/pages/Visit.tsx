@@ -60,6 +60,10 @@ type VisitData = {
   cleaner?: { name: string; photo: string; phone?: string; lead_name?: string } | null;
   email_only?: boolean;
   email_access_confirmed?: boolean;
+  email_access_can_confirm?: boolean;
+  entry_ready?: boolean;
+  entry_revision?: string;
+  entry_changed_after_start?: boolean;
   // The rooms this visit covers — the same list the cleaner checklist
   // and the owner report show (from the stored work scope).
   rooms?: string[];
@@ -803,9 +807,10 @@ const Visit = () => {
   const [noteSaved, setNoteSaved] = useState(false);
   const [entrySecret, setEntrySecret] = useState("");
   const [lockupDate, setLockupDate] = useState<string | null>(null);
-  const [entrySaved, setEntrySaved] = useState(false);
+  const [entryRemoved, setEntryRemoved] = useState(false);
+  const [entryError, setEntryError] = useState("");
   const [entryEditorOpen, setEntryEditorOpen] = useState(false);
-  const entryToggleRef = useRef<HTMLButtonElement>(null);
+  const entryHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const [confirmingCard, setConfirmingCard] = useState(false);
   const visitRead = useRef(0);
@@ -847,19 +852,23 @@ const Visit = () => {
         if (refreshReport) setRefreshVersion((version) => version + 1);
         // A confirmation can arrive while the customer is typing.
         // Refresh untouched fields only. Never refill a private code.
+        // An unsaved code must never follow a new team, time or entry revision.
         const previous = background ? dataRef.current : null;
+        const entryChanged = previous && previous.entry_revision !== j.entry_revision;
         const method = (v: VisitData) => v.entry?.method ?? toVisitMethod(v.entry_choice?.method ?? null);
         const note = (v: VisitData) => v.entry?.note ?? v.entry_choice?.notes ?? "";
         setZones(value => previous && value !== (previous.no_photo_zones ?? "") ? value : j.no_photo_zones ?? "");
-        setLockupDate(value => previous && previous.entry_date === j.entry_date &&
+        setLockupDate(value => previous && !entryChanged && previous.entry_date === j.entry_date &&
           value !== (previous.lockup_requested ? previous.entry_date : null)
           ? value : j.lockup_requested ? j.entry_date ?? null : null);
-        setEntryMethod(value => previous && value !== method(previous) ? value : method(j));
-        setEntryNote(value => previous && value !== note(previous) ? value : note(j));
-        if (!previous || previous.state !== j.state) setEntrySecret("");
-        if (!previous) {
-          setEntrySaved(false);
+        setEntryMethod(value => previous && !entryChanged && value !== method(previous) ? value : method(j));
+        setEntryNote(value => previous && !entryChanged && value !== note(previous) ? value : note(j));
+        if (!previous || entryChanged || previous.state !== j.state) setEntrySecret("");
+        if (!previous || entryChanged) {
+          setEntryRemoved(false);
           setNoteSaved(false);
+          setEntryError("");
+          setEntryEditorOpen(false);
         }
       }
     } catch {
@@ -883,33 +892,44 @@ const Visit = () => {
 
   // The date is local to the service area. Keep the open visit current through
   // arrival and report preparation, then stop before the payment screen.
+  const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const serviceDay = data?.state === "confirmed" && (data.cleaning_started || data.report_preparing ||
-    data.booking?.confirmed_date === new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
+    data.booking?.confirmed_date === todayET);
+  const emailEntryDate = data?.email_only && data.entry_available ? data.entry_date : null;
   useEffect(() => {
     if (busy || confirmingCard) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") void load(true, true);
     };
-    const timer = (data?.state === "awaiting_confirmation" || serviceDay) && !data?.preview
-      ? window.setInterval(onVisible, 45_000) : undefined;
+    // A page left open overnight still needs today's server-side eligibility.
+    // Before the visit, check the local day without polling the server.
+    const poll = data?.state === "awaiting_confirmation" || serviceDay || emailEntryDate === todayET;
+    const timer = (poll || emailEntryDate) && !data?.preview
+      ? window.setInterval(() => {
+          if (poll || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }) !== todayET) onVisible();
+        }, 45_000) : undefined;
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [load, data?.state, data?.preview, serviceDay, busy, confirmingCard]);
+  }, [load, data?.state, data?.preview, emailEntryDate, todayET, serviceDay, busy, confirmingCard]);
 
   // V7: returns whether the write actually landed, so callers never
   // show a success note after a failed save.
   const post = async (payload: Record<string, unknown>): Promise<boolean> => {
+    const entryAction = ["confirm_access", "save_entry", "delete_entry", "set_entry_choice"].includes(String(payload.action))
+      || (payload.action === "update_access" && "notes" in payload);
     visitRead.current++; // A late GET must not undo a successful write.
     setBusy(true);
     setError("");
+    setEntryError("");
     try {
       const r = await fetch("/api/visit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bt, ...payload }),
+        body: JSON.stringify({ bt, ...payload, entry_revision: entryAction ? data?.entry_revision : undefined }),
+        redirect: "error",
       });
       const j = (await r.json()) as VisitData & { ok: boolean; error?: string };
       if (payload.action === "cancel" && r.status === 409 && j.error === "cancellation_fee_changed") {
@@ -926,9 +946,26 @@ const Visit = () => {
         setRefreshFailed(false);
         if (["save_entry", "delete_entry", "set_entry_choice"].includes(String(payload.action))) {
           setLockupDate(j.lockup_requested ? j.entry_date ?? null : null);
+          setEntryMethod(j.entry?.method ?? toVisitMethod(j.entry_choice?.method));
+          setEntryNote(j.entry?.note ?? j.entry_choice?.notes ?? "");
+          setNoteSaved(false);
+          setEntrySecret("");
+          setEntryRemoved(payload.action === "delete_entry");
+          setEntryEditorOpen(false);
+          entryHeadingRef.current?.focus();
         }
+        if (payload.action === "update_access" && "notes" in payload) setEntryNote(j.entry?.note ?? "");
         setReviewedCancelFee(null);
         return true;
+      }
+      if (entryAction && j.error === "secret_in_note") {
+        setEntryError("Keep codes out of notes. Use the private Entry details field instead.");
+        return false;
+      }
+      if (entryAction && ["entry_changed", "entry_not_ready", "entry_not_available", "entry_date_changed", "entry_sync_failed"].includes(j.error ?? "")) {
+        await load(false);
+        setEntryError("Your entry settings may have changed. Review the latest details before trying again.");
+        return false;
       }
       if (j.error === "cleaning_started") {
         await load();
@@ -949,16 +986,19 @@ const Visit = () => {
         setError(j.error === "date_not_offered"
           ? "That date is no longer available. Refresh your visit or request a different date."
           : "Please choose a valid future date. That date is no longer available.");
-      } else if (j.error === "entry_sync_failed" || j.error === "entry_date_changed") {
-        setError("We couldn’t confirm your entry settings. Refresh and check them before your visit.");
       } else if (j.error === "proposal_not_saved") {
         setError("We couldn't save your date request. Your current date has not changed. Please try again.");
       } else {
-        setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+        (entryAction ? setEntryError : setError)("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
       }
       return false;
     } catch {
-      setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      if (entryAction) {
+        await load(false, true);
+        setEntryError("We lost the connection. Check the latest entry status before trying again.");
+      } else {
+        setError("Something went wrong — please try again, or email hello@gatehousehomecleaning.com.");
+      }
       return false;
     } finally {
       setBusy(false);
@@ -1011,13 +1051,22 @@ const Visit = () => {
     !isPreview && data && ["awaiting_confirmation", "confirmed", "date_declined", "date_passed"].includes(data.state);
   const canCancel = canReschedule || (!scheduleLocked && !isPreview && (data?.state === "card_needed" || data?.state === "card_failed"));
   // A parking-only note or an "add later" preference does not tell the cleaner how to get in.
-  const entryReady = data?.entry?.method === "home" || data?.entry?.method === "someone"
+  const entryReady = data?.entry_ready ?? (data?.entry?.method === "home" || data?.entry?.method === "someone"
     || (data?.entry?.method === "arrange" && (data.entry.has_secret
       || (data.entry_choice?.detail === "other" && Boolean(data.entry.note.trim()))))
-    || (!data?.entry?.method && entryChoiceSettled(data?.entry_choice?.method));
+    || (!data?.entry?.method && entryChoiceSettled(data?.entry_choice?.method)));
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
   const savedEntryMethod = data?.entry?.method ?? toVisitMethod(data?.entry_choice?.method);
+  const entryEdits = entryMethod !== savedEntryMethod || !!entrySecret.trim() ||
+    entryNote !== (data?.entry?.note ?? data?.entry_choice?.notes ?? "") ||
+    lockupDate !== (data?.lockup_requested ? data.entry_date : null);
+  const entryOpen = !isPreview && data?.entry_available && !data.report_preparing &&
+    (data.state === "confirmed" || data.state === "issue_open");
+  const entryDate = data?.entry_date || (data?.state === "confirmed" ? b.confirmed_date : null);
+  const entryWindow = data?.state === "confirmed" ? b.window : null;
+  const canConfirmAccess = data?.email_access_can_confirm && data.entry_revision && entryReady &&
+    entryDate && (entryWindow || data.state === "issue_open");
   const entryNeeded = !isPreview && data?.entry_available && !data.email_access_confirmed && !entryReady && !data.cleaning_started && !data.report_preparing;
   const paymentNote = data?.state === "confirmed" && !cardChoiceNeeded && !data.report_preparing &&
     !data.charge_timer_blocked && !data.charge_timer_block_reason && (
@@ -1035,8 +1084,6 @@ const Visit = () => {
       </span>
     </p>
   );
-  // Today's date controls arrival help. Only a recorded start advances the journey.
-  const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   // MB-29: a past date can never be confirmed (the server refuses it
   // later) — say so now instead of a generic error after the round trip.
   const tomorrowET = new Date(Date.parse(`${todayET}T12:00:00Z`) + 86400000).toISOString().slice(0, 10);
@@ -1109,7 +1156,7 @@ const Visit = () => {
       <div className="min-w-0 text-left">
         <p className="text-sm uppercase tracking-wide text-muted-foreground">{data.cleaner.lead_name ? "Your cleaning team" : "Your cleaner"}</p>
         <p className="font-heading text-xl font-bold break-words">{data.cleaner.name}</p>
-        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner{data.email_only ? ". Gatehouse coordinates entry by email." : " and handles entry."}</p>}
+        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner{data.email_only ? ". Gatehouse coordinates access." : " and handles entry."}</p>}
         {!data.email_only && data.cleaner.phone && (
           <p className="text-sm">
             <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.lead_name || data.cleaner.name}</a> · {data.cleaner.phone}
@@ -1169,7 +1216,7 @@ const Visit = () => {
 
         {!loading && data && data.state !== "invalid_link" && data.state !== "transient_error" && (
           <div>
-              <Button variant="ghost" size="sm" className="float-right ml-2 min-h-11 px-2" onClick={() => void load()}>
+              <Button variant="ghost" size="sm" disabled={busy} className="float-right ml-2 min-h-11 px-2" onClick={() => void load()}>
                 <RefreshCw aria-hidden="true" className="mr-1 h-4 w-4" /> Refresh
               </Button>
               <h1 className="mb-3 min-h-11 pt-1 text-left font-heading text-3xl font-bold text-sage-foreground md:text-4xl" aria-live="polite">
@@ -1178,6 +1225,7 @@ const Visit = () => {
                   : STATE_HEADLINE[data.state] ?? "Your visit"}
               </h1>
             {refreshFailed && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">Couldn't refresh your visit — showing the last loaded version. Try again in a moment.</p>}
+            {entryError && !entryOpen && <p role="alert" className="mb-3 text-destructive">{entryError}</p>}
             {pendingChange}
             {data.cleaning_started && <p className="mb-4">We’ll email your report after cleaning. For help now, {data.email_only ? emailGatehouse : <a className="underline" href="tel:+17705258599">call Gatehouse</a>}.</p>}
         {data.state === "confirmed" && (
@@ -1197,13 +1245,6 @@ const Visit = () => {
                     <p className="font-semibold">Cleaner assignment pending</p>
                     <p className="text-sm text-foreground">We’ll email you when your cleaner is assigned. If your visit is approaching and no cleaner is shown here, <a className="underline" href="mailto:hello@gatehousehomecleaning.com">contact Gatehouse</a>.</p>
                   </div>
-                )}
-                {data.email_only && !data.cleaning_started && !data.report_preparing && (
-                  <p role="status" className="mt-3 rounded-xl bg-sage/30 p-3">
-                    {data.email_access_confirmed ? <strong>Entry confirmed by email.</strong> : <>
-                      <strong>Confirm entry by email on your visit day.</strong> Reply to your confirmation or {emailGatehouse} before your cleaning team leaves for your home. Without confirmation, we’ll cancel at no charge. Keep entry codes on this private page.
-                    </>}
-                  </p>
                 )}
                 {bookingDetails}
                 {!entryNeeded && paymentNote}
@@ -1240,33 +1281,62 @@ const Visit = () => {
                 Your cleaner confirmed they locked up and left your home on {fmtDateUS(data.locked_on)}.
               </p>
             )}
-            {!isPreview && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.state === "issue_open") && data.entry_available && (
+            {entryOpen && (
               <section className={entryReady ? "mb-4 rounded-2xl border border-border bg-card p-4 text-left" : "mb-4 rounded-2xl border border-primary/40 bg-card p-4 text-left"} aria-labelledby="visit-entry-heading">
-                <h2 id="visit-entry-heading" className="flex items-center gap-2 font-heading text-lg font-bold">
-                  {entryReady && <CheckCircle2 size={19} className="text-sage-foreground" aria-hidden="true" />}Home entry
+                <h2 id="visit-entry-heading" ref={entryHeadingRef} tabIndex={-1} className="flex items-center gap-2 font-heading text-lg font-bold">
+                  {entryReady && (!data.email_only || data.email_access_confirmed) && <CheckCircle2 size={19} className="text-sage-foreground" aria-hidden="true" />}Home entry
                 </h2>
+                {entryError && <p role="alert" className="mt-2 text-destructive">{entryError}</p>}
+                {entryRemoved && <p role="status" className="mt-2">Entry instructions removed. If you used a code, disable it on your lock, too.</p>}
                 {data.state === "issue_open" && <p className="mt-1 text-sm">Add entry instructions for your re-clean. Previous entry codes were removed after the original visit.</p>}
                 <p className="mt-1 text-sm text-muted-foreground" role="status">
-                  {entryReady ? <><span className="font-semibold text-sage-foreground">Entry instructions saved.</span>{" "}
+                  {data.cleaning_started ? (data.entry_changed_after_start
+                    ? "Entry changed during cleaning. Gatehouse can see the update. If you shared a code, disable it on your lock when it’s no longer needed."
+                    : "Changing entry details now won’t stop the cleaning. Disable any old code on your lock, too.")
+                    : entryReady ? <><span className="font-semibold text-sage-foreground">Entry instructions saved.</span>{" "}
                     {savedEntryMethod === "home" ? "You’ll be home to let your cleaner in."
-                      : savedEntryMethod === "someone" ? "Someone will meet your cleaner." : null}</>
+                      : savedEntryMethod === "someone" ? "Someone will meet your cleaner."
+                      : data.entry_choice?.detail === "lockbox" ? "Your cleaner will use the lockbox."
+                      : data.entry_choice?.detail === "door_code" ? "Your cleaner will use the door code."
+                      : data.entry?.has_secret ? "Your cleaner will use your private entry details." : "Your cleaner will follow your entry instructions."}</>
                     : data.email_access_confirmed ? "You can add private entry instructions here if needed."
+                    : data.entry?.has_secret ? "The saved entry details aren’t available. Please replace them before the visit."
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
-                {!entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
+                {data.email_only && !data.cleaning_started && !refreshFailed && (
+                  <div className="mt-3 space-y-2 rounded-xl bg-sage/30 p-3">
+                    {data.email_access_confirmed ? (
+                      <p role="status"><strong>Access confirmed for today.</strong> If you change the entry instructions, you’ll need to confirm again.</p>
+                    ) : <>
+                      {canConfirmAccess ? (
+                        entryEditorOpen || entryEdits ? <p>{entryEdits ? "Save your changes or refresh to discard them before confirming access." : "Close entry settings to confirm access."}</p> : <>
+                          <p className="font-semibold">{fmtDateUS(entryDate)}{entryWindow && ` · ${formatArrivalWindow(entryWindow)}`}</p>
+                          <p id="entry-permission">You’re allowing your cleaning team to enter today as arranged above. This does not authorize payment.</p>
+                          <Button variant="hero" className="min-h-12 w-full px-3" disabled={busy}
+                            aria-describedby="entry-permission" onClick={() => void post({ action: "confirm_access" })}>
+                            Confirm access for today
+                          </Button>
+                        </>
+                      ) : <p>{entryDate === todayET
+                        ? entryReady ? "Access is on hold. Please check with Gatehouse before the team leaves." : "Save your entry details first, then confirm access here."
+                        : "Come back here on your visit day to confirm access. Saving instructions alone doesn’t give permission to enter."}</p>}
+                      <p className="text-sm">You can also {emailGatehouse} to confirm. Never email a code. Without confirmation, we’ll cancel at no charge.</p>
+                    </>}
+                  </div>
+                )}
+                {!data.cleaning_started && !entryEditorOpen && !data.lockup_requested && data.entry_date && entryMethod === "arrange" &&
                   <p className="mt-2">Will the home be empty? You can request a lock-up confirmation in your entry instructions.</p>}
                 {data.lockup_requested && !entryEditorOpen &&
-                  <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email.</p>}
+                  <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email once they’ve checked the door.</p>}
                 <Button
-                  ref={entryToggleRef} className="mt-3 w-full min-h-12 sm:w-auto" variant={entryReady || data.email_access_confirmed ? "outline" : "hero"}
+                  disabled={busy} className="mt-3 w-full min-h-12 sm:w-auto" variant={entryReady || data.email_access_confirmed ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
                   onClick={() => setEntryEditorOpen((open) => !open)}
                 >
                   {entryEditorOpen ? "Hide entry settings" : entryReady ? "Edit entry instructions" : "Add entry instructions"}
                 </Button>
                 {!data.email_only && !data.cleaning_started && !data.report_preparing && (data.state === "confirmed" || data.entry_date) && <p className="mt-2 text-base">{CLIENT_CALL}</p>}
-                {data.email_only && data.state === "issue_open" && data.entry_date && <p className="mt-2">Please {emailGatehouse} to confirm entry before your re-clean.</p>}
                 <div id="visit-entry-editor" hidden={!entryEditorOpen} className="mt-4">
                 <h3 className="font-semibold mb-3">How would you like to arrange entry?</h3>
                 {!entryChoiceSettled(data.entry_choice?.method as EntryMethodChoice | null) && !data.entry?.method && (
@@ -1284,13 +1354,13 @@ const Visit = () => {
                     { key: "arrange", label: "I’ll arrange entry before the visit." },
                   ].map((o) => (
                     <label key={o.key} className="flex min-h-[44px] items-center gap-2 text-sm">
-                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} disabled={busy} onChange={() => { if (o.key !== "arrange" && entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return; if (o.key !== "arrange") setEntrySecret(""); setEntryMethod(o.key); if (o.key !== "arrange") setLockupDate(null); setEntrySaved(false); }} className="h-5 w-5" />
+                      <input type="radio" name="entry-method" value={o.key} checked={entryMethod === o.key} disabled={busy} onChange={() => { if (o.key !== "arrange" && entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return; if (o.key !== "arrange") setEntrySecret(""); setEntryMethod(o.key); if (o.key !== "arrange") setLockupDate(null); setEntryRemoved(false); }} className="h-5 w-5" />
                       {o.label}
                     </label>
                   ))}
                 </div>
                 {(entryMethod === "home" || entryMethod === "someone") && (
-                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. You can add an optional preparation note above.</p>
+                  <p className="text-sm text-foreground mb-3">No codes or keys are needed for this choice. You can add an optional note below.</p>
                 )}
                 {entryMethod === "arrange" && (
                   <>
@@ -1298,33 +1368,27 @@ const Visit = () => {
                       <label className="mb-3 flex min-h-12 items-start gap-3 rounded-xl border p-3">
                         <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" disabled={busy}
                           checked={lockupDate === data.entry_date}
-                          onChange={e => { setLockupDate(e.target.checked ? data.entry_date ?? null : null); setEntrySaved(false); }} />
+                          onChange={e => { setLockupDate(e.target.checked ? data.entry_date ?? null : null); setEntryRemoved(false); }} />
                         <span>No one will be home. Please lock up and confirm in my report email.</span>
                       </label>
                     )}
-                    <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (optional — you can add these later)</label>
-                    <input
+                    <label htmlFor="v-entry-secret" className="block text-sm font-medium mb-1.5">Entry details (private)</label>
+                    <input type="password" autoComplete="off" spellCheck={false}
                       id="v-entry-secret" disabled={busy} value={entrySecret} onChange={(e) => setEntrySecret(e.target.value)} maxLength={1000}
-                      className="w-full rounded-xl border border-border bg-background p-3 text-sm mb-3"
-                      placeholder="e.g. Temporary guest code, lockbox location"
+                      className="w-full rounded-xl border border-border bg-background p-3 text-base mb-3"
+                      placeholder="Door or lockbox code"
                     />
-                    <p className="text-sm text-muted-foreground mb-3">If your lock supports a temporary guest code, use that. Never share your main alarm code.</p>
+                    <p className="text-sm text-muted-foreground mb-3">If possible, use a temporary guest code that works only during this visit. Never share your main alarm code.</p>
                   </>
                 )}
                 <div className="flex flex-wrap gap-3">
                   <Button
                     variant="hero" disabled={busy || !entryMethod}
                     onClick={() => {
-                      setEntrySaved(false);
+                      setEntryRemoved(false);
                       const arrange = entryMethod === "arrange";
                       const details = arrange && entrySecret.trim() ? entrySecret : "";
-                      void post({ action: "save_entry", method: entryMethod, lockup_on: arrange ? lockupDate ?? undefined : undefined, note: entryNote, secret: details, secret_action: arrange ? (details ? "replace" : "keep") : undefined }).then((ok) => {
-                        if (!ok) return;
-                        setEntrySaved(true);
-                        setEntrySecret("");
-                        setEntryEditorOpen(false);
-                        entryToggleRef.current?.focus();
-                      });
+                      void post({ action: "save_entry", method: entryMethod, lockup_on: arrange ? lockupDate ?? undefined : undefined, note: entryNote, secret: details, secret_action: arrange ? (details ? "replace" : "keep") : undefined });
                     }}
                   >
                     {entryMethod !== "arrange" ? "Save entry choice" : entrySecret.trim() ? "Save entry details" : data.entry?.has_secret ? "Keep saved details" : "Add later"}
@@ -1333,39 +1397,38 @@ const Visit = () => {
                     <Button
                       variant="outline" disabled={busy}
                       onClick={() => {
-                        setEntrySaved(false);
+                        setEntryRemoved(false);
                         if (entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return;
-                      void post({ action: "delete_entry" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
+                        void post({ action: "delete_entry" });
                       }}
                     >
                       Remove entry arrangement
                     </Button>
                   )}
-                  <Button
+                  {!data.cleaning_started && <Button
                     variant="outline" disabled={busy}
                     onClick={() => {
-                      setEntrySaved(false);
+                      setEntryRemoved(false);
                       if (entrySecret.trim() && !window.confirm("Discard the entry details you just typed?")) return;
-                      void post({ action: "set_entry_choice", method: "decide_later" }).then((ok) => { if (ok) { setEntryMethod(null); setEntryNote(""); setEntrySecret(""); setEntrySaved(true); } });
+                      void post({ action: "set_entry_choice", method: "decide_later" });
                     }}
                   >
                     I’ll decide later — please contact me
-                  </Button>
+                  </Button>}
                 </div>
                 {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
                 <details className="mt-3 text-sm text-muted-foreground">
                   <summary className="cursor-pointer font-medium">Who can see entry details?</summary>
-                  <p className="mt-2">Entry details are encrypted and available only to your {data.cleaner?.lead_name ? "lead cleaner" : "assigned cleaner"} and the Gatehouse owner to coordinate this visit. Access ends when the visit is finished or cancelled, and entry details are deleted after the visit (visit date + 2 days at the latest).</p>
-                  <p className="mt-2">If your cleaner changes, the previous cleaner loses access and you will be asked to add details again. Removing the arrangement deletes it; editing only the note never deletes saved entry details.</p>
+                  <p className="mt-2">Your code is encrypted. Only your assigned lead cleaner can see it on the day of the visit, after access is confirmed. Access ends when the visit is finished or canceled.</p>
+                  <p className="mt-2">If your cleaner changes, check your entry settings. Removing a code here won’t disable it on your lock.</p>
                 </details>
                 </div>
-                {entrySaved && entryEditorOpen && <p className="mt-3 text-sm text-sage-foreground" role="status">Entry preference saved.</p>}
                 <details className="mt-3 border-t border-border">
                   <summary className="cursor-pointer pt-3 pb-2 font-medium">{entryNote.trim() ? "Your note for the cleaner" : "Add a note for your cleaner"}</summary>
                   <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
                   <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Gatehouse and your cleaner can see this note. Put codes in encrypted Entry details only.</p>
                   <textarea
-                    id="v-entry-note" value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
+                    id="v-entry-note" disabled={busy} value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
                     aria-describedby="v-entry-note-help"
                     className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
                     placeholder="e.g. The dog will be in the yard. Please clean the office last."
@@ -1517,7 +1580,7 @@ const Visit = () => {
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
                   {data.email_only ? <>
-                    {data.state === "awaiting_confirmation" && "Once booked, confirm entry by email on your visit day before the team leaves for your home. "}
+                    {data.state === "awaiting_confirmation" && "Once booked, confirm access here or by email on your visit day before the team leaves. "}
                     If the team can’t get in, we’ll email you. The team may leave if you don’t reply within {ENTRY_WAIT} of that email.
                   </> : <>{ENTRY_REMINDER} {(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}</>}
                 </p>

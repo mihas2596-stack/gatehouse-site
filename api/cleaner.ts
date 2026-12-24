@@ -1,4 +1,4 @@
-import { awaitingEmail } from "./_invitation.js";
+import { accessState, confirmRecleanByPhone, readEntry } from "./_entry_gate.js";
 import { jobDispatch, dispatchChoices, dispatchWindow } from "./_job_response.js";
 import { readPriority } from "./_visit_priority.js";
 import { sendReportEmail } from "./_report_delivery.js";
@@ -43,7 +43,7 @@ import {
 // calendar-validated copy (an impossible date like "2026-13-40" is
 // never future). The regex-only local copy used to read it as future.
 // Re-exported so existing imports keep working.
-import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork } from "./_visit_date.js";
+import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, isFutureVisitDate, todayInNewYork, visitDateStartNYMs } from "./_visit_date.js";
 export { isFutureVisitDate };
 // M5: orphan accounting — objects signed for upload but never
 // registered are listed from Storage and counted against the cap.
@@ -55,7 +55,7 @@ import { loadPhotoPublications } from "./_photo_retention.js";
 import { buildWorkRooms } from "./_work_scope.js";
 import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
 import { emailReviewDeadline, reportEmail } from "./_email_copy.js";
-import { cleanerEntryView, deleteAccess, loadAccess } from "./_visit_access.js";
+import { cleanerEntryView, deleteAccess } from "./_visit_access.js";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
 
 type Req = {
@@ -228,7 +228,7 @@ async function resolveVisit(
     ) {
       return { error: "invalid_link", status: 200 };
     }
-    if (visit.cleaner_token_expires && Date.parse(visit.cleaner_token_expires) < Date.now()) {
+    if (visit.cleaner_token_expires && !(Date.parse(visit.cleaner_token_expires) > Date.now())) {
       return { error: "link_expired", status: 410 };
     }
     // C12: a paid or cancelled visit no longer needs a working
@@ -249,7 +249,7 @@ async function resolveVisit(
   const visit = legacyRows.rows[0];
   if (!visit) return { error: "invalid_link", status: 200 };
   if (hasPair(visit)) return { error: "invalid_link", status: 200 };
-  if (visit.cleaner_token_expires && Date.parse(visit.cleaner_token_expires) < Date.now()) {
+  if (visit.cleaner_token_expires && !(Date.parse(visit.cleaner_token_expires) > Date.now())) {
     return { error: "link_expired", status: 410 };
   }
   return { visit, restricted: visit.status === "paid" || visit.status === "cancelled" || visit.status === "refunded" };
@@ -519,7 +519,7 @@ export function effectiveGateDate(
   return recleanDate || effectiveVisitDate(confirmedDate, visitDate);
 }
 
-async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
+async function view(visit: VisitRow, restricted: boolean, role: TeamRole | undefined, token: string, preview: boolean) {
   const full = effectiveChecklist(visit);
   const scope = role ? teamScope(full, role) : full;
   const second = role === "partner";
@@ -539,7 +539,10 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
   const confirmed = confirmation === true;
   const dispatch = jobDispatch(visit);
   const held = dispatch?.answer === "declined" || dispatch?.access === "cancel_requested";
-  const emailPending = !restricted && !held && awaitingEmail(visit);
+  const access = restricted || held || !EDITABLE.has(visit.report_status) ? null : await readEntry(visit.id);
+  const gate = accessState(visit, access);
+  const emailPending = !restricted && !held && gate.emailOnly && !gate.started && EDITABLE.has(visit.report_status) &&
+    (!confirmed || !gate.confirmed);
   if (restricted || held || emailPending || (second && !confirmed)) {
     // C12: paid/cancelled visit — summary only. No address, no entry,
     // no phone, no client notes, no photos, no checklist: a forwarded
@@ -554,8 +557,8 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
       confirmed,
       visit: {
         service: visit.service,
-        date: visit.visit_date,
-        window: visit.window,
+        date: gate.reclean ? visit.reclean_date : visit.visit_date,
+        window: gate.reclean ? null : visit.window,
         address: null,
         access_notes: null,
         entry_choice: { method: null, detail: null, notes: null },
@@ -581,7 +584,7 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
   // failed read falls back to its empty value (fail closed: rooms
   // look not ready, no issue shown) and marks the view degraded, so
   // the client can say so instead of showing an empty state as fact.
-  let degraded = false;
+  let degraded = access === undefined;
   const strictSelect = async <T>(table: string, query: string): Promise<T[]> => {
     const r = await dbSelectStrict<T>(table, query);
     if (!r.ok) degraded = true;
@@ -722,11 +725,49 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
     "gh_events",
     `visit_id=eq.${visit.id}&event=in.(visit_cancelled,report_submitted)&order=created_at.desc&limit=20`,
   );
+  const clientPhone = !second && !gate.emailOnly && confirmed && EDITABLE.has(visit.report_status)
+    ? await loadClientPhone(visit.id) : null;
+  // Photo signing and journal reads can outlive a reassignment, cancellation,
+  // or access edit. Recheck the signed capability and the instructions after
+  // those awaits, before allowing departure or decrypting a guest code.
+  const granted = !preview && !degraded && confirmed && gate.confirmed && EDITABLE.has(visit.report_status);
+  let entryUntil: number | undefined;
+  if (granted) {
+    const current = await readEntry(visit.id);
+    const fresh = await resolveVisit(token);
+    if ("error" in fresh) return { ok: false, error: fresh.error };
+    const latest = accessState(fresh.visit, current);
+    if (fresh.restricted || fresh.role !== role || fresh.visit.updated_at !== visit.updated_at ||
+        !latest.confirmed || latest.revision !== gate.revision || current?.entry_secret !== access?.entry_secret) {
+      return { ok: false, error: "visit_state_changed" };
+    }
+    // A stale tab must not display access past local midnight, token
+    // expiry, or the lifetime of the instruction itself.
+    const tomorrow = new Date(Date.parse(todayInNewYork(Date.now())) + 86400000).toISOString().slice(0, 10);
+    entryUntil = Math.min(visitDateStartNYMs(tomorrow),
+      visit.cleaner_token_expires ? Date.parse(visit.cleaner_token_expires) : Infinity,
+      current?.expires_at ? Date.parse(current.expires_at) : Infinity);
+    if (!(entryUntil > Date.now())) return { ok: false, error: "visit_state_changed" };
+  }
+  if (dispatch?.access === "confirmed" && !granted) dispatch.access = null;
+  const showSecret = granted && gate.requiresCode;
+  const entry = second ? null : cleanerEntryView(
+    access && !showSecret ? { ...access, entry_secret: null } : access ?? null, {
+      status: visit.status, report_status: visit.report_status,
+      cleaner_id: visit.cleaner_id ?? null, reclean: recleanForEntry,
+    }, confirmed, revokeEvents);
+  if (showSecret && !second && !entry?.secret) return { ok: false, error: "visit_state_changed" };
   return {
     ok: true,
     confirmed,
     ...(role ? { team } : {}),
-    ...(full.email_only ? { email_only: true } : {}),
+    ...(gate.emailOnly ? { email_only: true, client_confirmed_entry: granted && gate.source === "client" } : {}),
+    entry_authorized: granted,
+    ...(!second ? { entry_ready: gate.ready, entry_requires_code: gate.requiresCode } : {}),
+    entry_valid_until: entryUntil,
+    entry_changed_after_start: gate.changedAfterStart,
+    ...(gate.reclean && !gate.emailOnly && !second && confirmed && gate.today && gate.ready && !granted && !preview && !degraded
+      ? { reclean_entry_revision: gate.revision } : {}),
     ...(!second && dispatch ? { dispatch } : {}),
     visit: {
       service: visit.service,
@@ -741,11 +782,7 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
         detail: visit.entry_detail ?? null,
         notes: visit.entry_notes ?? null,
       },
-      entry: second ? null : cleanerEntryView(await loadAccess(visit.id), {
-        status: visit.status, report_status: visit.report_status,
-        cleaner_id: (visit as unknown as { cleaner_id?: string | null }).cleaner_id ?? null,
-        reclean: recleanForEntry,
-      }, confirmed, revokeEvents),
+      entry,
       client_notes: noteEvents[0]?.detail?.text ?? null,
       no_photo_zones: visit.no_photo_zones,
       // A4: the full client name — the header must show the whole name,
@@ -753,13 +790,15 @@ async function view(visit: VisitRow, restricted = false, role?: TeamRole) {
       client_name: visit.client_name,
       client_first_name: firstName,
       // The existing signed cleaner-link gate scopes this contact to one job.
-      client_phone: !second && !full.email_only && visit.status !== "cancelled" && visit.status !== "paid"
-        && visit.report_status !== "sent" && visit.report_status !== "submitted"
-        && confirmed ? await loadClientPhone(visit.id) : null,
+      client_phone: clientPhone,
     },
     // MA-03: a legacy row with no stored checklist gets the standard
     // scope seeded (derived, not written) — see effectiveChecklist.
-    checklist: { ...scope, previous_report: undefined, delivery: undefined, team_revisions: undefined, partner_note: undefined, email_access: undefined, contact_receipt: undefined, promo_receipt: undefined },
+    checklist: {
+      rooms: scope.rooms, problem_note: scope.problem_note, concerns: scope.concerns,
+      correction: scope.correction, visit_priority: scope.visit_priority, priority_reviewed: scope.priority_reviewed,
+      free_cancellation: scope.free_cancellation, started_at: scope.started_at, submitted_at: scope.submitted_at,
+    },
     // M2: the revision the next checklist save must echo back, or a
     // 409 tells it the row moved first.
     checklist_revision: revisionFor(visit, role),
@@ -1099,7 +1138,7 @@ export default async function handler(req: Req, res: Res) {
           }
         } catch { /* tracking is best-effort */ }
       }
-      const result = await view(resolved.visit, resolved.restricted ?? false, resolved.role);
+      const result = await view(resolved.visit, resolved.restricted ?? false, resolved.role, ct, req.query?.["pv"] === "1");
       return json(result.ok ? 200 : 502, result);
     }
     if (req.method !== "POST") return json(405, { ok: false, error: "method_not_allowed" });
@@ -1124,9 +1163,17 @@ export default async function handler(req: Req, res: Res) {
       return json(409, { ok: false, error: "visit_closed" });
     }
 
+    if (req.query?.["pv"] === "1" || body["pv"] === "1") return json(403, { ok: false, error: "preview_only" });
     const dispatch = jobDispatch(visit);
-    if (full.email_only && ((action === "job_update" && body.choice !== "accept" && body.choice !== "decline") ||
-        (action !== "job_update" && awaitingEmail(visit)))) {
+    const reconfirm = action === "confirm_reclean_entry";
+    const beforeStart = !visit.checklist?.started_at || visit.reclean_status === "scheduled";
+    const checkEntry = reconfirm || (beforeStart && (action === "start_cleaning" ||
+      (action === "job_update" && body.choice === "entry_confirmed") ||
+      (visit.checklist?.email_only && EDITABLE.has(visit.report_status))));
+    const access = checkEntry ? await readEntry(visit.id) : null;
+    const gate = accessState(visit, access);
+    if (gate.emailOnly && ((action === "job_update" && body.choice !== "accept" && body.choice !== "decline") ||
+        (action !== "job_update" && beforeStart && EDITABLE.has(visit.report_status) && !gate.confirmed))) {
       return json(409, { ok: false, error: "email_access_pending" });
     }
     if (second && ["job_update", "sms_consent", "start_cleaning"].includes(action))
@@ -1140,7 +1187,7 @@ export default async function handler(req: Req, res: Res) {
     if (action === "job_update") {
       const choice = body["choice"];
       if (typeof choice !== "string" || !dispatchChoices.includes(choice)) return json(400, { ok: false, error: "invalid_request" });
-      if (req.query?.["pv"] === "1" || body["pv"] === "1") return json(403, { ok: false, error: "preview_only" });
+      if (choice === "entry_confirmed" && !gate.ready) return json(409, { ok: false, error: "entry_not_ready" });
       const range = dispatchWindow(visit.window);
       if (!dispatch || !range || body["version"] !== dispatch.version || dispatch.answer === "declined" ||
           dispatch.access === "cancel_requested" || (visit.visit_date ?? "") < todayInNewYork(Date.now())) {
@@ -1152,8 +1199,20 @@ export default async function handler(req: Req, res: Res) {
         if (confirmed === null) return json(502, { ok: false, error: "db_unavailable" });
         if (!confirmed || visit.status !== "confirmed") return json(409, { ok: false, error: "visit_state_changed" });
       }
+      let version = dispatch.version;
+      // A pre-upgrade phone answer has no epoch. The existing RPC skips
+      // identical replies. Clear that stale answer under CAS only when the
+      // lead explicitly confirms again, then run the normal signed RPC.
+      if (choice === "entry_confirmed" && dispatch.access === "confirmed" && !gate.confirmed) {
+        const old = (visit as { job_response?: object }).job_response;
+        const reset = await dbUpdateReturning<{updated_at: string}>("gh_visits",
+          `id=eq.${visit.id}&updated_at=eq.${encodeURIComponent(version)}&status=eq.confirmed&report_status=eq.none`,
+          { job_response: { ...old, access: null } });
+        if (!reset?.[0]?.updated_at) return json(409, { ok: false, error: "visit_state_changed" });
+        version = reset[0].updated_at;
+      }
       const result = await dbRpc<{ ok?: boolean; dispatch?: typeof dispatch; error?: string }>("gh_record_job_response", {
-        p_id: visit.id, p_link: hashToken(ct), p_version: dispatch.version, p_choice: choice,
+        p_id: visit.id, p_link: hashToken(ct), p_version: version, p_choice: choice,
         p_start: range.start, p_end: range.end,
       });
       if (!result) return json(502, { ok: false, error: "db_unavailable" });
@@ -1187,6 +1246,14 @@ export default async function handler(req: Req, res: Res) {
       return json(409, { ok: false, error: "report_locked", report_status: visit.report_status });
     }
 
+    if (reconfirm) {
+      if (second || gate.emailOnly || !gate.reclean || !gate.today || !gate.ready ||
+          !(await confirmRecleanByPhone(visit, access, body.version))) {
+        return json(409, { ok: false, error: "visit_state_changed" });
+      }
+      return json(200, { ok: true });
+    }
+
     // For new bookings, entry alone is not the start of cleaning. Compete
     // with cancellation against the same confirmed visit and revision.
     const needsStart = visit.checklist?.free_cancellation === true && !visit.checklist.started_at &&
@@ -1195,6 +1262,11 @@ export default async function handler(req: Req, res: Res) {
       if (visit.checklist?.started_at) return json(200, { ok: true, already: true });
       if (!needsStart || visit.status !== "confirmed" || visit.visit_date !== todayInNewYork(Date.now())) {
         return json(409, { ok: false, error: "check_visit_date" });
+      }
+      // Keep legacy, in-person visits without dispatch working. A stored
+      // code or a dispatched visit always needs a current confirmation.
+      if (access === undefined || (("job_response" in visit || gate.requiresCode || gate.emailOnly) && !gate.confirmed)) {
+        return json(409, { ok: false, error: "entry_not_confirmed" });
       }
       const guard = visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "";
       const saved = await dbUpdateCount("gh_visits",

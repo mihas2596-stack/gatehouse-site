@@ -1,3 +1,4 @@
+import { unsafeEntryNote, writeEntry } from "./_entry_gate.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
@@ -1277,7 +1278,7 @@ async function sendConfirmationEmail(args: {
   const paragraphs = [
     details,
     entry,
-    args.emailOnly ? "Please confirm entry by email with Gatehouse on the day of your visit. Your cleaning team will wait for your confirmation before leaving." : CLIENT_CALL,
+    args.emailOnly ? "On the day of your visit, select “Confirm access for today” on your private visit page. You can also confirm entry by email. Never email a door code. Your team will wait for confirmation before leaving." : CLIENT_CALL,
     args.freeCancellation ? CANCELLATION_POLICY_SUMMARY : "Cancel for free at least 48 hours before your visit. Later cancellations cost $25.",
   ];
   const renderedConfirmation = {
@@ -4432,7 +4433,10 @@ export default async function handler(req: Req, res: Res) {
       // never enter the shared customer record.
       if (!row) return json(404, { ok: false, error: "visit_not_found" });
       const value = (parsed.data.access_notes ?? "").trim().slice(0, 1000);
-      const okUpd = await saveAccessNote(row.id, bookingId, value);
+      if (unsafeEntryNote(value)) return json(400, { ok: false, error: "secret_in_note" });
+      const okUpd = "entry_epoch" in row
+        ? !await writeEntry(row, { action: "note", note: value })
+        : await saveAccessNote(row.id, bookingId, value);
       if (!okUpd) return json(500, { ok: false, error: "update_failed" });
       await logEvent(row.id, bookingId, "owner", "access_notes_updated", { length: value.length });
       log("set_access_notes", { booking: bookingId });
@@ -4482,6 +4486,15 @@ export default async function handler(req: Req, res: Res) {
           return dValid ?? rValid;
         })()
         ?? row.visit_date ?? null;
+      if (unsafeEntryNote(note, secret)) return json(400, { ok: false, error: "secret_in_note" });
+      if ("entry_epoch" in row) {
+        if (row.reclean_status !== "scheduled") return json(409, { ok: false, error: "no_reclean_scheduled" });
+        const error = await writeEntry(row, { action: "save", method: "arrange", note, secret,
+          secretAction: "replace", lockup: (row as { lockup_on?: string }).lockup_on });
+        if (error) return json(error === "entry_changed" ? 409 : 502, { ok: false, error });
+        await logEvent(row.id, bookingId, "owner", "entry_secret_set", { reclean_date: recleanDate ?? "" });
+        return json(200, { ok: true, entry_saved: true });
+      }
       const saved = await saveAccess({
         visitId: row.id, bookingId, method: "arrange",
         note, secret, secretAction: "replace",

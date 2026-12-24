@@ -2,9 +2,8 @@ import { issuePromo, validPromoAmount } from "./_promo.js";
 import { jobDispatch } from "./_job_response.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
-import { awaitingEmail, createInvitation, emailAccessStamp } from "./_invitation.js";
-import { todayInNewYork } from "./_visit_date.js";
-import { dbUpdateCount, logEvent } from "./_db.js";
+import { createInvitation } from "./_invitation.js";
+import { accessState, grantAccess, readEntry } from "./_entry_gate.js";
 // Owner visit lists, private quote invitations and email access confirmation.
 //   GET /api/owner?view=list              → latest visits + photo counts
 //   GET /api/owner?view=detail&visit_id=  → one visit: photos (signed URLs),
@@ -19,7 +18,7 @@ import { freeCancellation } from "../src/config/cancellation.js";
 import { cancellationForVisit } from "./visit.js";
 import { paymentBasis } from "./_payment_basis.js";
 import { activeVisitConfirmation, confirmedDateOf, effectiveVisitDate, autoChargeDeadlineMs } from "./_visit_date.js";
-import { decryptEntrySecret, loadAccess, entryIsSettled, type AccessRow } from "./_visit_access.js";
+import { isAccessExpired, entryIsSettled, type AccessRow } from "./_visit_access.js";
 import { loadClientPhone, normalizeClientPhone } from "./_client_contact.js";
 import { photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
@@ -95,7 +94,7 @@ const ALLOWED_ORIGINS = [
   "http://localhost:8080",
 ];
 
-type VisitRow = Record<string, unknown> & { id: string } & Parameters<typeof awaitingEmail>[0];
+type VisitRow = Record<string, unknown> & { id: string } & { checklist?: Checklist | null };
 
 
 // Annotate a visit row for the owner UI: never leak the token hash, and
@@ -104,6 +103,7 @@ type VisitRow = Record<string, unknown> & { id: string } & Parameters<typeof awa
 function annotateVisit(
   v: VisitRow,
   openedAt: string | null,
+  entry?: AccessRow | null,
 ): Record<string, unknown> {
   // Strip the token hash AND the v2 issuance metadata: the panel only
   // needs to know whether the link is reusable, never the internals.
@@ -111,7 +111,7 @@ function annotateVisit(
   // details live only in gh_visit_access (the detail view's `entry`
   // object), and the old column must not keep travelling in
   // list/detail payloads as a second, unencrypted channel.
-  const { cleaner_token_hash, cleaner_link_version, cleaner_link_issuance, access_notes: _legacyAccessNotes, job_response: _privateReply, ...rest } = v as Record<string, unknown> & {
+  const { entry_epoch, entry_phone_epoch, cleaner_token_hash, cleaner_link_version, cleaner_link_issuance, access_notes: _legacyAccessNotes, job_response: _privateReply, ...rest } = v as Record<string, unknown> & {
     cleaner_token_hash?: unknown;
     cleaner_link_version?: unknown;
     cleaner_link_issuance?: unknown;
@@ -123,10 +123,15 @@ function annotateVisit(
     typeof v["report_sent_at"] === "string" ? v["report_sent_at"] : null,
     typeof v["visit_date"] === "string" ? v["visit_date"] : null,
   );
+  const gate = accessState(v, entry);
+  const dispatch = jobDispatch(v);
+  if (dispatch?.access === "confirmed" && !gate.confirmed) dispatch.access = null;
   return {
     ...rest,
-    dispatch: jobDispatch(v),
-    ...(v.checklist ? { checklist: { ...(v.checklist as Checklist), delivery: undefined, previous_report: undefined } } : {}),
+    dispatch,
+    entry_ready: gate.ready, entry_authorized: gate.confirmed,
+    entry_confirmed_by: gate.source, entry_changed_after_start: gate.changedAfterStart,
+    ...(v.checklist ? { checklist: { ...(v.checklist as Checklist), email_access: undefined, email_access_source: undefined, delivery: undefined, previous_report: undefined } } : {}),
     cleaner_concern_open: (v.checklist as Checklist | null)?.concerns?.some((c) => !c.decision) ?? false,
     cleaner_link_issued: Boolean(cleaner_token_hash),
     cleaner_link_active: active,
@@ -266,15 +271,13 @@ export default async function handler(req: Req, res: Res) {
         job_response?:{answer?:string;access?:string} }>("gh_visits", "id=eq." + data.visit_id + "&limit=1");
       if (!result.ok) return json(502,{ok:false,error:"db_error"});
       const v = result.rows[0];
-      if (!v || !v.checklist?.email_only || !v.cleaner_id || v.status !== "confirmed" || !v.updated_at ||
-          v.report_status !== "none" || v.checklist.started_at || v.updated_at !== data.revision ||
-          v.visit_date !== todayInNewYork(Date.now()) || v.job_response?.answer === "declined" ||
-          v.job_response?.access === "cancel_requested") return json(409, {ok:false,error:"visit_state_changed"});
-      const count = await dbUpdateCount("gh_visits",
-        `id=eq.${v.id}&status=eq.confirmed&updated_at=eq.${encodeURIComponent(v.updated_at)}`,
-        {checklist:{...v.checklist, email_access: emailAccessStamp(v)}});
-      if (count !== 1) return json(count < 0 ? 502 : 409,{ok:false,error:"visit_state_changed"});
-      await logEvent(v.id,v.booking_id,"owner","email_access_confirmed",{date:v.visit_date});
+      if (!v?.checklist?.email_only || !v.updated_at || data.revision !== v.updated_at)
+        return json(409, {ok:false,error:"visit_state_changed"});
+      const [entry, journal] = await Promise.all([readEntry(v.id), dbSelectStrict<{id:number;event:string;detail:Record<string, unknown>|null;created_at:string}>(
+        "gh_events", `visit_id=eq.${v.id}&event=in.(visit_confirmed,date_proposed)&order=created_at.desc,id.desc`)]);
+      if (entry === undefined || !journal.ok) return json(502,{ok:false,error:"db_error"});
+      if (!activeVisitConfirmation(journal.rows) || !await grantAccess(v, entry, "owner"))
+        return json(409,{ok:false,error:"visit_state_changed"});
       return json(200,{ok:true});
     }
     const viewName = typeof req.query?.["view"] === "string" ? (req.query["view"] as string) : "list";
@@ -395,12 +398,15 @@ export default async function handler(req: Req, res: Res) {
         .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
       const [emailStatuses, sms] = await Promise.all([loadVisitEmailStatuses([visitId]), loadQuoNotices([visitId])]);
       if (!emailStatuses.ok) return json(502, { ok: false, error: "db_error" });
-      const entryRow = await loadAccess(visitId);
+      const entryRead = await readEntry(visitId);
+      if (entryRead === undefined) return json(502, { ok: false, error: "db_error" });
+      const entryRow = entryRead && !isAccessExpired(entryRead) ? entryRead : null;
+      const gate = accessState(visit, entryRead);
       const entryReminderSent = journalEvents.some((e) => e.event === "entry_reminder_sent");
       return json(200, {
         ok: true,
         visit: {
-          ...annotateVisit(visit, openedAt),
+          ...annotateVisit(visit, openedAt, entryRead),
           sms_notices: sms.notices.get(visitId) ?? [],
           sms_latest: sms.delivery.get(visitId) ?? null,
           sms_status_unavailable: !sms.available,
@@ -411,15 +417,12 @@ export default async function handler(req: Req, res: Res) {
             detail: visit["entry_detail"] ?? null,
             notes: visit["entry_notes"] ?? null,
           },
-          entry_agreed: visit.checklist?.email_only ? !awaitingEmail(visit) : entryIsSettled(entryRow, visit),
+          entry_agreed: visit.checklist?.email_only ? visitConfirmed && gate.confirmed : gate.requiresCode ? gate.ready : entryIsSettled(entryRow, visit),
           entry: entryRow ? {
             method: entryRow.entry_method,
             note: entryRow.entry_note ?? "",
             has_secret: Boolean(entryRow.entry_secret),
-            // Owner-only detail view: the operator may need the secret
-            // to coordinate when the cleaner cannot see it. Never in
-            // the list view, never in emails, never in events.
-            secret: decryptEntrySecret(entryRow.entry_secret),
+            // Only the assigned lead receives the actual code.
             assigned_cleaner_id: entryRow.assigned_cleaner_id,
             expires_at: entryRow.expires_at,
             reminder_sent: entryReminderSent,
@@ -560,7 +563,7 @@ export default async function handler(req: Req, res: Res) {
         proposals.set(id, pendingDateProposal(schedule));
       }
     }
-    const entryAgreed = new Set<string>();
+    const entries = new Map<string, AccessRow>();
     if (ids.length > 0) {
       const accsRes = await dbSelectPaged<AccessRow>(
         "gh_visit_access",
@@ -568,10 +571,7 @@ export default async function handler(req: Req, res: Res) {
       );
       if (!accsRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= accsRes.truncated;
-      const byVisit = new Map(accsRes.rows.map((a) => [a.visit_id, a]));
-      for (const v of visits) {
-        if (entryIsSettled(byVisit.get(v.id), v)) entryAgreed.add(v.id);
-      }
+      for (const entry of accsRes.rows) entries.set(entry.visit_id, entry);
     }
     const approved = new Set<string>();
     if (ids.length > 0) {
@@ -694,7 +694,7 @@ export default async function handler(req: Req, res: Res) {
       next_offset: page.length > 100 ? offset + 100 : null,
       visits: [...visits.map((v) => {
         return {
-          ...annotateVisit(v, opened.get(v.id) ?? null),
+          ...annotateVisit(v, opened.get(v.id) ?? null, entries.get(v.id) ?? null),
           sms_notices: sms.notices.get(v.id) ?? [],
           ...(emailStatuses.statuses.get(v.id) ?? NO_EMAIL_STATUSES),
           photo_count: counts.get(v.id) ?? 0,
@@ -704,7 +704,12 @@ export default async function handler(req: Req, res: Res) {
           visit_confirmed: confirmed.has(v.id),
           ...proposals.get(v.id),
           request_approved: approved.has(v.id),
-          entry_agreed: v.checklist?.email_only ? !awaitingEmail(v) : entryAgreed.has(v.id),
+          entry_agreed: (() => {
+            const entry = entries.get(v.id) ?? null;
+            const gate = accessState(v, entry);
+            return v.checklist?.email_only ? confirmed.has(v.id) && gate.confirmed :
+              gate.requiresCode ? gate.ready : entryIsSettled(entry, v);
+          })(),
           card_confirmed: cardConfirmed.has(v.id),
           client_phone: clientPhone.get(v.id) ?? null,
           issue_opened_at: issueOpened.get(v.id)?.opened_at ?? null,

@@ -1,4 +1,4 @@
-import { emailAccessStamp } from "./_invitation.js";
+import { accessState, grantAccess, readEntry, unsafeEntryNote, writeEntry } from "./_entry_gate.js";
 import { readPriority } from "./_visit_priority.js";
 import { freeCancellation } from "../src/config/cancellation.js";
 import { cleaningStarted, reportSubmitted } from "./_room_report.js";
@@ -35,7 +35,7 @@ import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustome
 import { listCustomerCards } from "./card-status.js";
 import { activeVisitConfirmation, atlantaArrivalMs, isVisitDateDeclined, visitDateStartNYMs } from "./_visit_date.js";
 import {
-  ENTRY_METHODS, clientEntryView, deleteAccess, loadAccess, saveAccess, saveAccessNote,
+  ENTRY_METHODS, clientEntryView, deleteAccess, isAccessExpired, saveAccess, saveAccessNote,
   type ClientEntryView, type EntryMethod,
 } from "./_visit_access.js";
 
@@ -52,6 +52,7 @@ type BookingRow = {
   // The work scope stored at booking time (send-contact-email):
   // the same room list the cleaner checklist and the owner report
   // read. The client page (/visit) shows it too.
+  entry_epoch?: string | null;
   lockup_on?: string | null;
   checklist?: { visit_priority?: unknown; locked_on?: string; rooms?: Array<{ name?: string }> } | string | null;
   report_status?: string | null;
@@ -909,10 +910,15 @@ export default async function handler(req: Req, res: Res) {
         ),
     );
     const entryDate = reclean.scheduled ? reclean.date : (meta["gh_confirmed_date"] || row?.visit_date);
-    let entryView: ClientEntryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
-    if (entryAvailable && row) {
-      entryView = clientEntryView(await loadAccess(row.id), true);
-    }
+    let arrangement = row && entryAvailable ? await readEntry(row.id) : null;
+    const entryForClient = (): ClientEntryView => clientEntryView(
+      arrangement && !isAccessExpired(arrangement) ? arrangement : null, entryAvailable);
+    let entryView = entryForClient();
+    const refreshEntry = async () => {
+      if (row && entryAvailable) arrangement = await readEntry(row.id);
+      entryView = entryForClient();
+    };
+    const atomicEntry = !!row && "entry_epoch" in row;
     const checklist = storedObject(row?.checklist);
     const emailOnly = checklist.email_only === true;
     const profile = storedObject(row?.cleaner_profile);
@@ -921,15 +927,9 @@ export default async function handler(req: Req, res: Res) {
     const team = partnerId && typeof profile.lead_name === "string" && profile.lead_name.trim() &&
       typeof partner.name === "string" && partner.name.trim()
       ? { lead_name: profile.lead_name, name: profile.lead_name + " & " + partner.name } : null;
-    const emailConfirmed = emailOnly && entryAvailable && !reclean.scheduled && row?.status === "confirmed" &&
-      row.report_status === "none" && !!row.cleaner_id && row.visit_date === todayInNewYork(Date.now()) &&
-      row.job_response?.answer !== "declined" && row.job_response?.access !== "cancel_requested" &&
-      checklist.email_access === emailAccessStamp({
-        visit_date: row.visit_date, window: row.window, cleaner_id: row.cleaner_id,
-        cleaner_profile: partnerId ? { partner: { id: partnerId } } : null,
-      });
     const frequency = await loadBookingFrequency(payload.bid, { events, payload });
     const view = () => {
+      const gate = accessState(row ?? {}, arrangement);
       const firstCents = parseInt(meta["gh_first_price_cents"] ?? "", 10);
       const recCents = parseInt(meta["gh_recurring_price_cents"] ?? "", 10);
       const { feeCents: fee } = reportSubmitted(row) ? { feeCents: 0 } : currentCancellation();
@@ -955,7 +955,10 @@ export default async function handler(req: Req, res: Res) {
           first: money(Number.isFinite(firstCents) ? firstCents : null) ?? payload.first ?? "",
           recurring: money(Number.isFinite(recCents) ? recCents : null),
         },
-        ...(emailOnly ? { email_only: true, email_access_confirmed: emailConfirmed } : {}),
+        ...(emailOnly ? { email_only: true, email_access_confirmed: entryAvailable && gate.confirmed,
+          email_access_can_confirm: entryAvailable && !payload.preview && gate.canConfirm && !gate.confirmed } : {}),
+        ...(entryAvailable ? { entry_ready: gate.ready, entry_revision: gate.revision,
+          entry_changed_after_start: gate.changedAfterStart } : {}),
         cleaner: meta["gh_cleaner_name"]
           ? { name: meta["gh_cleaner_name"], ...team, photo: rowCleanerPhoto(row) || meta["gh_cleaner_photo"] || "",
               phone: emailOnly ? "" : rowCleanerPhone(row) }
@@ -1383,6 +1386,43 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
 
+    const entryAction = ["confirm_access","save_entry","delete_entry","set_entry_choice"].includes(action) ||
+      (action === "update_access" && typeof body.notes === "string");
+    if (entryAction && row && entryAvailable) {
+      const gate = accessState(row, arrangement);
+      if (arrangement === undefined) {
+        res.status(502).json({ requestId, ok: false, error: "db_error" });
+        return;
+      }
+      if ((atomicEntry || body.entry_revision !== undefined || action === "confirm_access") && body.entry_revision !== gate.revision) {
+        res.status(409).json({ requestId, ok: false, error: "entry_changed" });
+        return;
+      }
+      const note = action === "save_entry" ? body.note : action === "update_access" ? body.notes : "";
+      if (typeof note === "string" && unsafeEntryNote(note, typeof body.secret === "string" ? body.secret : "")) {
+        res.status(400).json({ requestId, ok: false, error: "secret_in_note" });
+        return;
+      }
+    }
+    if (action === "confirm_access") {
+      if (!entryAvailable || !emailOnly || !row || !accessState(row, arrangement).canConfirm) {
+        res.status(409).json({ requestId, ok: false, error: "entry_not_ready" });
+        return;
+      }
+      if (!await grantAccess(row, arrangement, "client")) {
+        res.status(409).json({ requestId, ok: false, error: "entry_changed" });
+        return;
+      }
+      res.status(200).json(view());
+      return;
+    }
+    const commitEntry = async (changes: Parameters<typeof writeEntry>[1]) => {
+      const error = await writeEntry(row!, changes);
+      if (!error) return true;
+      res.status(error === "entry_changed" ? 409 : 502).json({ requestId, ok: false, error });
+      return false;
+    };
+
     if (action === "update_access") {
       const notes = typeof body["notes"] === "string" ? body["notes"].slice(0, 500) : null;
       const zones = typeof body["no_photo_zones"] === "string" ? body["no_photo_zones"] : null;
@@ -1422,17 +1462,22 @@ export default async function handler(req: Req, res: Res) {
       // MB-15/DA-45: saveAccessNote returns a boolean — a failed note
       // save used to return 200 as if the note were saved.
       if (notes !== null && row) {
-        const noteSaved = await saveAccessNote(row.id, payload.bid, notes, {
-          cleanerId: reclean.scheduled
-            ? (reclean.cleanerId ?? (row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null)
-            : ((row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null),
-          visitDate: reclean.scheduled ? (reclean.date ?? row.visit_date) : row.visit_date,
-        });
-        if (!noteSaved) {
-          res.status(502).json({ requestId, ok: false, error: "db_error" });
-          return;
+        if (atomicEntry) {
+          if (!await commitEntry({ action: "note", note: notes })) return;
+          row.entry_notes = null;
+        } else {
+          const noteSaved = await saveAccessNote(row.id, payload.bid, notes, {
+            cleanerId: reclean.scheduled
+              ? (reclean.cleanerId ?? (row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null)
+              : ((row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null),
+            visitDate: reclean.scheduled ? (reclean.date ?? row.visit_date) : row.visit_date,
+          });
+          if (!noteSaved) {
+            res.status(502).json({ requestId, ok: false, error: "db_error" });
+            return;
+          }
         }
-        if (entryAvailable) entryView = clientEntryView(await loadAccess(row.id), true);
+        await refreshEntry();
       }
       if (row && zones !== null) {
         const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), { no_photo_zones: zones });
@@ -1480,33 +1525,38 @@ export default async function handler(req: Req, res: Res) {
       // H5: entry saved for a re-clean binds to the re-clean cleaner
       // and date, not the original visit — the code must open the door
       // for the re-clean, and must expire with it.
-      const saved = await saveAccess({
-        visitId: row.id, bookingId: payload.bid, method: method as EntryMethod,
-        note, secret: method === "arrange" ? secret : "",
-        secretAction: method === "arrange" ? secretAction : "delete",
-        cleanerId: reclean.scheduled
-          ? (reclean.cleanerId ?? (row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null)
-          : ((row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null),
-        visitDate: reclean.scheduled ? (reclean.date ?? row.visit_date ?? null) : (row.visit_date ?? null),
-      });
-      if (!saved.ok) {
-        res.status(502).json({ requestId, ok: false, error: saved.error ?? "db_error" });
-        return;
+      if (atomicEntry) {
+        if (!await commitEntry({ action: "save", method: method as EntryMethod, note, secret,
+          secretAction: method === "arrange" ? secretAction : "delete", lockup: typeof lockup === "string" ? lockup : null })) return;
+      } else {
+        const saved = await saveAccess({
+          visitId: row.id, bookingId: payload.bid, method: method as EntryMethod,
+          note, secret: method === "arrange" ? secret : "",
+          secretAction: method === "arrange" ? secretAction : "delete",
+          cleanerId: reclean.scheduled
+            ? (reclean.cleanerId ?? (row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null)
+            : ((row as unknown as { cleaner_id?: string | null }).cleaner_id ?? null),
+          visitDate: reclean.scheduled ? (reclean.date ?? row.visit_date ?? null) : (row.visit_date ?? null),
+        });
+        if (!saved.ok) {
+          res.status(502).json({ requestId, ok: false, error: saved.error ?? "db_error" });
+          return;
+        }
       }
       await logEvent(row.id, payload.bid, "client", "entry_saved");
       const choice = {
         entry_method: method === "home" ? "home" : method === "someone" ? "other_person" : "arrange_before",
         ...(method === "arrange" ? {} : { entry_detail: null }),
-        entry_notes: note || null,
+        entry_notes: atomicEntry ? null : note || null,
         lockup_on: lockup,
       };
-      const changed = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), choice);
+      const changed = atomicEntry ? 1 : await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), choice);
       if (changed !== 1) {
         res.status(changed === 0 ? 409 : 502).json({ requestId, ok: false, error: "entry_sync_failed" });
         return;
       }
       Object.assign(row, choice);
-      entryView = clientEntryView(await loadAccess(row.id), true);
+      await refreshEntry();
       res.status(200).json({ ...view(), entry_saved: true });
       return;
     }
@@ -1518,19 +1568,25 @@ export default async function handler(req: Req, res: Res) {
       }
       // N09: a failed delete must NOT look like a successful
       // removal to the client.
-      const deleted = await deleteAccess(row.id);
-      if (!deleted) {
+      if (atomicEntry) {
+        if (!entryAvailable) {
+          res.status(409).json({ requestId, ok: false, error: "entry_not_available" });
+          return;
+        }
+        if (!await commitEntry({ action: "delete" })) return;
+      } else if (!await deleteAccess(row.id)) {
         res.status(502).json({ requestId, ok: false, error: "entry_delete_failed" });
         return;
       }
       await logEvent(row.id, payload.bid, "client", "entry_deleted");
-      const reset = { entry_method: null, entry_detail: null, lockup_on: null };
-      if (await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
+      const reset = { entry_method: null, entry_detail: null, entry_notes: null, lockup_on: null };
+      if (!atomicEntry && await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
         res.status(409).json({ requestId, ok: false, error: "entry_sync_failed" });
         return;
       }
       Object.assign(row, reset);
-      entryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
+      arrangement = null;
+      entryView = entryForClient();
       res.status(200).json({ ...view(), entry_saved: true });
       return;
     }
@@ -1547,19 +1603,25 @@ export default async function handler(req: Req, res: Res) {
         return;
       }
       // A withdrawn arrangement must not leave a stale secret behind.
-      const deleted = await deleteAccess(row.id);
-      if (!deleted) {
+      if (atomicEntry) {
+        if (!entryAvailable) {
+          res.status(409).json({ requestId, ok: false, error: "entry_not_available" });
+          return;
+        }
+        if (!await commitEntry({ action: "later" })) return;
+      } else if (!await deleteAccess(row.id)) {
         res.status(502).json({ requestId, ok: false, error: "entry_delete_failed" });
         return;
       }
-      const reset = { entry_method: "decide_later", entry_detail: null, lockup_on: null };
-      if (await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
+      const reset = { entry_method: "decide_later", entry_detail: null, entry_notes: null, lockup_on: null };
+      if (!atomicEntry && await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), reset) !== 1) {
         res.status(409).json({ requestId, ok: false, error: "entry_sync_failed" });
         return;
       }
       Object.assign(row, reset);
       await logEvent(row.id, payload.bid, "client", "entry_choice_changed", { method: "decide_later" });
-      entryView = { available: entryAvailable, method: null, note: "", has_secret: false, expires_at: null };
+      arrangement = null;
+      entryView = entryForClient();
       res.status(200).json({ ...view(), entry_saved: true });
       return;
     }

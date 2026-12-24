@@ -915,7 +915,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
             <Button variant="link" type="button" disabled={isSubmitting} className="min-h-11 px-0" onClick={editDetails}>Edit visit details</Button>
           </div> : offer ? <>
             <h2 className="font-heading text-2xl font-bold text-sage-foreground">Request your visit</h2>
-            <p className="mt-1 text-base">We’ll confirm the date and arrival window by email. On the day of the visit, please reply by email to confirm access before the cleaners leave for your home.</p>
+            <p className="mt-1 text-base">We’ll confirm the date and arrival window by email. On the day of your visit, confirm access on your private visit page or reply by email before your cleaners leave.</p>
           </> : <>
           <div className="flex items-center gap-3 text-sm font-semibold text-muted-foreground">
             <span aria-current="step">Step {step} of 2</span>
@@ -1323,7 +1323,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                       }} />
                     Confirm entry by email instead of a call
                   </label>
-                  <p className="pl-8 text-sm text-muted-foreground">{emailEntry ? "Reply to Gatehouse on your visit day before your team leaves." : "For visits arranged with Gatehouse using a promo code."}</p>
+                  <p className="pl-8 text-sm text-muted-foreground">{emailEntry ? "On the day of your visit, confirm access on your visit page or by email." : "For visits arranged with Gatehouse using a promo code."}</p>
                 </div>}
                 {!offer && !emailEntry && <div>
                   {isLargeHome && !booking.phone && !bookingErrors.phone && !showOptionalPhone ?
@@ -1517,7 +1517,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 {promo.applied && <p className="mb-3 text-lg font-semibold text-sage-foreground" aria-live="polite">
                   {isRecurring ? reviewPrice : <>Your total: {fmt$(mainPrice)}</>}
                 </p>}
-                {requirePromo && !promo.applied && <p className="mb-3 text-sm font-medium">{emailEntry ? "Apply your code to confirm entry by email." : "Apply your code to include these extras, or go back to price to remove them."}</p>}
+                {requirePromo && !promo.applied && <p className="mb-3 text-sm font-medium">{emailEntry ? "Apply your promo code to request a visit without a phone call." : "Apply your code to include these extras, or go back to price to remove them."}</p>}
                 {saveWithRequest && <CardTerms />}
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : saveWithRequest ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting

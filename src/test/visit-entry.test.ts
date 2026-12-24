@@ -156,7 +156,10 @@ describe("visit entry API", () => {
     const cleaner_profile = {
       lead_name: "Taylor Allen", partner: { id: "cleaner-2", name: "Alex Lee" }, phone: "7705550111",
     };
-    rows = [makeRow({ checklist, cleaner_profile })];
+    rows = [makeRow({ checklist, cleaner_profile, entry_method: "home", updated_at: "2027-01-15T13:00:00Z" })];
+    const before = (await call("GET")).body;
+    expect(before.email_access_confirmed).toBe(false); // Superseded schedule-only stamp.
+    expect((await call("POST", { action: "confirm_access", entry_revision: before.entry_revision })).code).toBe(200);
     const r = await call("GET");
     expect(r.code).toEqual(200);
     expect(r.body).toMatchObject({

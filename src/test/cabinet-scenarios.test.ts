@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { randomUUID } from "node:crypto";
 import { publishedPhotos } from "@/config/workPhotos";
 import bookingAction from "../../api/booking-action";
 import ownerHandler from "../../api/owner";
@@ -736,13 +737,59 @@ describe("two-cleaner visit through the real handlers", () => {
           { id: CLEANER_ID, name: "Ana Torres", active: true, phone: "+1 404 555 0100" },
           { id: partnerId, name: "Lee Smith", active: true, phone: "+1 404 555 0101" },
         ], u));
+        if (u.pathname.endsWith("/rpc/gh_write_visit_entry")) {
+          // Match the transaction boundary, including the compare-and-swap.
+          // The fixture receives only ciphertext from the real visit handler.
+          const args = JSON.parse(String(init?.body));
+          const v = rows.find(row => row.id === args.p_id);
+          if (!v || v.updated_at !== args.p_version) return res(200, { ok: false, error: "entry_changed" });
+          const current = access.find(a => a.visit_id === v.id);
+          const epoch = randomUUID();
+          const updated_at = new Date(Math.max(Date.now(), Date.parse(args.p_version) + 1)).toISOString();
+          const remove = args.p_action === "delete" || args.p_action === "later";
+          if (remove) {
+            access = access.filter(a => a.visit_id !== v.id);
+            Object.assign(v, { entry_method: args.p_action === "later" ? "decide_later" : null,
+              entry_detail: null, entry_notes: null, lockup_on: null });
+          } else {
+            const noteOnly = args.p_action === "note";
+            const saved = current ?? { id: randomUUID(), visit_id: v.id, booking_id: v.booking_id, created_at: updated_at };
+            if (!current) access.push(saved);
+            Object.assign(saved, { entry_note: args.p_note || null, updated_at });
+            if (!noteOnly || !current) Object.assign(saved, {
+              entry_method: args.p_method, assigned_cleaner_id: args.p_cleaner,
+              expires_at: args.p_expires, entry_secret: args.p_secret_action === "replace" ? args.p_secret
+                : args.p_secret_action === "delete" ? null : current?.entry_secret ?? null,
+            });
+            if (!noteOnly) Object.assign(v, {
+              entry_method: args.p_method === "arrange" ? "arrange_before" : args.p_method === "someone" ? "other_person" : "home",
+              entry_detail: args.p_method === "arrange" ? v.entry_detail : null,
+              entry_notes: null, lockup_on: args.p_lockup ?? null,
+            });
+          }
+          const checklist = v.checklist as Row;
+          delete checklist.email_access;
+          delete checklist.email_access_source;
+          if ((v.job_response as Row)?.access === "confirmed") (v.job_response as Row).access = null;
+          Object.assign(v, { entry_epoch: epoch, entry_phone_epoch: null, updated_at,
+            ...(checklist.started_at ? { entry_changed_after_start: true } : {}) });
+          return res(200, { ok: true, epoch, updated_at });
+        }
         if (u.pathname.endsWith("/rpc/gh_record_job_response")) {
           const args = JSON.parse(String(init?.body));
           const v = rows[0];
           if (args.p_id !== v.id || args.p_link !== v.cleaner_token_hash || args.p_version !== v.updated_at ||
-              !["accept", "entry_confirmed"].includes(args.p_choice)) return res(200, { error: "visit_state_changed" });
-          const reply = { answer: "accepted", access: args.p_choice === "entry_confirmed" ? "confirmed" : null, late: false };
+              !["accept", "entry_confirmed", "unreachable"].includes(args.p_choice)) return res(200, { error: "visit_state_changed" });
+          const reply = { answer: "accepted", late: false, access: args.p_choice === "entry_confirmed"
+            ? "confirmed" : args.p_choice === "unreachable" ? "unreachable" : null };
           v.job_response = reply;
+          if (reply.access === "confirmed") {
+            v.entry_epoch ??= randomUUID();
+            v.entry_phone_epoch = v.entry_epoch;
+          } else if (reply.access === "unreachable") {
+            v.entry_epoch = randomUUID();
+            v.entry_phone_epoch = null;
+          }
           v.updated_at = new Date(Date.parse(args.p_version) + 1).toISOString();
           return res(200, { ok: true, dispatch: { ...reply, today: true, version: v.updated_at } });
         }
@@ -987,7 +1034,7 @@ describe("two-cleaner visit through the real handlers", () => {
       });
     }
     // Database column defaults omitted by the in-memory PostgREST fixture.
-    rows[0] = baseRow({ ...rows[0], job_response: null, updated_at: new Date().toISOString() });
+    rows[0] = baseRow({ ...rows[0], job_response: null, entry_epoch: null, entry_phone_epoch: null, updated_at: new Date().toISOString() });
     const checkout = await call(checkoutHandler, { method: "POST", headers, body: { bt: client } });
     expect(checkout.body).toMatchObject({ ok: true, booking_id: bid });
     expect(customers[0].metadata.gh_first_price_cents).toBe(String(amount));
@@ -1066,7 +1113,7 @@ describe("two-cleaner visit through the real handlers", () => {
     const request = clientMail("Request received");
     expect(request.includes("arrange entry by email")).toBe(true);
     if (!privateOffer) expect(request.includes("All safely reachable interior windows")).toBe(true);
-    rows[0] = baseRow({ ...rows[0], job_response: null, updated_at: new Date().toISOString() });
+    rows[0] = baseRow({ ...rows[0], job_response: null, entry_epoch: null, entry_phone_epoch: null, updated_at: new Date().toISOString() });
     const headers = { origin: "https://www.gatehousehomecleaning.com", "x-forwarded-for": `192.0.2.${scenario}` };
     expect((await call(checkoutHandler, { method: "POST", headers, body: { bt } })).body.ok).toBe(true);
     expect(customers[0].metadata.gh_first_price_cents).toBe("30000");
@@ -1103,6 +1150,10 @@ describe("two-cleaner visit through the real handlers", () => {
     const links = (await BA({ action: "get_cleaner_link", booking_id })).body;
     const [lead, partner] = [links.url, links.partner_url].map(url => new URL(String(url)).searchParams.get("ct")!);
     expect(Boolean(lead && partner && lead !== partner)).toBe(true);
+    const instructions = (await readCustomer(visitHandler, bt)).body;
+    expect((await call(visitHandler, { method: "POST", headers, body: {
+      bt, action: "save_entry", method: "someone", entry_revision: instructions.entry_revision,
+    } })).body.entry_saved).toBe(true);
     const entry = () => ownerPost({ action: "email_access", visit_id: rows[0].id, revision: rows[0].updated_at });
     expect((await entry()).code).toBe(409);
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -1219,6 +1270,155 @@ describe("two-cleaner visit through the real handlers", () => {
     expect(evts.filter(e => e.event === "report_sent")).toHaveLength(1);
   });
 
+  function clientEntry(client: string) {
+    const headers = { "x-forwarded-for": `192.0.2.${scenario}` };
+    const visit = async () => (await call(visitHandler, { method: "GET", headers, query: { bt: client } })).body;
+    const write = (action: string, entry_revision: unknown, fields: Row = {}) =>
+      call(visitHandler, { method: "POST", headers, body: { bt: client, action, entry_revision, ...fields } });
+    return { visit, write };
+  }
+
+  it.each(["web", "promo"] as const)("revokes today’s %s entry on replacement and deletion, even on late confirmation", async kind => {
+    const { date, bid, client, lead, partner } = await bookPair(kind);
+    const emailOnly = kind === "promo";
+    const { visit, write } = clientEntry(client);
+    const save = async (secret: string) => write("save_entry", (await visit()).entry_revision,
+      { method: "arrange", secret_action: "replace", secret, lockup_on: date });
+    const confirm = (entryRevision: unknown, phoneRevision: unknown) => emailOnly
+      ? write("confirm_access", entryRevision)
+      : CL({ ct: lead, action: "job_update", choice: "entry_confirmed", version: phoneRevision });
+    const start = () => CL({ ct: lead, action: "start_cleaning" });
+    const first = "fixture-guest-A", second = "fixture-guest-B";
+    const assertHidden = (value: unknown) => {
+      const text = JSON.stringify(value);
+      expect(text.includes(first) || text.includes(second)).toBe(false);
+    };
+    const held = async () => {
+      for (const ct of [lead, partner]) {
+        const { body } = await read(ct);
+        expect(body.ok).toBe(true);
+        expect(body.entry_authorized).not.toBe(true);
+        if (emailOnly) expect(body).toMatchObject({ email_pending: true, visit: { address: null } });
+        assertHidden(body);
+      }
+      expect((await start()).code).toBe(409);
+    };
+    const disclosedOnlyToLead = async (code: string) => {
+      const response = (await read(lead)).body;
+      expect(response.entry_authorized).toBe(true);
+      expect(((response.visit as Row).entry as Row)?.secret === code).toBe(true);
+      const teammate = (await read(partner)).body;
+      expect(teammate.entry_authorized).toBe(true);
+      expect((teammate.visit as Row).entry).toBeNull();
+      const preview = await call(cleanerHandler, { method: "GET", headers: {}, query: { ct: lead, pv: "1" } });
+      const owner = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH },
+        query: { view: "detail", visit_id: rows[0].id } });
+      expect(owner.code).toBe(200);
+      assertHidden([teammate, preview.body, (await read(client)).body, owner.body, await visit()]);
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // 03:30 UTC is still yesterday in Atlanta in both winter and summer.
+      vi.setSystemTime(new Date(date + "T03:30:00Z"));
+      expect((await save(first)).body.entry_saved).toBe(true);
+      await held();
+      expect((await confirm((await visit()).entry_revision, rows[0].updated_at)).code).toBe(409);
+      vi.setSystemTime(new Date(date + "T13:00:00Z"));
+      await held();
+      const old = await visit(), oldVersion = rows[0].updated_at;
+      const firstConfirmation = () => confirm(old.entry_revision, oldVersion);
+      expect((await firstConfirmation()).code).toBe(200);
+      await disclosedOnlyToLead(first);
+      expect((await save(second)).body.entry_saved).toBe(true);
+      expect((await firstConfirmation()).code).toBe(409);
+      await held();
+      const next = await visit();
+      expect(next.entry_revision).not.toBe(old.entry_revision);
+      const newVersion = rows[0].updated_at;
+      expect((await confirm(next.entry_revision, newVersion)).code).toBe(200);
+      await disclosedOnlyToLead(second);
+      const beforeDelete = await visit();
+      expect((await write("delete_entry", beforeDelete.entry_revision)).code).toBe(200);
+      expect(access).toHaveLength(0);
+      expect((await confirm(next.entry_revision, newVersion)).code).toBe(409);
+      if (emailOnly) {
+        expect((await visit()).email_access_confirmed).toBe(false);
+        expect((await ownerPost({ action: "email_access", visit_id: rows[0].id, revision: rows[0].updated_at })).code).toBe(409);
+        expect(evts.filter(e => e.event === "client_access_confirmed")).toHaveLength(2);
+      } else {
+        expect(((await read(lead)).body.dispatch as Row).access).toBeNull();
+        expect((await confirm(undefined, rows[0].updated_at)).code).toBe(409);
+      }
+      await held();
+      expect((await save(first)).body.entry_saved).toBe(true);
+      expect((await confirm((await visit()).entry_revision, rows[0].updated_at)).code).toBe(200);
+      const cancel = await BA({ action: "owner_cancel", booking_id: bid, cancellation_requested_by: "gatehouse", expected_fee_cents: 0 });
+      expect(cancel.body.fee_cents).toBe(0);
+      expect(access).toHaveLength(0);
+      for (const ct of [lead, partner]) {
+        const closed = (await read(ct)).body;
+        expect(closed.entry_authorized).not.toBe(true);
+        assertHidden(closed);
+      }
+      expect((await start()).code).toBe(409);
+      assertHidden([evts, customers, rows, ...acceptedEmails.values(), vi.mocked(fetch).mock.calls,
+        vi.mocked(console.log).mock.calls, vi.mocked(console.error).mock.calls]);
+      expect(piCalls).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("loses a confirmation racing deletion and keeps work open after revocation during cleaning", async () => {
+    const { date, client, lead, partner } = await bookPair("promo");
+    const { visit, write } = clientEntry(client);
+    const secret = "guest-code-for-race";
+    const save = async () => write("save_entry", (await visit()).entry_revision,
+      { method: "arrange", secret_action: "replace", secret });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(date + "T13:00:00Z"));
+      expect((await save()).body.entry_saved).toBe(true);
+      const pending = await visit();
+      expect(pending.email_access_can_confirm).toBe(true);
+      const service = vi.mocked(fetch).getMockImplementation()!;
+      let deletion: number | undefined;
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        if (deletion === undefined && init?.method === "PATCH" && String(url).includes("/gh_visits?") &&
+            JSON.parse(String(init.body)).checklist?.email_access_source === "client") {
+          deletion = (await write("delete_entry", pending.entry_revision)).code;
+        }
+        return service(url, init);
+      });
+      const stale = await write("confirm_access", pending.entry_revision);
+      expect(deletion).toBe(200);
+      expect(stale.code).toBe(409);
+      expect(access).toHaveLength(0);
+      expect((await read(lead)).body.email_pending).toBe(true);
+      expect(evts.filter(e => e.event === "client_access_confirmed")).toHaveLength(0);
+      vi.mocked(fetch).mockImplementation(service);
+      vi.setSystemTime(Date.now() + 1000);
+      expect((await save()).body.entry_saved).toBe(true);
+      const revision = (await visit()).entry_revision;
+      const confirm = () => write("confirm_access", revision);
+      expect((await confirm()).code).toBe(200);
+      expect((await confirm()).code).toBe(200);
+      expect(evts.filter(e => e.event === "client_access_confirmed")).toHaveLength(1);
+      const start = () => CL({ ct: lead, action: "start_cleaning" });
+      expect((await start()).code).toBe(200);
+      const changed = await write("delete_entry", (await visit()).entry_revision);
+      expect(changed.code).toBe(200);
+      expect(rows[0].entry_changed_after_start).toBe(true);
+      for (const ct of [lead, partner]) {
+        const { body } = await read(ct);
+        expect(body).toMatchObject({ editable: true, entry_authorized: false, entry_changed_after_start: true });
+        expect(JSON.stringify(body).includes(secret)).toBe(false);
+        expect((await CL({ ct, action: "checklist", checklist: body.checklist, checklist_revision: body.checklist_revision })).code).toBe(200);
+      }
+      expect((await start()).body.already).toBe(true);
+      expect(evts.filter(e => e.event === "cleaning_started")).toHaveLength(1);
+      expect(piCalls).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("invalidates both old links together and preserves one customer request", async () => {
     const { bid, lead, partner } = await bookPair();
     expect((await read(lead)).body.team).toMatchObject({ role: "lead" });
@@ -1258,7 +1458,9 @@ describe("two-cleaner visit through the real handlers", () => {
     const { date, bid, lead, partner, client, amount } = await bookPair(kind, code);
     const confirmAccess = () => ownerPost({ action: "email_access", visit_id: rows[0].id, revision: rows[0].updated_at });
     if (kind !== "web") expect((await confirmAccess()).code).toBe(409);
-    const entry = await call(visitHandler, { method: "POST", headers: {}, body: { bt: client, action: "save_entry", method: "home" } });
+    const entry = await call(visitHandler, { method: "POST", headers: {}, body: {
+      bt: client, action: "save_entry", method: "home", entry_revision: (await readCustomer(visitHandler, client)).body.entry_revision,
+    } });
     expect(entry.body.entry_saved).toBe(true);
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -1663,7 +1865,7 @@ describe("two-cleaner visit through the real handlers", () => {
       });
       expect(piCalls).toHaveLength(0);
       // Fill in only the database column defaults omitted by this fixture.
-      rows[0] = baseRow({ ...rows[0], job_response: null, updated_at: new Date().toISOString() });
+      rows[0] = baseRow({ ...rows[0], job_response: null, entry_epoch: null, entry_phone_epoch: null, updated_at: new Date().toISOString() });
       const bid = String(rows[0].booking_id);
       const visitUrl = origin + "/owner?visit=" + rows[0].id;
       await owner.goto(visitUrl);
@@ -1692,11 +1894,31 @@ describe("two-cleaner visit through the real handlers", () => {
       }
       expect(evts.filter(e => e.event === "confirmation_email_sent")).toHaveLength(1);
       await page.getByRole("link", { name: "Your visit", exact: true }).click();
+      const guestCode = "test-guest-code-41077";
+      const confirmToday = page.getByRole("button", { name: "Confirm access for today", exact: true });
+      const assertFits = async (user: typeof page, element: import("@playwright/test").Locator) => {
+        await element.waitFor();
+        for (const width of [320, 430, 1440, 390]) {
+          await user.setViewportSize({ width, height: 844 });
+          expect(await user.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+          expect(await element.evaluate(el => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1;
+          })).toBe(true);
+        }
+      };
       await page.getByRole("button", { name: "Add entry instructions" }).click();
-      await page.getByLabel(/I’ll be home to let/).check();
-      await page.getByRole("button", { name: "Save entry choice" }).click();
+      await page.getByLabel(/I’ll arrange entry before/).check();
+      await page.getByLabel(/No one will be home/).check();
+      await page.locator("#v-entry-secret").fill(guestCode);
+      await assertFits(page, page.locator("#v-entry-secret"));
+      await page.getByRole("button", { name: "Save entry details" }).click();
       await page.getByRole("button", { name: "Edit entry instructions" }).waitFor();
-      expect(rows[0].entry_method).toBe("home");
+      expect(await confirmToday.count()).toBe(0);
+      expect(rows[0]).toMatchObject({ entry_method: "arrange_before", lockup_on: date });
+      expect(access).toHaveLength(1);
+      expect(String(access[0].entry_secret).startsWith("v1.")).toBe(true);
+      expect(JSON.stringify(access).includes(guestCode)).toBe(false);
       // Simulate the visit date. No external call or text is sent.
       const visitTime = new Date(date + "T16:00:00Z");
       const callTime = new Date(visitTime.getTime() - 90 * 60_000);
@@ -1714,23 +1936,44 @@ describe("two-cleaner visit through the real handlers", () => {
         await phone.goto(origin + link.pathname + link.search);
       }
       expect(tokens.size).toBe(2);
+      const [leadToken, partnerToken] = [...tokens];
+      for (const ct of tokens) expect(JSON.stringify((await read(ct)).body).includes(guestCode)).toBe(false);
+      await page.reload();
+      await page.getByRole("button", { name: "Edit entry instructions" }).waitFor();
       if (emailOnly) {
         for (const phone of [lead, partner]) {
-          await phone.getByRole("heading", { name: "Wait for Gatehouse" }).waitFor();
+          await assertFits(phone, phone.getByRole("heading", { name: "Wait for Gatehouse" }));
           expect(await phone.getByText(/123 Example St/).count()).toBe(0);
           expect(await phone.getByRole("button", { name: "Start cleaning" }).count()).toBe(0);
         }
         await lead.getByRole("button", { name: "Accept job" }).click();
         await lead.getByText("Job accepted. Entry is still pending.").waitFor();
         await owner.goto(visitUrl);
-        await owner.getByLabel("The client replied and confirmed access for this visit.").check();
-        await owner.getByRole("button", { name: "Record email confirmation" }).click();
-        await owner.getByText(/Entry confirmed by email. Tell both cleaners/).waitFor();
-        expect(evts.filter(e => e.event === "email_access_confirmed")).toHaveLength(1);
+        const fallback = owner.getByRole("button", { name: "Record email confirmation" });
+        await assertFits(owner, fallback);
+        expect(await fallback.isDisabled()).toBe(true);
+        // The client grants access from the private visit. Never acknowledge
+        // a second time in Owner or trigger a second confirmation message.
+        await page.reload();
+        await assertFits(page, confirmToday);
+        await page.getByText(/This does not authorize payment/).waitFor();
+        await confirmToday.click();
+        await page.getByText("Access confirmed for today.", { exact: true }).first().waitFor();
+        expect(await confirmToday.count()).toBe(0);
+        expect(evts.filter(e => e.event === "client_access_confirmed")).toHaveLength(1);
+        expect(evts.filter(e => e.event === "email_access_confirmed")).toHaveLength(0);
+        await owner.goto(visitUrl);
+        await owner.getByText(/Access confirmed for today/).first().waitFor();
+        expect(await fallback.count()).toBe(0);
         for (const phone of [lead, partner]) {
           await phone.getByRole("button", { name: "Refresh", exact: true }).click();
-          await phone.getByText(/Gatehouse confirmed entry by email/).waitFor();
+          await phone.getByText(/The client confirmed entry for today/).first().waitFor();
+          expect(await phone.locator('a[href="tel:+17705550100"]').count()).toBe(0);
         }
+      } else {
+        expect(await confirmToday.count()).toBe(0);
+        await owner.goto(visitUrl);
+        await assertFits(owner, owner.getByRole("heading", { name: "Casey Client" }));
       }
       await lead.getByRole("heading", { name: /Your teammate.*Lee Smith/ }).waitFor();
       await partner.getByRole("heading", { name: /Your lead.*Ana Torres/ }).waitFor();
@@ -1742,10 +1985,21 @@ describe("two-cleaner visit through the real handlers", () => {
         const dispatch = lead.getByRole("region", { name: "Job response and entry" });
         await dispatch.getByRole("button", { name: "Accept job" }).click();
         await dispatch.getByText("Job accepted.", { exact: true }).waitFor();
+        expect(await lead.getByRole("button", { name: "Start cleaning", exact: true }).isDisabled()).toBe(true);
+        await dispatch.getByRole("button", { name: "Can’t reach client" }).click();
+        await dispatch.getByText(/Do not travel.*If you reach the client/).waitFor();
+        expect((await CL({ ct: leadToken, action: "start_cleaning" })).code).toBe(409);
+        expect(await lead.getByText(guestCode).count()).toBe(0);
         await dispatch.getByRole("button", { name: "Entry confirmed", exact: true }).click();
         await dispatch.getByText("Entry confirmed with the client.").waitFor();
         expect(rows[0].job_response).toMatchObject({ answer: "accepted", access: "confirmed" });
       }
+      await lead.bringToFront();
+      await assertFits(lead, lead.getByText(guestCode).first());
+      await assertFits(partner, partner.getByRole("heading", { name: /Your lead.*Ana Torres/ }));
+      for (const restricted of [partner, owner, page]) expect(await restricted.getByText(guestCode).count()).toBe(0);
+      expect(JSON.stringify((await read(partnerToken)).body).includes(guestCode)).toBe(false);
+      expect(piCalls).toHaveLength(0);
       await context.clock.setFixedTime(visitTime);
       vi.setSystemTime(visitTime);
       await lead.getByRole("button", { name: "Start cleaning", exact: true }).click();
@@ -1801,13 +2055,27 @@ describe("two-cleaner visit through the real handlers", () => {
       expect(photos.filter(p => p.kind === "after").map(p => p.room).sort()).toEqual(expectedRooms);
       expect(piCalls).toHaveLength(0);
       expect(await lead.getByRole("button", { name: "Waiting for teammate" }).isDisabled()).toBe(true);
+      const lock = lead.getByLabel("I locked up and left the home.");
+      expect(!await lock.isVisible() || await lock.isDisabled()).toBe(true);
+      expect(await partner.getByLabel("I locked up and left the home.").count()).toBe(0);
       await partner.getByRole("button", { name: "Finish my rooms" }).click();
       await partner.getByText(/Your rooms are saved/).waitFor();
       expect(reportEmailLink).toBe("");
       await lead.getByRole("button", { name: "Refresh", exact: true }).click();
+      await lock.waitFor();
+      expect(await lead.getByRole("button", { name: "Finish & send report" }).isDisabled()).toBe(true);
+      await lock.check();
       await lead.getByRole("button", { name: "Finish & send report" }).click();
       await lead.getByText(/Report published/).waitFor();
       expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
+      expect(rows[0].checklist).toMatchObject({ locked_on: date });
+      expect(access).toHaveLength(0);
+      expect(JSON.stringify((await read(leadToken)).body).includes(guestCode)).toBe(false);
+      const reportMail = [...acceptedEmails.values()].map(m => JSON.parse(m.body))
+        .filter(m => m.subject === "Your cleaning report is ready");
+      expect(reportMail).toHaveLength(1);
+      expect(reportMail[0].text).toContain("locked up and left");
+      expect(JSON.stringify([rows, evts, customers, piCalls, ...acceptedEmails.values()]).includes(guestCode)).toBe(false);
       const client = page;
       const report = new URL(reportEmailLink);
       await client.goto(origin + report.pathname + report.search + report.hash);
@@ -1840,6 +2108,39 @@ describe("two-cleaner visit through the real handlers", () => {
       await browser.close();
     }
   }, 150000);
+
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: owner fallback after a written reply, someone meets the team", async () => {
+    const { date, client, lead, partner } = await bookPair("promo");
+    const { browser, context, page, origin } = await mobileWorld();
+    try {
+      await page.goto(origin + "/visit?bt=" + client);
+      await page.getByRole("button", { name: "Add entry instructions" }).click();
+      await page.getByLabel(/Someone else will meet/).check();
+      await page.getByRole("button", { name: "Save entry choice" }).click();
+      await page.getByRole("button", { name: "Edit entry instructions" }).waitFor();
+      const morning = new Date(date + "T13:00:00Z");
+      await context.clock.setFixedTime(morning);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(morning);
+      const owner = await openOwner(context, origin + "/owner?visit=" + rows[0].id);
+      const record = owner.getByRole("button", { name: "Record email confirmation" });
+      expect(await record.isDisabled()).toBe(true);
+      await owner.getByLabel("The client replied and confirmed access for this visit.").check();
+      await record.click();
+      await owner.getByText(/Tell both cleaners/).first().waitFor();
+      expect(evts.filter(e => e.event === "email_access_confirmed")).toHaveLength(1);
+      expect(evts.filter(e => e.event === "client_access_confirmed")).toHaveLength(0);
+      for (const ct of [lead, partner]) {
+        await page.goto(origin + "/cleaner?ct=" + ct);
+        await page.getByText(/Gatehouse confirmed entry by email/).first().waitFor();
+        expect(await page.getByLabel("I locked up and left the home.").count()).toBe(0);
+      }
+      expect(piCalls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      await browser.close();
+    }
+  }, 45000);
 
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: separate team links and one customer payment", async () => {
     teamServices();

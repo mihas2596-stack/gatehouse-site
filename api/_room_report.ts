@@ -18,6 +18,7 @@ export type Checklist = {
   team_revisions?: { lead?: string; partner?: string };
   email_only?: boolean;
   email_access?: string;
+  email_access_source?: "owner" | "client" | "phone";
   visit_priority?: VisitPriority;
   priority_reviewed?: boolean;
   rooms: ChecklistRoom[];

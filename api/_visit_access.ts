@@ -11,8 +11,7 @@
 // events record only that an entry was saved/deleted/revoked, never
 // its content. The secret is never returned to the client UI — the
 // client sees only has_secret — and is returned to the cleaner only
-// while the current roster assignment matches, and to the owner only
-// in the authenticated owner detail view.
+// on the assigned lead’s authorized visit day. Owner sees status only.
 //
 // Retention rule (fixed, automatic): the row is deleted when the visit
 // is cancelled, when the cleaner finishes (report submitted/sent), and
@@ -123,7 +122,7 @@ export async function loadAccess(visitId: string): Promise<AccessRow | null> {
   );
   const row = rows[0] ?? null;
   if (row && isAccessExpired(row)) {
-    await dbDelete("gh_visit_access", `visit_id=eq.${encodeURIComponent(visitId)}`);
+    await dbDelete("gh_visit_access", `visit_id=eq.${encodeURIComponent(visitId)}&expires_at=eq.${encodeURIComponent(row.expires_at!)}`);
     return null;
   }
   return row;

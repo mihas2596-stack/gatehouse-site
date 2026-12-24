@@ -187,6 +187,9 @@ type EntryVisit = {
   status: string; visit_confirmed?: boolean; cleaner_id?: string | null;
   cleaner_profile?: { partner?: { id: string } | null } | null;
   checklist: { email_access?: string; started_at?: string | null };
+  entry_ready?: boolean; entry_authorized?: boolean;
+  entry_confirmed_by?: string | null;
+  reclean_status?: string | null; reclean_date?: string | null;
   report_status: string;
   dispatch?: { answer?: string | null; access?: string | null } | null;
 };
@@ -197,15 +200,16 @@ export function OwnerEmailAccess({ visit, headers, busy, refresh }: Auth & {
   const [saving, setSaving] = useState(false);
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState("");
-  const partner = visit.cleaner_profile?.partner?.id;
-  const key = [visit.visit_date, visit.window, visit.cleaner_id, partner].join("|");
-  const today = todayInNewYork(Date.now()) === visit.visit_date;
-  const canRecord = today && visit.visit_confirmed && visit.status === "confirmed" && visit.cleaner_id && visit.updated_at &&
-    visit.report_status === "none" && !visit.checklist.started_at &&
-    visit.dispatch?.answer !== "declined" && visit.dispatch?.access !== "cancel_requested";
-  const confirmed = canRecord && visit.checklist.email_access === key;
+  const reclean = visit.reclean_status === "scheduled";
+  const partner = !reclean && visit.cleaner_profile?.partner?.id;
+  const today = todayInNewYork(Date.now()) === (reclean ? visit.reclean_date : visit.visit_date);
+  const canRecord = today && visit.visit_confirmed && visit.updated_at && visit.entry_ready &&
+    (reclean || (visit.status === "confirmed" && visit.cleaner_id && visit.report_status === "none" &&
+      !visit.checklist.started_at && visit.dispatch?.answer !== "declined" &&
+      visit.dispatch?.access !== "cancel_requested" && visit.dispatch?.access !== "unreachable"));
+  const confirmed = canRecord && visit.entry_authorized;
   async function record() {
-    if (!canRecord || !checked || saving || busy) return;
+    if (!canRecord || confirmed || !checked || saving || busy) return;
     setSaving(true);
     setError("");
     try {
@@ -222,8 +226,8 @@ export function OwnerEmailAccess({ visit, headers, busy, refresh }: Auth & {
 
   return <div className={`mt-3 rounded-lg border p-3 text-sm ${confirmed ? "bg-sage text-sage-foreground" : "bg-amber-50 border-amber-500 text-amber-950"}`}>
     <p className="font-semibold">{visit.client_phone ? "Entry by email · No calls. Number for automated updates only." : "Email only · No phone calls or texts to the client"}</p>
-    {confirmed ? <p role="status">Entry confirmed by email. Tell {partner ? "both cleaners" : "the cleaner"} directly before departure.</p> : <>
-      <p>Keep {partner ? "both cleaners" : "the cleaner"} on hold. On the visit date, get written confirmation of entry by email before anyone travels.</p>
+    {confirmed ? <p role="status">Access confirmed for today. {visit.entry_confirmed_by === "client" ? "The client confirmed on the visit page." : "You recorded the client’s email."} Tell {partner ? "both cleaners" : "the cleaner"} directly before departure.</p> : <>
+      <p>Keep {partner ? "both cleaners" : "the cleaner"} on hold. {visit.entry_ready ? "On the day of the visit, the client can confirm access on their private visit page. Only record an email if they replied and confirmed today." : "Ask the client to update Home entry on their private visit page. Never request a code by email."}</p>
       {canRecord && <>
         <label className="flex min-h-12 items-center gap-2">
           <input type="checkbox" className="size-5 shrink-0" checked={checked} onChange={e => setChecked(e.target.checked)} />
