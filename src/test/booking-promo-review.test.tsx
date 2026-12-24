@@ -84,3 +84,38 @@ it.each([true, false])("keeps entry by email separate from optional text consent
   expect(body.phone).toBe(texts ? "7705550100" : undefined);
   expect(JSON.stringify(sessionStorage)).not.toContain("7705550100");
 });
+
+it("never reuses a text-only number or consent for a different type of cleaning", () => {
+  vi.stubEnv("VITE_QUO_QUOTE_ACTIVE", "true");
+  open();
+  fireEvent.change(screen.getByLabelText(/Promo code/), { target: { value: "LOCALDEMO" } });
+  fireEvent.click(screen.getByLabelText(/Confirm entry by email instead/));
+  fireEvent.click(screen.getByRole("button", { name: /Text updates.*Off/ }));
+  fireEvent.change(screen.getByLabelText("Mobile number for texts"), { target: { value: "7705550100" } });
+  fireEvent.click(screen.getByLabelText(/automated service texts/));
+  fireEvent.click(screen.getByRole("button", { name: "Back to price" }));
+  fireEvent.click(screen.getByText(/Change cleaning type/));
+  fireEvent.click(screen.getByRole("radio", { name: /Standard/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
+  expect(screen.getByLabelText("Phone *")).toHaveValue("");
+  expect(screen.getByLabelText(/automated service texts/)).not.toBeChecked();
+  expect(JSON.stringify(sessionStorage)).not.toContain("7705550100");
+});
+
+it("counts selected windows once and restores the original number when all windows are deselected", () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  render(<MemoryRouter initialEntries={["/quote?service=deep"]}><Quote /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText(/ZIP code/), { target: { value: "30518" } });
+  fireEvent.click(screen.getByRole("button", { name: /Add extras/ }));
+  const count = document.getElementById("q-windows")!;
+  const all = document.getElementById("q-all_windows")!;
+  fireEvent.change(count, { target: { value: "12" } });
+  expect(screen.getByRole("region", { name: "Your price" })).toHaveTextContent("$425");
+  fireEvent.click(all);
+  expect(count).toBeDisabled();
+  expect(screen.getByRole("region", { name: "Your price" })).toHaveTextContent("$329");
+  fireEvent.click(all);
+  expect(count).toBeEnabled();
+  expect(count).toHaveValue(12);
+  expect(screen.getByRole("region", { name: "Your price" })).toHaveTextContent("$425");
+});

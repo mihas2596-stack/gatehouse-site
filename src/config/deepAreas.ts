@@ -19,7 +19,7 @@ export type AgreedExtra = typeof agreedExtraKeys[number];
 export const agreedExtras: Record<AgreedExtra, { name: string; description: string }> = {
   ...deepAreas,
   details: { name: "Detail work", description: additionalDetail },
-  all_windows: { name: "All reachable interior windows", description: "Includes blinds and sills. No window count needed." },
+  all_windows: { name: "All reachable windows (inside)", description: "Includes blinds and sills. No window count needed." },
 };
 
 // Use canonical order regardless of checkbox order or earlier drafts.

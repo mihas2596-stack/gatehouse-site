@@ -43,6 +43,13 @@ describe("confirmed visit summary", () => {
     expect(container.querySelector('a[href^="tel:"]')).toBeNull();
   });
 
+  it("does not ask for entry again after the owner verifies email without a door code", async () => {
+    const { container } = open({ ...confirmed, email_only: true, email_access_confirmed: true, entry: null });
+    expect(await screen.findByText("Entry confirmed by email.")).toBeVisible();
+    expect(screen.getByText(/add private entry instructions here if needed/)).toBeVisible();
+    expect(container).not.toHaveTextContent(/Tell your cleaner how to get in|We still need to confirm/);
+  });
+
   it("keeps regular visits on the phone flow, using only the lead's contact for a team", async () => {
     const { container } = open({ ...confirmed, cleaner: team });
     expect(await screen.findByRole("link", { name: "Call cleaner Taylor Morgan" })).toHaveAttribute("href", "tel:7705550111");

@@ -333,6 +333,7 @@ const ISSUE_DECISION_LABEL: Record<string, string> = {
 function entryStatusText(v: Visit): string {
   const method = v.entry_choice?.method ?? v.entry_method ?? v.entry?.method ?? null;
   const detail = v.entry_choice?.detail ?? v.entry_detail ?? null;
+  if (!method && v.checklist?.email_only) return v.entry_agreed ? "Confirmed by email" : "Awaiting email confirmation";
   if (!method) return "Not arranged yet";
   if (method === "decide_later") return "To be arranged — contact the client";
   if (method === "arrange_before" || method === "arrange") {
@@ -2479,7 +2480,7 @@ const Owner = () => {
                         in the "Payment:" line above, not here. */}
                     <li>Card: {noStripeCustomer ? "no Stripe customer — no card can be charged" : cardMethod === "saved" ? (cardBrand && cardLast4 ? `${formatCardBrand(cardBrand)} •••• ${cardLast4}` : "Card ready") : cardMethod === "none" ? "not saved yet" : v.card_confirmed ? "Card ready" : "not saved yet"}</li>
                     <li>
-                      {`Entry: ${entryStatusText(v)}${v.entry_agreed ? " · entry plan saved" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
+                      {`Entry: ${entryStatusText(v)}${v.entry_agreed && !v.checklist?.email_only ? " · entry plan saved" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
                     </li>
                     {(v.entry_choice?.notes ?? v.entry_notes) && (
                       <li>Parking/building notes: {v.entry_choice?.notes ?? v.entry_notes}</li>

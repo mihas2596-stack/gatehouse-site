@@ -215,12 +215,20 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const [insideOven, setInsideOven] = useState(draft.addons?.insideOven ?? false);
   const [insideFridge, setInsideFridge] = useState(draft.addons?.insideFridge ?? false);
   const [insideCabinets, setInsideCabinets] = useState(draft.addons?.insideCabinets ?? false);
-  const [interiorWindows, setInteriorWindows] = useState(draft.addons?.interiorWindows ?? 0);
+  const [windowCount, setInteriorWindows] = useState(draft.addons?.interiorWindows ?? 0);
   const [pets, setPets] = useState(draft.addons?.pets ?? false);
   const [entryByEmail, setEntryByEmail] = useState(draft.emailEntry === true);
   const [extraChoices, setExtraChoices] = useState(() => selectedExtras(draft.agreedExtras));
+  const publicQuote = !offer && !testToken && !testMode;
+  const tier = tierFor(bedrooms, fullBaths);
+  const canChooseAreas = publicQuote && service === "deep" && tier !== null;
+  const selected = canChooseAreas ? extraChoices : [];
+  const areaNames = selected.map(key => agreedExtras[key].name);
+  const emailEntry = canChooseAreas && entryByEmail;
+  const requirePromo = selected.length > 0 || emailEntry;
+  const allWindows = selected.includes("all_windows");
+  const interiorWindows = allWindows ? 0 : windowCount;
   const changeExtra = (key: AgreedExtra, checked: boolean) => {
-    if (key === "all_windows" && checked) setInteriorWindows(0);
     setExtraChoices(prev => checked ? selectedExtras([...prev, key]) : prev.filter(k => k !== key));
   };
 
@@ -249,7 +257,6 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     setFrequency(next);
   };
 
-  const tier = tierFor(bedrooms, fullBaths);
   // Frequency only applies to a standard clean.
   const isRecurring = service === "standard" && frequency === "every2weeks";
 
@@ -298,15 +305,9 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   }, [testMode, service, bedrooms, fullBaths, frequency, addons]);
 
   // The headline first-visit price used for the booking request.
-  const publicQuote = !offer && !testToken && !testMode;
   const regularPrice = offer ? (offer.promo_amount_cents ?? offer.amount_cents) / 100 : service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
 
   const originalCents = publicQuote && regularPrice !== null ? Math.round(regularPrice * 100) : null;
-  const canChooseAreas = publicQuote && service === "deep" && tier !== null;
-  const selected = canChooseAreas ? extraChoices : [];
-  const areaNames = selected.map(key => agreedExtras[key].name);
-  const emailEntry = canChooseAreas && entryByEmail;
-  const requirePromo = selected.length > 0 || emailEntry;
   const promo = useBookingPromo(originalCents,
     JSON.stringify([originalCents, zip, bedrooms, fullBaths, halfBaths, service, isRecurring, addons, selected]),
     draft.promoExpected === true, requirePromo);
@@ -359,6 +360,10 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const [step1ZipError, setStep1ZipError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [showOptionalPhone, setShowOptionalPhone] = useState(false);
+  // A number supplied for optional texts may never become a phone contact
+  // when the user goes back and changes the service or home size.
+  const [textMobile, setTextMobile] = useState("");
+  const contactPhone = emailEntry ? textMobile : booking.phone;
   const [smsConsent, setSmsConsent] = useState(false);
   const [smsExpanded, setSmsExpanded] = useState(false);
   // Only priced visit requests support service texts. A custom quote is email-only.
@@ -368,6 +373,11 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   useEffect(() => {
     if (!showSmsChoice) { setSmsConsent(false); setSmsExpanded(false); }
   }, [showSmsChoice]);
+  useEffect(() => {
+    setTextMobile("");
+    setSmsConsent(false);
+    setSmsExpanded(false);
+  }, [emailEntry]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLock = useRef(false);
   const rejectedInput = useRef<HTMLInputElement | null>(null);
@@ -491,7 +501,9 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     setSubmitError("");
     const t = e.target as HTMLInputElement;
     if (t.name === "phone") setSmsConsent(false);
-    if (t.type === "checkbox") {
+    if (t.id === "b-mobile") {
+      setTextMobile(t.value);
+    } else if (t.type === "checkbox") {
       setBooking((p) => ({ ...p, [t.name]: t.checked }));
     } else if (t.name === "state") {
       // MB-28: "Georgia" becomes "GA" as soon as it is fully typed.
@@ -531,7 +543,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const validateBooking = () => {
     const errs: Record<string, string> = {};
     (["date", "name", "email", "phone", "address", "city", "state"] as const).forEach((f) => {
-      const msg = fieldError(f, booking[f]);
+      const msg = fieldError(f, f === "phone" ? contactPhone : booking[f]);
       if (msg) errs[f] = msg;
     });
     if (collectDetails) return errs;
@@ -682,7 +694,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         try {
           // An SMS preference is not a new booking, including after a lost response.
           const intent = JSON.stringify([
-            booking.name.trim(), booking.email.trim().toLowerCase(), sendPhone ? booking.phone.replace(/\D/g, "") : "",
+            booking.name.trim(), booking.email.trim().toLowerCase(), sendPhone ? contactPhone.replace(/\D/g, "") : "",
             ...(emailEntry ? [true] : []),
             fullAddress, booking.date, service, bedrooms, fullBaths, halfBaths, isRecurring, addons,
             ...(selected.length ? [selected] : []),
@@ -710,7 +722,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         request_id: requestRef.current.id,
         website: booking.website,
         name: booking.name.trim(),
-        ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : sendPhone ? { phone: booking.phone.trim() } : {}),
+        ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : sendPhone ? { phone: contactPhone.trim() } : {}),
         ...(emailEntry ? { email_entry: true } : {}),
         ...(promo.applied ? { promo_code: promo.applied.code } : {}),
         ...(selected.length ? { agreed_extras: selected } : {}),
@@ -852,7 +864,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       // pinned price and details must never be resubmitted as a new visit.
       const quoteReceipt: QuoteReceipt = {
         details: {
-          extras: extrasSummary, home: homeSummary, address: fullAddress, contact: [booking.name, booking.email, sendPhone && booking.phone.trim()].filter(Boolean).join(" · "),
+          extras: extrasSummary, home: homeSummary, address: fullAddress, contact: [booking.name, booking.email, sendPhone && contactPhone.trim()].filter(Boolean).join(" · "),
           date: fmtDate(booking.date), service: serviceAndFrequency, price: recapPrice || "Custom quote requested",
         },
         submission,
@@ -1126,16 +1138,18 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 </label>
                 <div className="flex items-center gap-3 text-sm">
                   <label htmlFor="q-windows">
-                    {ADDONS.interiorWindow.label} (+{fmt$(dispPrice(ADDONS.interiorWindow.price))} each){" "}
-                    <span className="text-muted-foreground">{addonNote}</span>
+                    {allWindows ? "Window count not needed with all reachable windows selected." : <>
+                      {ADDONS.interiorWindow.label} (+{fmt$(dispPrice(ADDONS.interiorWindow.price))} each){" "}
+                      <span className="text-muted-foreground">{addonNote}</span>
+                    </>}
                   </label>
                   <input
                     id="q-windows"
-                    disabled={selected.includes("all_windows")}
+                    disabled={allWindows}
                     type="number"
                     min={0}
                     max={MAX_INTERIOR_WINDOWS}
-                    value={interiorWindows}
+                    value={allWindows ? "" : interiorWindows}
                     onChange={(e) =>
                       setInteriorWindows(Math.min(MAX_INTERIOR_WINDOWS, Math.max(0, Math.trunc(Number(e.target.value)) || 0)))
                     }
@@ -1304,8 +1318,6 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                     <input id="b-email-entry" type="checkbox" className="size-5 shrink-0 accent-primary"
                       checked={emailEntry} onChange={e => {
                         setEntryByEmail(e.target.checked);
-                        setSmsConsent(false);
-                        setSmsExpanded(false);
                         setBooking(b => ({...b, phone: ""}));
                         setBookingErrors(prev => ({...prev, phone: ""}));
                       }} />
@@ -1446,7 +1458,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                     {emailEntry && <div className="mb-3">
                       <label htmlFor="b-mobile" className="mb-1.5 block text-sm font-medium">Mobile number for texts</label>
                       <input id="b-mobile" name="phone" type="tel" ref={refs.phone} autoComplete="tel"
-                        required={smsConsent} value={booking.phone} onChange={handleBookingChange}
+                        required={smsConsent} value={textMobile} onChange={handleBookingChange}
                         onBlur={handleBookingBlur} placeholder="(404) 555-1234"
                         aria-invalid={!!bookingErrors.phone} aria-describedby={bookingErrors.phone ? "b-phone-error" : undefined}
                         className="min-h-11 w-full rounded-lg border border-input bg-background px-4 py-3" />
@@ -1457,11 +1469,12 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                         id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
                         className="mt-0.5 h-5 w-5 shrink-0 rounded border-input accent-primary focus:ring-2 focus:ring-ring"
                         checked={smsConsent} onChange={e => {
-                          if (emailEntry && e.target.checked && !/^(1)?[0-9]{10}$/.test(booking.phone.replace(/\D/g, ""))) {
+                          if (emailEntry && e.target.checked && !/^(1)?[0-9]{10}$/.test(textMobile.replace(/\D/g, ""))) {
                             setBookingErrors(prev => ({...prev, phone: "Enter a US mobile number first, then check the box."}));
                             refs.phone.current?.focus();
                             return;
                           }
+                          requestRef.current = null;
                           setSmsConsent(e.target.checked);
                           setSubmitError("");
                         }}

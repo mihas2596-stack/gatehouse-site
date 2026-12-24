@@ -6,7 +6,6 @@ import { requestJson } from "@/lib/requestJson";
 type Applied = { code: string; cents: number; expires: number; scope: string };
 type Preview = { ok?: boolean; amount_cents: number; expires_at: number; errors?: { promo_code?: string } };
 
-
 // Keep the code out of URLs, analytics, receipts and saved drafts. A reload
 // remembers only that a discount was expected, so full price needs a choice.
 export function useBookingPromo(original: number | null, scope: string, resume: boolean, required = false) {
