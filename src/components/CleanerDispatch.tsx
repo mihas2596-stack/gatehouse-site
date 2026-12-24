@@ -20,6 +20,7 @@ export type JobUpdate = "accept" | "decline" | "late" | "entry_confirmed" | "unr
 type Props = {
   dispatch: DispatchInfo;
   confirmed: boolean;
+  entryReady?: boolean;
   name?: string | null;
   phone?: string | null;
   disabled: boolean;
@@ -28,7 +29,7 @@ type Props = {
   onUpdate: (choice: JobUpdate) => void;
 };
 
-export default function CleanerDispatch({ dispatch, confirmed, name, phone, disabled, sending, error, onUpdate }: Props) {
+export default function CleanerDispatch({ dispatch, confirmed, entryReady, name, phone, disabled, sending, error, onUpdate }: Props) {
   const [confirm, setConfirm] = useState<"decline" | "cancel_requested" | null>(null);
   const accepted = dispatch.answer === "accepted";
   const today = confirmed && dispatch.today;
@@ -40,7 +41,7 @@ export default function CleanerDispatch({ dispatch, confirmed, name, phone, disa
       ) : (
         <>
           <p className="font-semibold">Can you take this job?</p>
-          <p className="text-sm">{CLEANER_CALL} If you can’t confirm entry, do not travel. Trips without access are unpaid.</p>
+          <p className="text-sm">{CLEANER_CALL} Share your arrival time. If you can’t confirm entry, do not travel. Trips without access are unpaid.</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" className="grow" disabled={disabled} onClick={() => onUpdate("accept")}>Accept job</Button>
             <Button type="button" variant="outline" className="grow" disabled={disabled} onClick={() => setConfirm("decline")}>Decline job</Button>
@@ -51,7 +52,7 @@ export default function CleanerDispatch({ dispatch, confirmed, name, phone, disa
       {!confirmed && <p className="text-sm">Do not travel until Gatehouse confirms the visit and you confirm entry with the client.</p>}
       {confirmed && (
         <>
-          {accepted && entry !== "confirmed" && <p className="font-medium">{CLEANER_CALL}</p>}
+          {accepted && entry !== "confirmed" && <p className="font-medium">{CLEANER_CALL} Share your arrival time and confirm how to get in.</p>}
           <ClientContact phone={phone} name={name} />
           {today && (
             <>
@@ -59,9 +60,10 @@ export default function CleanerDispatch({ dispatch, confirmed, name, phone, disa
               {entry === "unreachable" && <p role="status" className="rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">
                 You couldn’t reach the client. Do not travel. If you reach the client, confirm entry below. Otherwise call Gatehouse before departure.
               </p>}
-              {entry === null && <p className="text-sm">After your call, choose what happened. Do not travel until the client confirms entry.</p>}
+              {entryReady === false ? <p className="font-semibold">Entry instructions are incomplete. Do not travel. Ask the client to update Home entry, then refresh.</p>
+                : entry === null && <p className="text-sm">After your call, choose what happened. Do not travel until the client confirms entry.</p>}
               <div className="flex flex-wrap gap-2">
-                {entry !== "confirmed" && <Button type="button" variant={accepted ? "default" : "outline"} className="grow" disabled={disabled} onClick={() => onUpdate("entry_confirmed")}>Entry confirmed</Button>}
+                {entry !== "confirmed" && <Button type="button" variant={accepted ? "default" : "outline"} className="grow" disabled={disabled || entryReady === false} onClick={() => onUpdate("entry_confirmed")}>Entry confirmed</Button>}
                 {entry !== "unreachable" && <Button type="button" variant="outline" className="grow" disabled={disabled} onClick={() => onUpdate("unreachable")}>Can’t reach client</Button>}
                 <Button type="button" variant="outline" className="grow" disabled={disabled} onClick={() => setConfirm("cancel_requested")}>Client cancelled</Button>
               </div>

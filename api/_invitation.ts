@@ -4,8 +4,6 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, 
 import { z } from "zod";
 import { SERVICE_ZIPS } from "../src/config/service-area.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
-import { todayInNewYork } from "./_visit_date.js";
-import type { Checklist } from "./_room_report.js";
 import type { WorkRoom } from "./_work_scope.js";
 
 const money = z.number().int().min(MIN_QUOTE_CENTS).max(MAX_QUOTE_CENTS);
@@ -74,14 +72,4 @@ export function addAgreedRooms(rooms: WorkRoom[], o: Pick<Invitation, DeepArea |
     "Under accessible furniture cleaned", "Stairs cleaned"));
   if (o.all_windows) extras.items.push(...items("All safely reachable interior windows cleaned"));
   if (o.windows || o.all_windows) extras.items.push(...items("Blinds and window sills cleaned"));
-}
-
-type AccessVisit = { visit_date?: string | null; window?: string | null; cleaner_id?: string | null;
-  cleaner_profile?: { partner?: { id: string } } | null; checklist?: Checklist | null; reclean_status?: string | null };
-export function emailAccessStamp(row: AccessVisit) {
-  return [row.visit_date, row.window, row.cleaner_id, row.cleaner_profile?.partner?.id].join("|");
-}
-export function awaitingEmail(row: AccessVisit) {
-  return !!row.checklist?.email_only && !row.checklist.started_at &&
-    (!row.cleaner_id || row.visit_date !== todayInNewYork(Date.now()) || row.checklist.email_access !== emailAccessStamp(row));
 }

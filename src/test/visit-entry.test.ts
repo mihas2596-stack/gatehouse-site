@@ -156,7 +156,10 @@ describe("visit entry API", () => {
     const cleaner_profile = {
       lead_name: "Taylor Allen", partner: { id: "cleaner-2", name: "Alex Lee" }, phone: "7705550111",
     };
-    rows = [makeRow({ checklist, cleaner_profile })];
+    rows = [makeRow({ checklist, cleaner_profile, entry_method: "home", updated_at: "2027-01-15T13:00:00Z" })];
+    const before = (await call("GET")).body;
+    expect(before.email_access_confirmed).toBe(false); // Superseded schedule-only stamp.
+    expect((await call("POST", { action: "confirm_access", entry_revision: before.entry_revision })).code).toBe(200);
     const r = await call("GET");
     expect(r.code).toEqual(200);
     expect(r.body).toMatchObject({
@@ -167,6 +170,23 @@ describe("visit entry API", () => {
     cleaner_profile.partner.id = "cleaner-3";
     const changed = await call("GET");
     expect(changed.body).toMatchObject({ email_only: true, email_access_confirmed: false });
+  });
+
+  it("never restores access from a parking note if a code was revoked", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2027-01-15T14:00:00Z"));
+    rows = [makeRow({ checklist: { email_only: true }, entry_method: "arrange_before",
+      entry_detail: "other", entry_notes: "Use the driveway", updated_at: "2027-01-15T13:00:00Z" })];
+    const original = await call("POST", { action: "save_entry", method: "arrange", secret: "guestX", note: "Park outside" });
+    expect(original.body.entry_ready).toBe(true);
+    const leak = await call("POST", { action: "update_access", notes: "Try guestX" });
+    expect(leak.code).toBe(400);
+    expect(leak.body.error).toBe("secret_in_note");
+    expect(JSON.stringify(accessRows)).not.toContain("guestX");
+    accessRows[0].entry_secret = null;
+    const pending = (await call("GET")).body;
+    expect(pending.entry_ready).toBe(false);
+    expect(pending.email_access_can_confirm).toBe(false);
+    expect((await call("POST", { action: "confirm_access", entry_revision: pending.entry_revision })).code).toBe(409);
   });
 
   it("GET before confirmation hides the entry block", async () => {

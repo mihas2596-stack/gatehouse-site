@@ -1,3 +1,4 @@
+import { unsafeEntryNote } from "./_entry_gate.js";
 import { agreedExtraKeys, selectedExtras, extraDescription } from "../src/config/deepAreas.js";
 import { lookupPromo, validPromoAmount } from "./_promo.js";
 import { addAgreedRooms, readInvitation, promoMatches, quotePreview } from "./_invitation.js";
@@ -789,6 +790,8 @@ export default async function handler(req: Req, res: Res) {
       return json(400, { ok: false, errors });
     }
     const d = parsed.data;
+    if (d.entry_notes && unsafeEntryNote(d.entry_notes))
+      return json(400, { ok: false, errors: { entry_notes: "Add codes only in Home entry after your visit is confirmed." } });
     const invite = readInvitation(d.invite);
     const standalonePromo = !d.invite && d.promo_code !== undefined;
     if (standalonePromo && (d.source !== "quote" || !d.request_id || !d.terms_version || !d.service_key ||

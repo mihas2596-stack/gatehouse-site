@@ -108,6 +108,8 @@ type Visit = {
   visit_confirmed?: boolean;
   cancel_fee_cents?: number;
   entry_agreed?: boolean;
+  entry_ready?: boolean; entry_authorized?: boolean; entry_status_stale?: boolean;
+  entry_confirmed_by?: string | null; entry_changed_after_start?: boolean;
   lockup_on?: string | null;
   reclean_date?: string | null;
   reclean_status?: string | null;
@@ -115,7 +117,7 @@ type Visit = {
   entry_detail?: string | null;
   entry_notes?: string | null;
   entry_choice?: { method: string | null; detail: string | null; notes: string | null } | null;
-  entry?: { method: string | null; note: string; has_secret: boolean; secret?: string | null; assigned_cleaner_id?: string | null; expires_at?: string | null; reminder_sent?: boolean } | null;
+  entry?: { method: string | null; note: string; has_secret: boolean; assigned_cleaner_id?: string | null; expires_at?: string | null; reminder_sent?: boolean } | null;
   proposed_date?: string;
   proposed_pending?: boolean;
   confirmation_email?: string | null;
@@ -204,7 +206,7 @@ function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = fa
             {partner && !candidates.some(c => c.id === partner) && <option disabled value={partner}>Choose another second cleaner</option>}
             {candidates.map(option)}
           </select>
-          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "You confirm entry by email. The first cleaner starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
+          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "Check today’s confirmation on the visit page. You confirm entry by email only if the client replies directly. The lead starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
           {partner && rooms.length > 0 && <RoomSplit preview rooms={rooms}
             lead={active.find(r => r.id === lead)?.name ?? "Lead cleaner"}
             partner={candidates.find(r => r.id === partner)?.name ?? "Second cleaner"} />}
@@ -333,7 +335,7 @@ const ISSUE_DECISION_LABEL: Record<string, string> = {
 function entryStatusText(v: Visit): string {
   const method = v.entry_choice?.method ?? v.entry_method ?? v.entry?.method ?? null;
   const detail = v.entry_choice?.detail ?? v.entry_detail ?? null;
-  if (!method && v.checklist?.email_only) return v.entry_agreed ? "Confirmed by email" : "Awaiting email confirmation";
+  if (!method && v.checklist?.email_only) return v.entry_authorized ? "Access confirmed for today" : "Awaiting access confirmation";
   if (!method) return "Not arranged yet";
   if (method === "decide_later") return "To be arranged — contact the client";
   if (method === "arrange_before" || method === "arrange") {
@@ -787,8 +789,15 @@ const Owner = () => {
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
+        return;
       }
-    } catch { /* silent: the Refresh button is still there */ }
+    } catch { /* Keep the selected order, but never rely on a cached permission. */ }
+    if (isCurrentVisit(visitId, visitEpoch) && read === detailReadRef.current) {
+      setSelected(current => current?.id === visitId && current.entry_authorized
+        ? { ...current, entry_authorized: false, entry_agreed: false, entry_status_stale: true,
+          dispatch: current.dispatch ? { ...current.dispatch, access: null } : current.dispatch }
+        : current);
+    }
   }, [token, headers, syncSchedule]);
 
   // Watch for incoming requests even on the empty queue. Detail
@@ -2212,7 +2221,9 @@ const Owner = () => {
                   </div>
                 </div>
                 <p className="mt-1">{v.service ?? "Cleaning"} · <strong>{money(v.amount_cents)}</strong></p>
-                {v.checklist?.email_only && !isTerminal && !scheduleLocked &&
+                {v.entry_changed_after_start && v.report_status === "draft" && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Home entry changed after cleaning started. Contact the lead now to check the exit and lock-up plan. Do not share a code by text or email.</p>}
+                {v.entry_status_stale && !scheduleLocked && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Couldn’t verify access. Refresh the visit before anyone travels.</p>}
+                {!v.entry_status_stale && v.checklist?.email_only && !isTerminal && (!scheduleLocked || v.reclean_status === "scheduled") &&
                   <OwnerEmailAccess key={[v.id, v.updated_at, v.visit_date, v.window, v.cleaner_id, partner?.id].join("|")}
                     visit={v} headers={headers} busy={!!acting} refresh={refreshSelected} />}
                 {v.checklist?.visit_priority && <p className="mt-1 font-semibold text-sage-foreground">Client priority: {priorityNames[v.checklist.visit_priority]}{v.checklist.priority_reviewed && " · Reviewed by cleaner"}</p>}
@@ -2269,7 +2280,7 @@ const Owner = () => {
                   <details className="mt-2" open={dispatch?.access === "unreachable" || undefined}>
                     <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
                     <ul className="list-disc space-y-2 pl-5">
-                      <li>{v.checklist?.email_only ? "Email the client before dispatch." : <>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave.</>} If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
+                      <li>{v.checklist?.email_only ? "Check today’s access confirmation before dispatch." : <>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave.</>} If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
                         <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
                           onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
                       </li>
@@ -2772,7 +2783,7 @@ const Owner = () => {
 
                     {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
                     {partner && !soloReturn && <div className="text-sm mb-2 break-words">
-                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you confirm entry by email" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
+                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you relay today’s access confirmation" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
                       <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Finished assigned rooms" : "Waiting for room completion"}</p>
                       {rooms.length > 0 && <RoomSplit rooms={rooms} lead={lead} partner={partner.name} />}
                     </div>}

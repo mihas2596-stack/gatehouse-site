@@ -123,7 +123,7 @@ describe("owner email-only quote", () => {
     const refresh = vi.fn().mockResolvedValue(undefined);
     const today = todayInNewYork(Date.now());
     const visit = {
-      id: "v", visit_date: today, window: "morning", status: "confirmed", visit_confirmed: true,
+      id: "v", entry_ready: true, visit_date: today, window: "morning", status: "confirmed", visit_confirmed: true,
       report_status: "none", updated_at: "v1", cleaner_id: "a", cleaner_profile: { partner: { id: "b" } }, checklist: { email_access: today + "|morning|a|old" },
     };
     const props = { headers, refresh, busy: false };
@@ -141,7 +141,7 @@ describe("owner email-only quote", () => {
     click("Record email confirmation");
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
     expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({ action: "email_access", visit_id: "v", revision: "v1" });
-    rerender(<OwnerEmailAccess {...props} visit={{ ...visit, checklist: { email_access: today + "|morning|a|b" } }} />);
+    rerender(<OwnerEmailAccess {...props} visit={{ ...visit, entry_authorized: true, entry_confirmed_by: "client" }} />);
     expect(screen.getByRole("status")).toHaveTextContent("Tell both cleaners directly");
     expect(screen.queryByText("Record email confirmation")).toBeNull();
   });

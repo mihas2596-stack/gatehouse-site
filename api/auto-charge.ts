@@ -1184,7 +1184,7 @@ export default async function handler(req: Req, res: Res) {
           `expires_at=lt.${encodeURIComponent(new Date(now).toISOString())}&limit=100`,
         );
         for (const e of expired) {
-          const deleted = await dbDeleteCount("gh_visit_access", `id=eq.${encodeURIComponent(e.id)}`);
+          const deleted = await dbDeleteCount("gh_visit_access", `id=eq.${encodeURIComponent(e.id)}&expires_at=lt.${encodeURIComponent(new Date(now).toISOString())}`);
           if (deleted > 0) entryCleaned++;
         }
         // M9: the visit window is an ET window — "today"/"tomorrow"

@@ -27,10 +27,12 @@ describe("confirmed visit summary", () => {
     const summary = await screen.findByRole("region", { name: "Confirmed visit details" });
     expect(within(summary).getByText(team.name)).toBeVisible();
     expect(within(summary).getByText(/Taylor Morgan is your lead cleaner/)).toBeVisible();
-    expect(within(summary).getByText("Confirm entry by email on your visit day.")).toBeVisible();
-    expect(within(summary).getByRole("link", { name: "email Gatehouse" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+    const entry = screen.getByRole("region", { name: "Home entry" });
+    expect(within(entry).getByText(/Come back here on your visit day to confirm access/)).toBeVisible();
+    expect(within(entry).queryByRole("button", { name: "Confirm access for today" })).toBeNull();
+    expect(within(entry).getByRole("link", { name: "email Gatehouse" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
     expect(container.querySelector('a[href^="tel:"]')).toBeNull();
-    expect(summary).toHaveTextContent("Gatehouse coordinates entry by email.");
+    expect(summary).toHaveTextContent("Gatehouse coordinates access.");
     expect(container).not.toHaveTextContent(/handles entry|will call|call or text|opted in to texts/i);
     fireEvent.click(screen.getByText("Before your visit"));
     expect(screen.getByText(/reply within 15 minutes of that email/)).toBeVisible();
@@ -38,14 +40,14 @@ describe("confirmed visit summary", () => {
 
   it("shows an acknowledged entry and keeps phone instructions off for a solo email-only visit", async () => {
     const { container } = open({ ...confirmed, email_only: true, email_access_confirmed: true });
-    expect(await screen.findByText("Entry confirmed by email.")).toBeVisible();
-    expect(container).not.toHaveTextContent(/Confirm entry by email on your visit day|will call/);
+    expect(await screen.findByText("Access confirmed for today.")).toBeVisible();
+    expect(container).not.toHaveTextContent(/Come back here on your visit day|Confirm access for today|will call/);
     expect(container.querySelector('a[href^="tel:"]')).toBeNull();
   });
 
   it("does not ask for entry again after the owner verifies email without a door code", async () => {
     const { container } = open({ ...confirmed, email_only: true, email_access_confirmed: true, entry: null });
-    expect(await screen.findByText("Entry confirmed by email.")).toBeVisible();
+    expect(await screen.findByText("Access confirmed for today.")).toBeVisible();
     expect(screen.getByText(/add private entry instructions here if needed/)).toBeVisible();
     expect(container).not.toHaveTextContent(/Tell your cleaner how to get in|We still need to confirm/);
   });
@@ -55,7 +57,7 @@ describe("confirmed visit summary", () => {
     expect(await screen.findByRole("link", { name: "Call cleaner Taylor Morgan" })).toHaveAttribute("href", "tel:7705550111");
     expect(container).toHaveTextContent("Taylor Morgan is your lead cleaner and handles entry.");
     expect(container).toHaveTextContent("Your cleaner will call");
-    expect(container).not.toHaveTextContent("Confirm entry by email");
+    expect(container).not.toHaveTextContent(/Confirm entry by email|Confirm access for today|Come back here on your visit day/);
   });
 
   it("puts rescheduling before optional preparation and keeps the inactive report last", async () => {
