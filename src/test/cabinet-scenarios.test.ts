@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { calcPrice } from "@/config/calculator";
 import { publishedPhotos } from "@/config/workPhotos";
 import bookingAction from "../../api/booking-action";
 import ownerHandler from "../../api/owner";
@@ -1279,21 +1280,23 @@ describe("two-cleaner visit through the real handlers", () => {
     return owner;
   }
 
-  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: private quote, promo and verified card", async () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: QA24 email-only private quote through USD 300 payment", async () => {
     const { browser, context, page, origin } = await mobileWorld();
     try {
       teamServices(origin);
+      const regular = calcPrice({ service: "deep", frequency: "onetime", bedrooms: 4, fullBaths: 3, addons: { pets: true } });
+      expect(regular).toBe(414);
       const owner = await openOwner(context, origin + "/owner");
       await owner.getByRole("button", { name: "Owner tools" }).click();
       await owner.getByText("Custom deep clean · email only", { exact: true }).click();
       await owner.getByLabel("Include a private promo code").check();
       for (const [field, value] of Object.entries({
-        email: EMAIL, zip: "30518", amount: "510", promo_price: "270",
-        bedrooms: "4", full_baths: "3", half_baths: "1", windows: "12",
+        email: EMAIL, zip: "30518", amount: String(regular), promo_price: "300",
+        bedrooms: "4", full_baths: "3", half_baths: "1",
       })) await owner.locator(`input[name="${field}"]`).fill(value);
-      for (const field of ["pets", "garage", "basement", "laundry"]) await owner.locator(`input[name="${field}"]`).check();
+      for (const field of ["all_windows", "pets", "garage", "basement", "laundry"]) await owner.locator(`input[name="${field}"]`).check();
       await owner.getByRole("button", { name: "Review quote" }).click();
-      await owner.getByText(/With promo code.*\$270\.00/).waitFor();
+      await owner.getByText(/With promo code.*\$300\.00/).waitFor();
       await owner.getByRole("button", { name: "Create private link" }).click();
       await owner.getByRole("button", { name: "Copy private quote link" }).click();
       await owner.getByText("Copied. Send the link privately to the client before copying the code.").waitFor();
@@ -1314,13 +1317,15 @@ describe("two-cleaner visit through the real handlers", () => {
       const next = page.getByRole("button", { name: "Continue to card", exact: true });
       await next.waitFor();
       expect(new URL(page.url()).hash === "#invite").toBe(true);
-      await page.getByText("$510", { exact: true }).first().waitFor();
-      await page.getByText(/12 interior windows with blinds and sills/).first().waitFor();
+      await page.getByText("$414", { exact: true }).first().waitFor();
+      await page.getByText(/All safely reachable interior windows with blinds and sills/).first().waitFor();
+      await page.getByText(/Extra pet hair removal/).first().waitFor();
+      await page.getByText(/Laundry room/).first().waitFor();
       await page.getByText(/Finished basement/).first().waitFor();
       await page.getByText(/Garage · sweep/).first().waitFor();
       expect(await promo.count()).toBe(0);
       expect(await page.locator("#q-zip, #b-phone, #b-sms").count()).toBe(0);
-      const date = nyDate(3);
+      const date = nyDate(2);
       for (const [field, value] of Object.entries({ date, name: "Casey Client", email: EMAIL, address: "123 Example St", city: "Sugar Hill" })) {
         await page.locator("#b-" + field).fill(value);
       }
@@ -1345,14 +1350,14 @@ describe("two-cleaner visit through the real handlers", () => {
       await apply.click();
       await page.getByText(/Check the code from Gatehouse/).waitFor();
       expect(await submit.count()).toBe(0);
-      expect(await page.getByText("$270", { exact: true }).count()).toBe(0);
+      expect(await page.getByText("$300", { exact: true }).count()).toBe(0);
       expect(rows).toHaveLength(0);
       expect(checkoutRequests).toBe(0);
       await promo.fill(code);
       await apply.click();
       const review = page.locator('aside[aria-labelledby="request-heading"]');
-      await review.getByText(/Promo applied.*\$240 off/).waitFor();
-      await review.getByText(/\$270 one-time/).waitFor();
+      await review.getByText(/Promo applied.*\$114 off/).waitFor();
+      await review.getByText(/\$300 one-time/).waitFor();
       await review.getByText(/1 half bathroom.*30518/).waitFor();
       expect(await page.locator("#b-phone, #b-sms").count()).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -1363,20 +1368,160 @@ describe("two-cleaner visit through the real handlers", () => {
       await submit.click();
       await page.getByText("Card saved. $0 charged today.").waitFor();
       await page.getByRole("heading", { name: "Cleaning request received" }).waitFor();
-      await page.locator("dd").filter({ hasText: /\$270/ }).waitFor();
+      await page.locator("dd").filter({ hasText: /\$300/ }).waitFor();
       expect(checkoutRequests).toBe(1);
       expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject({ status: "requested", amount_cents: 27000, visit_date: date, checklist: { email_only: true } });
+      expect(rows[0]).toMatchObject({ status: "requested", amount_cents: 30000, visit_date: date, checklist: { email_only: true } });
       expect(rows[0].sms_opt_in_phone).toBeFalsy();
       expect(customers).toHaveLength(1);
-      expect(customers[0].metadata.gh_first_price_cents).toBe("27000");
+      expect(customers[0].metadata.gh_first_price_cents).toBe("30000");
       expect(evts.filter(event => event.event === "card_confirmed")).toHaveLength(1);
       expect(rows[0].status).toBe("requested");
       expect(piCalls).toHaveLength(0);
+      expect(evts.find(e => e.event === "visit_created")?.detail).toMatchObject({
+        email_only: true, quoted_cents: 41400, discount_cents: 11400,
+      });
+      // Fill in only the database column defaults omitted by this fixture.
+      rows[0] = baseRow({ ...rows[0], job_response: null, updated_at: new Date().toISOString() });
+      const bid = String(rows[0].booking_id);
+      const visitUrl = origin + "/owner?visit=" + rows[0].id;
+      await owner.goto(visitUrl);
+      await owner.locator("#block-summary").getByText(/\$300/).first().waitFor();
+      const lead = await context.newPage();
+      lead.setDefaultTimeout(10000);
+      const partner = await context.newPage();
+      partner.setDefaultTimeout(10000);
+      await owner.locator("#block-summary summary").filter({ hasText: "More actions" }).click();
+      const accept = owner.getByRole("button", { name: "Accept request for scheduling" });
+      await accept.click();
+      await accept.waitFor({ state: "hidden" });
+      const schedule = owner.locator("#block-schedule");
+      await schedule.getByLabel("Cleaner", { exact: true }).selectOption(CLEANER_ID);
+      const second = schedule.getByLabel("Second cleaner (optional)");
+      await second.selectOption(partnerId);
+      expect(await second.locator('option[value="' + CLEANER_ID + '"]').count()).toBe(0);
+      await schedule.getByLabel("Confirmed visit date").fill(date);
+      await schedule.getByLabel("Arrival start").fill("11:00");
+      await schedule.getByLabel("Arrival end").fill("14:00");
+      await owner.getByRole("button", { name: "Assign & confirm visit" }).click();
+      await owner.getByText(/Keep both cleaners on hold/).waitFor();
+      expect(await owner.getByRole("button", { name: "Record email confirmation" }).count()).toBe(0);
+      expect(evts.filter(e => e.event === "confirmation_email_sent")).toHaveLength(1);
+      await page.getByRole("link", { name: "Your visit", exact: true }).click();
+      await page.getByRole("button", { name: "Add entry instructions" }).click();
+      await page.getByLabel(/I’ll be home to let/).check();
+      await page.getByRole("button", { name: "Save entry choice" }).click();
+      await page.getByRole("button", { name: "Edit entry instructions" }).waitFor();
+      expect(rows[0].entry_method).toBe("home");
+      const tokens = new Set<string>();
+      for (const [label, name, phone] of [["lead", "Ana Torres", lead], ["second", "Lee Smith", partner]] as const) {
+        await owner.getByRole("button", { name: `Copy ${label} link · ${name}` }).click();
+        await owner.getByText(`Link copied for ${name}. Send it privately.`).waitFor();
+        const link = new URL(await owner.evaluate(() => sessionStorage.getItem("fixtureCopy")!));
+        const key = link.searchParams.get("ct");
+        expect(Boolean(key)).toBe(true);
+        tokens.add(key!);
+        await phone.goto(origin + link.pathname + link.search);
+        await phone.getByRole("heading", { name: "Wait for Gatehouse" }).waitFor();
+        expect(await phone.getByText(/123 Example St/).count()).toBe(0);
+        expect(await phone.getByRole("button", { name: "Start cleaning" }).count()).toBe(0);
+      }
+      expect(tokens.size).toBe(2);
+      const visitTime = new Date(date + "T16:00:00Z");
+      await context.clock.setFixedTime(visitTime);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(visitTime);
+      await lead.getByRole("button", { name: "Accept job" }).click();
+      await lead.getByText("Job accepted. Entry is still pending.").waitFor();
+      // The owner records a synthetic email reply, no outgoing communication.
+      await owner.goto(visitUrl);
+      await owner.getByLabel("The client replied and confirmed access for this visit.").check();
+      await owner.getByRole("button", { name: "Record email confirmation" }).click();
+      await owner.getByText(/Entry confirmed by email. Tell both cleaners/).waitFor();
+      expect(evts.filter(e => e.event === "email_access_confirmed")).toHaveLength(1);
+      for (const phone of [lead, partner]) {
+        await phone.getByRole("button", { name: "Refresh", exact: true }).click();
+        await phone.getByText(/Gatehouse confirmed entry by email/).waitFor();
+      }
+      await lead.getByRole("heading", { name: /Your teammate.*Lee Smith/ }).waitFor();
+      await partner.getByRole("heading", { name: /Your lead.*Ana Torres/ }).waitFor();
+      expect(await partner.getByRole("button", { name: "Start cleaning" }).count()).toBe(0);
+      await lead.getByRole("button", { name: "Start cleaning", exact: true }).click();
+      await lead.getByRole("heading", { name: "2. Clean each room" }).waitFor();
+      await partner.getByRole("button", { name: "Refresh", exact: true }).click();
+      const expectedRooms = [
+        "Bedroom 1", "Bedroom 2", "Bedroom 3", "Bedroom 4", "Bathroom 1", "Bathroom 2", "Bathroom 3", "Half bathroom",
+        "Kitchen", "Living room", "Finished basement", "Laundry room", "Garage", "Additional agreed work",
+      ].sort();
+      const assigned: string[] = [];
+      const image = await page.evaluate(() => {
+        const c = document.createElement("canvas"); c.width = 160; c.height = 120;
+        c.getContext("2d")!.fillRect(0, 0, 160, 120); return c.toDataURL("image/png").split(",")[1];
+      });
+      const file = { name: "room.png", mimeType: "image/png", buffer: Buffer.from(image, "base64") };
+      for (const phone of [lead, partner]) {
+        await phone.getByRole("heading", { name: "2. Clean each room" }).waitFor();
+        const panels = phone.locator("details.scroll-mt-24");
+        const names = await panels.locator("summary strong").allTextContents();
+        expect(names.length).toBeGreaterThan(0);
+        for (const name of names) {
+          const room = panels.filter({ has: phone.locator("summary").getByText(name, { exact: true }) });
+          if (await room.getAttribute("open") === null) await room.locator("summary").first().click();
+          if (name === "Additional agreed work") {
+            await room.getByText("All safely reachable interior windows cleaned").waitFor();
+            await room.getByText("Blinds and window sills cleaned").waitFor();
+            await room.getByText(/pet-hair/).waitFor();
+          }
+          if (name === "Kitchen") {
+            for (const task of ["Inside oven cleaned", "Inside fridge cleaned", "Clean inside cabinets and drawers"]) {
+              await room.getByText(task, { exact: true }).waitFor();
+            }
+          }
+          await room.getByLabel("Complete", { exact: true }).check();
+          await phone.getByText("All changes saved.", { exact: true }).waitFor();
+          await room.getByLabel("Gallery (after)").setInputFiles(file);
+          if (!assigned.length) await room.getByRole("button", { name: "Retry", exact: true }).click();
+          await room.getByAltText(name + " after", { exact: true }).waitFor();
+          assigned.push(name);
+        }
+      }
+      expect(assigned.sort()).toEqual(expectedRooms);
+      expect(photos.filter(p => p.kind === "after").map(p => p.room).sort()).toEqual(expectedRooms);
+      expect(piCalls).toHaveLength(0);
+      expect(await lead.getByRole("button", { name: "Waiting for teammate" }).isDisabled()).toBe(true);
+      await partner.getByRole("button", { name: "Finish my rooms" }).click();
+      await partner.getByText(/Your rooms are saved/).waitFor();
+      expect(reportEmailLink).toBe("");
+      await lead.getByRole("button", { name: "Refresh", exact: true }).click();
+      await lead.getByRole("button", { name: "Finish & send report" }).click();
+      await lead.getByText(/Report published/).waitFor();
+      expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
+      const client = page;
+      const report = new URL(reportEmailLink);
+      await client.goto(origin + report.pathname + report.search + report.hash);
+      await client.getByRole("heading", { name: "Room results" }).waitFor();
+      const token = report.searchParams.get("bt")!;
+      const published = (await readCustomer(reportHandler, token)).body;
+      expect(published).toMatchObject({ state: "awaiting", amount_cents: 30000, cleaner_name: expect.stringMatching(/Ana.*Lee/) });
+      expect((published.checklist as { rooms: { name: string }[] }).rooms.map(r => r.name).sort()).toEqual(expectedRooms);
+      expect(published.photos).toHaveLength(expectedRooms.length);
+      expect(piCalls).toHaveLength(0);
+      await client.getByRole("button", { name: /Approve & pay.*300/i }).click();
+      await client.getByText(/Paid — thank you/).waitFor();
+      expect(piCalls).toEqual([expect.objectContaining({ booking: bid, ok: true, amount: "30000" })]);
+      expect((await readCustomer(visitHandler, token)).body.state).toBe("paid");
+      await client.reload();
+      await client.getByText(/Paid — thank you/).waitFor();
+      expect(await client.getByRole("button", { name: /Approve & pay/i }).count()).toBe(0);
+      expect(piCalls).toHaveLength(1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].amount_cents).toBe(30000);
+      expect(evts.filter(e => e.event === "report_sent")).toHaveLength(1);
     } finally {
+      vi.useRealTimers();
       await browser.close();
     }
-  }, 60000);
+  }, 150000);
 
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: separate team links and one customer payment", async () => {
     teamServices();
