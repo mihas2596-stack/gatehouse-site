@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node scripts/check-booking-store.mjs && node scripts/qa24-run.mjs && npm run build",
+  "buildCommand": "node scripts/check-booking-store.mjs && node scripts/qa24-scope.mjs && npx --no-install esbuild scripts/qa24-sandbox.ts --bundle --platform=node --format=esm --packages=external --outfile=.qa24.mjs && node .qa24.mjs && npm run build",
   "crons": [
     {
       "path": "/api/auto-charge",
