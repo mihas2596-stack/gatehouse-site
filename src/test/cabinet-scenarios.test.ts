@@ -1279,6 +1279,98 @@ describe("two-cleaner visit through the real handlers", () => {
     return owner;
   }
 
+
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: public personal discount from owner to card setup without SMS", async () => {
+    const { browser, context, page, origin } = await mobileWorld();
+    try {
+      expect(["127.0.0.1","localhost"]).toContain(new URL(origin).hostname);
+      teamServices(origin);
+      const owner = await openOwner(context, origin + "/owner");
+      await owner.setViewportSize({width:1440, height:900});
+      await owner.getByRole("button", {name:"Personal discount"}).click();
+      const box = owner.getByRole("dialog", {name:"Personal discount"});
+      expect(await box.getByRole("textbox").count()).toBe(1);
+      await box.getByLabel("Final price ($)").fill("300");
+      await box.getByRole("button",{name:"Generate code"}).click();
+      await box.getByText("$300.00").waitFor();
+      await box.getByRole("button",{name:"Copy code"}).click();
+      await box.getByText("Code copied.").waitFor();
+      const code = await owner.evaluate(() => sessionStorage.getItem("fixtureCopy")!);
+      expect(Boolean(code && code.length===16)).toBe(true);
+      expect(evts.filter(e=>e.event==="promo_issued")).toHaveLength(1);
+      expect(rows).toHaveLength(0);
+      expect(resendSubjects).toHaveLength(0);
+      let setup = 0;
+      page.on("request", req=> { if(new URL(req.url()).pathname==="/api/create-checkout-session" && req.method()==="POST")setup++ });
+      await page.setViewportSize({width:1440,height:900});
+      await page.goto(origin+"/quote?service=deep");
+      await page.locator("#q-zip").fill("30518");
+      await page.locator("#q-bed").selectOption("4");
+      await page.locator("#q-fullba").selectOption("3");
+      await page.locator("#q-halfba").selectOption("1");
+      await page.getByRole("button",{name:"Choose a date"}).click();
+      const form=page.locator("#booking-request");
+      const promo=form.getByLabel(/Promo code/);
+      const apply=form.getByRole("button",{name:"Apply",exact:true});
+      const submit=form.locator('button[type="submit"]');
+      const summary=form.locator("aside");
+      await promo.waitFor();
+      expect(await summary.innerText()).toContain("$399");
+      expect(await form.locator("#b-phone").getAttribute("required")).not.toBeNull();
+      expect(await form.locator("#b-sms").isChecked()).toBe(false);
+      expect(await form.locator("#b-sms").getAttribute("required")).toBeNull();
+      for (const [id,value] of Object.entries({date:nyDate(3), name:"Casey Client",email:EMAIL,phone:"7705550100",address:"123 Example St",city:"Sugar Hill",state:"GA"})) {
+        await page.locator("#b-"+id).fill(value);
+      }
+      await form.locator("#b-photo").check();
+      await form.locator("#b-terms").check();
+      await page.evaluate(async()=>{await document.fonts.ready});
+      for(const width of [320,390,430,820,1440]){
+        await page.setViewportSize({width,height:width===1440?900:844});
+        const layout=await form.evaluate(el=>{
+          const rect=(q:string)=>el.querySelector(q)!.getBoundingClientRect();
+          const input=rect("#visit-promo"),sms=rect("section[aria-labelledby=sms-heading]"),submit=rect("button[type=submit]");
+          return {height:Math.round(el.getBoundingClientRect().height),sms:Math.round(sms.height),gap:Math.round(input.top-el.getBoundingClientRect().top),above:input.bottom<=submit.top,fit:document.documentElement.scrollWidth<=innerWidth+1&&input.left>=0&&input.right<=innerWidth+1, tap:input.height>=44};
+        });
+        process.stdout.write("QA-PROMO-BEFORE "+width+" "+JSON.stringify(layout)+"\n");
+        expect(layout).toMatchObject({above:true,fit:true,tap:true});
+      }
+      await promo.fill("BAD-CODE");
+      await apply.click();
+      await form.locator("#promo-message").waitFor();
+      expect(await submit.isDisabled()).toBe(true);
+      expect(rows).toHaveLength(0);
+      expect(setup).toBe(0);
+      await promo.fill(code);
+      expect(await submit.isDisabled()).toBe(true);
+      await apply.click();
+      await form.getByText("Your total: $300",{exact:true}).waitFor();
+      expect(await summary.innerText()).toContain("$300");
+      expect(await summary.innerText()).not.toContain("$399");
+      expect(await form.locator("#card-terms").innerText()).toContain("$0 charged today");
+      expect(await form.locator("#card-terms").innerText()).toContain("24 hours");
+      expect(rows).toHaveLength(0);
+      expect(setup).toBe(0);
+      expect(await page.evaluate(c=>JSON.stringify([sessionStorage,localStorage,history.state,location.href]).includes(c),code)).toBe(false);
+      for (const width of [320,390,430,820,1440]){
+        await page.setViewportSize({width,height:width===1440?900:844});
+        expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
+        await submit.scrollIntoViewIfNeeded();
+        expect(await submit.innerText()).toMatch(/Send request & save card/i);
+      }
+      await submit.click();
+      await page.getByText("Card saved. $0 charged today.").waitFor();
+      await page.locator("dd").filter({ hasText: /\$300/ }).waitFor();
+      expect(setup).toBe(1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({amount_cents:30000,status:"requested"});
+      expect(rows[0].sms_opt_in_phone).toBeFalsy();
+      expect(customers[0].metadata.gh_first_price_cents).toBe("30000");
+      expect(evts.filter(e=>e.event==="card_confirmed")).toHaveLength(1);
+      expect(piCalls).toHaveLength(0);
+      process.stdout.write("QA-PROMO-CARD one public request, one setup, 30000 cents, 0 charges\n");
+    } finally { await browser.close(); }
+  }, 80000);
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("mobile visit through the real handlers: private quote, promo and verified card", async () => {
     const { browser, context, page, origin } = await mobileWorld();
     try {
