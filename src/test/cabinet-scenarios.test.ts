@@ -2764,7 +2764,7 @@ describe("mobile visit through the real handlers", () => {
     }
   }, 40000);
 
-  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("opens Nick’s SMS link without sending and carries only the chosen priority through the quote", async () => {
+  it.runIf(process.env.GATEHOUSE_MOBILE_URL)("checks owner contact links without sending and carries only the chosen priority through the quote", async () => {
     const { browser, page, origin } = await mobileWorld();
     const requests: Row[] = [];
     try {
@@ -2775,17 +2775,19 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/");
       for (const width of [320, 390, 430, 820, 1440]) {
         await page.setViewportSize({ width, height: width < 390 ? 640 : 900 });
-        const compact = width < 1280;
-        const ask = page.getByRole("button", { name: compact ? "Questions? Ask Nick, the owner" : "Ask Nick", exact: true });
+        const compact = width < 1024;
         expect(await page.locator("#meet-nick").isVisible()).toBe(!compact);
         expect(await page.locator('#areas a[href="/areas"]').isVisible()).toBe(true);
-        await ask.click();
-        const panel = page.getByRole("dialog");
+        expect(await page.locator(".hero-section button:visible").count()).toBe(compact ? 1 : 0);
+        if (compact) await page.getByRole("button", { name: "Questions? Contact the owner", exact: true }).click();
+        const panel = compact ? page.getByRole("dialog") : page.locator('section[aria-labelledby="meet-nick"]');
         expect(await panel.getByRole("link", { name: "Text Nick" }).getAttribute("href")).toBe("sms:+17705258599");
-        expect(await panel.getByRole("link", { name: "Send a message" }).getAttribute("href")).toBe("/contact");
+        expect(await panel.getByRole("link", { name: "Email Nick" }).getAttribute("href")).toBe("mailto:hello@gatehousehomecleaning.com");
         expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-        await panel.getByRole("button", { name: "Close", exact: true }).click();
-        await panel.waitFor({ state: "detached" });
+        if (compact) {
+          await panel.getByRole("button", { name: "Close", exact: true }).click();
+          await panel.waitFor({ state: "detached" });
+        }
       }
       expect(requests).toHaveLength(0);
       await page.setViewportSize({ width: 390, height: 844 });
