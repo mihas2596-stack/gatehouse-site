@@ -492,7 +492,9 @@ describe("report portal", () => {
   it("H1: approve with an unknown charge outcome returns payment_unknown, never approved — reload shows the same state, retry pays once", async () => {
     await sendReport();
     enableDb();
-    const sentAt = currentMeta["gh_report_sent_at"]!;
+    // Allow time to read the report. Equal timestamps invalidate approval.
+    const sentAt = new Date(Date.now() - 1_000).toISOString();
+    currentMeta["gh_report_sent_at"] = sentAt;
     dbRows = [{
       id: "row-report-3", booking_id: BID, visit_no: 1, status: "report_sent",
       report_status: "sent", amount_cents: 18900, client_email: CUSTOMER.email,

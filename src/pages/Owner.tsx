@@ -108,7 +108,7 @@ type Visit = {
   visit_confirmed?: boolean;
   cancel_fee_cents?: number;
   entry_agreed?: boolean;
-  entry_ready?: boolean; entry_authorized?: boolean;
+  entry_ready?: boolean; entry_authorized?: boolean; entry_status_stale?: boolean;
   entry_confirmed_by?: string | null; entry_changed_after_start?: boolean;
   lockup_on?: string | null;
   reclean_date?: string | null;
@@ -789,8 +789,15 @@ const Owner = () => {
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
+        return;
       }
-    } catch { /* silent: the Refresh button is still there */ }
+    } catch { /* Keep the selected order, but never rely on a cached permission. */ }
+    if (isCurrentVisit(visitId, visitEpoch) && read === detailReadRef.current) {
+      setSelected(current => current?.id === visitId && current.entry_authorized
+        ? { ...current, entry_authorized: false, entry_agreed: false, entry_status_stale: true,
+          dispatch: current.dispatch ? { ...current.dispatch, access: null } : current.dispatch }
+        : current);
+    }
   }, [token, headers, syncSchedule]);
 
   // Watch for incoming requests even on the empty queue. Detail
@@ -2215,7 +2222,8 @@ const Owner = () => {
                 </div>
                 <p className="mt-1">{v.service ?? "Cleaning"} · <strong>{money(v.amount_cents)}</strong></p>
                 {v.entry_changed_after_start && v.report_status === "draft" && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Home entry changed after cleaning started. Contact the lead now to check the exit and lock-up plan. Do not share a code by text or email.</p>}
-                {v.checklist?.email_only && !isTerminal && (!scheduleLocked || v.reclean_status === "scheduled") &&
+                {v.entry_status_stale && !scheduleLocked && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Couldn’t verify access. Refresh the visit before anyone travels.</p>}
+                {!v.entry_status_stale && v.checklist?.email_only && !isTerminal && (!scheduleLocked || v.reclean_status === "scheduled") &&
                   <OwnerEmailAccess key={[v.id, v.updated_at, v.visit_date, v.window, v.cleaner_id, partner?.id].join("|")}
                     visit={v} headers={headers} busy={!!acting} refresh={refreshSelected} />}
                 {v.checklist?.visit_priority && <p className="mt-1 font-semibold text-sage-foreground">Client priority: {priorityNames[v.checklist.visit_priority]}{v.checklist.priority_reviewed && " · Reviewed by cleaner"}</p>}

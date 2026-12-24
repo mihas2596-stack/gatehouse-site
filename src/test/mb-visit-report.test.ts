@@ -514,7 +514,7 @@ describe("MB-15: update_access checks the note save", () => {
     setupConfirmedVisit();
     failAccessInsert = true;
     const r = res();
-    await visitHandler(visitPost({ action: "update_access", notes: "Lockbox 1234", no_photo_zones: "Office" }) as never, r as never);
+    await visitHandler(visitPost({ action: "update_access", notes: "Park by the driveway", no_photo_zones: "Office" }) as never, r as never);
     expect(r.code).toBe(502);
     expect(r.body["error"]).toBe("db_error");
     expect(accessRows).toHaveLength(0);

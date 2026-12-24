@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { dbRpc, dbSelectStrict, dbUpdateReturning, logEvent, scheduleSnapshotMatch } from "./_db.js";
 import { type AccessRow, type EntryMethod, type SecretAction, decryptEntrySecret, encryptEntrySecret, entryExpiresAt, isAccessExpired } from "./_visit_access.js";
 import { todayInNewYork } from "./_visit_date.js";
+import { parseArrivalWindow } from "../src/lib/arrivalWindow.js";
 
 // Never infer a missing row from a failed read. Access checks fail closed even
 // if an expired row has not been removed by retention yet.
@@ -35,19 +36,19 @@ export function accessState(row: object, entry: AccessRow | null | undefined, no
   ])).digest("hex");
   const method = entry?.entry_method || v.entry_method;
   const arranged = method === "arrange" || method === "arrange_before";
-  const other = arranged && v.entry_detail === "other" && !entry?.entry_secret &&
-    !!(entry?.entry_note?.trim() || String(v.entry_notes || "").trim());
-  const requiresCode = !!entry?.entry_secret || (arranged && !other) || method === "door_code" || method === "lockbox";
+  // A parking note is not authority to enter an empty home, including
+  // when a former "other" arrangement has just lost its guest code.
+  const requiresCode = !!entry?.entry_secret || arranged || method === "door_code" || method === "lockbox";
   const usable = entry !== undefined && (!entry || (!isAccessExpired(entry, now) &&
     entry.visit_id === v.id && (!entry.booking_id || entry.booking_id === v.booking_id) &&
     (!entry.assigned_cleaner_id || entry.assigned_cleaner_id === cleaner)));
   const ready = usable && (requiresCode ? Boolean(arranged && cleaner && entry?.assigned_cleaner_id === cleaner &&
     entry.expires_at && Date.parse(entry.expires_at) > now && decryptEntrySecret(entry.entry_secret)?.trim())
-    : other || method === "home" || method === "someone" || method === "other_person");
+    : method === "home" || method === "someone" || method === "other_person");
   const changedAfterStart = started && v.entry_changed_after_start === true;
   const open = !!cleaner && today && ready && !changedAfterStart &&
     (reclean ? !["paid", "cancelled"].includes(String(v.status)) :
-      v.status === "confirmed" && !!v.window && !v.report_sent_at &&
+      v.status === "confirmed" && !!parseArrivalWindow(String(v.window ?? "")) && !v.report_sent_at &&
       (v.report_status === "none" || (started && v.report_status === "draft")) &&
       response.answer !== "declined" && !["cancel_requested","unreachable"].includes(String(response.access)));
   const confirmed = open && (emailOnly || reclean
@@ -81,9 +82,13 @@ export async function confirmRecleanByPhone(row: object, entry: AccessRow | null
   return version === accessState(row, entry).revision && grantAccess(row, entry, "phone");
 }
 
-export function unsafeEntryNote(note: string, secret = "") {
-  return (!!secret.trim() && note.toLowerCase().includes(secret.trim().toLowerCase())) ||
-    /\d{3,}|(?:\b(?:pin|passcode|password|combo|combination|code)\b\s*(?:is\s+|[:=#-]\s*)\S+)|\b(?:spare\s+)?key\s+(?:is\s+)?(?:under|inside|behind|beneath|in|by|at)\b/i.test(note);
+export function unsafeEntryNote(note: string, secret = "", saved?: AccessRow | null) {
+  if (!note.trim()) return false;
+  const old = saved?.entry_secret && decryptEntrySecret(saved.entry_secret);
+  const contains = (value: string | null | undefined) =>
+    !!value?.trim() && note.toLowerCase().includes(value.trim().toLowerCase());
+  return contains(secret) || contains(old) ||
+    /(?:^|[^\w])\d{3,}|(?:\b(?:pin|passcode|password|combo|combination|code)\b\s*(?:is\s+|[:=#-]\s*)\S+)|\b(?:spare\s+)?key\s+(?:is\s+)?(?:under|inside|behind|beneath|in|by|at)\b/i.test(note);
 }
 
 // One row lock protects the encrypted arrangement and the visit projection.

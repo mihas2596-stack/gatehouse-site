@@ -909,7 +909,11 @@ export default async function handler(req: Req, res: Res) {
           || reclean.scheduled
         ),
     );
-    const entryDate = reclean.scheduled ? reclean.date : (meta["gh_confirmed_date"] || row?.visit_date);
+    const entryDate = reclean.scheduled ? reclean.date : (row?.visit_date || meta["gh_confirmed_date"]);
+    const currentSchedule = reclean.scheduled || (
+      (!meta["gh_confirmed_date"] || meta["gh_confirmed_date"] === row?.visit_date) &&
+      (!meta["gh_confirmed_window"] || JSON.stringify(parseArrivalWindow(meta["gh_confirmed_window"])) ===
+        JSON.stringify(parseArrivalWindow(row?.window))));
     let arrangement = row && entryAvailable ? await readEntry(row.id) : null;
     const entryForClient = (): ClientEntryView => clientEntryView(
       arrangement && !isAccessExpired(arrangement) ? arrangement : null, entryAvailable);
@@ -955,8 +959,8 @@ export default async function handler(req: Req, res: Res) {
           first: money(Number.isFinite(firstCents) ? firstCents : null) ?? payload.first ?? "",
           recurring: money(Number.isFinite(recCents) ? recCents : null),
         },
-        ...(emailOnly ? { email_only: true, email_access_confirmed: entryAvailable && gate.confirmed,
-          email_access_can_confirm: entryAvailable && !payload.preview && gate.canConfirm && !gate.confirmed } : {}),
+        ...(emailOnly ? { email_only: true, email_access_confirmed: entryAvailable && currentSchedule && gate.confirmed,
+          email_access_can_confirm: entryAvailable && currentSchedule && !payload.preview && gate.canConfirm && !gate.confirmed } : {}),
         ...(entryAvailable ? { entry_ready: gate.ready, entry_revision: gate.revision,
           entry_changed_after_start: gate.changedAfterStart } : {}),
         cleaner: meta["gh_cleaner_name"]
@@ -1399,13 +1403,13 @@ export default async function handler(req: Req, res: Res) {
         return;
       }
       const note = action === "save_entry" ? body.note : action === "update_access" ? body.notes : "";
-      if (typeof note === "string" && unsafeEntryNote(note, typeof body.secret === "string" ? body.secret : "")) {
+      if (typeof note === "string" && unsafeEntryNote(note, typeof body.secret === "string" ? body.secret : "", arrangement)) {
         res.status(400).json({ requestId, ok: false, error: "secret_in_note" });
         return;
       }
     }
     if (action === "confirm_access") {
-      if (!entryAvailable || !emailOnly || !row || !accessState(row, arrangement).canConfirm) {
+      if (!entryAvailable || !currentSchedule || !emailOnly || !row || !accessState(row, arrangement).canConfirm) {
         res.status(409).json({ requestId, ok: false, error: "entry_not_ready" });
         return;
       }

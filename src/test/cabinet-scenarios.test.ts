@@ -1367,6 +1367,32 @@ describe("two-cleaner visit through the real handlers", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("requires a fresh call on legacy visits even when the unversioned answer looks identical", async () => {
+    const { date, client, lead } = await bookPair("web");
+    const { visit, write } = clientEntry(client);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(date + "T13:00:00Z"));
+      expect((await write("save_entry", (await visit()).entry_revision, { method: "home" })).code).toBe(200);
+      Object.assign(rows[0], { entry_epoch: null, entry_phone_epoch: null,
+        job_response: { answer: "accepted", access: "confirmed", late: false } });
+      expect((await read(lead)).body.entry_authorized).toBe(false);
+      expect((await CL({ ct: lead, action: "start_cleaning" })).code).toBe(409);
+      const service = vi.mocked(fetch).getMockImplementation()!;
+      let staleAnswerAtRpc = true;
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        if (String(url).endsWith("/rpc/gh_record_job_response"))
+          staleAnswerAtRpc = (rows[0].job_response as Row).access === "confirmed";
+        return service(url, init);
+      });
+      vi.setSystemTime(Date.now() + 1000);
+      const response = await CL({ ct: lead, action: "job_update", choice: "entry_confirmed", version: rows[0].updated_at });
+      expect(response.code).toBe(200);
+      expect(staleAnswerAtRpc).toBe(false);
+      expect((await read(lead)).body.entry_authorized).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("loses a confirmation racing deletion and keeps work open after revocation during cleaning", async () => {
     const { date, client, lead, partner } = await bookPair("promo");
     const { visit, write } = clientEntry(client);

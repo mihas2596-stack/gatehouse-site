@@ -1,4 +1,4 @@
-import { unsafeEntryNote, writeEntry } from "./_entry_gate.js";
+import { unsafeEntryNote, writeEntry, readEntry } from "./_entry_gate.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
@@ -749,43 +749,55 @@ async function rotateCleanerLinkForDate(
   return { status: "failed", reason: failReason };
 }
 
-// Task 4 (12.11.2026): record an arranged re-clean on the visit row —
-// its own date, its own cleaner, its own status — so the re-clean is
-// not journal-only (the journal caps at 60 events) and the cleaner
-// submit gate can read it. Best-effort: the columns do not exist until
-// migration 20261112_reclean_fields is applied, and a failed write
-// must never fail the arrange/resolve itself — the journal event is
-// the authority until then. Also rotates the cleaner link when the
-// current one would expire before the re-clean (H2: a link minted
-// from the ORIGINAL visit date dies before a later re-clean date);
-// a still-valid link is left untouched so the cleaner keeps working.
+// A second arrangement must compare with the current re-clean lead.
+// The original visit's cleaner_id stays unchanged through A → B → A.
+function recleanLeadChanged(row: BookingRow, id: string | null, name: string | null) {
+  const previous = row.reclean_cleaner_id || row.cleaner_id;
+  return previous || id ? previous !== id : (row.reclean_cleaner_name ?? row.cleaner_name) !== name;
+}
+
 async function recordReclean(
-  visitId: string,
+  row: BookingRow,
   bookingId: string,
   recleanDate: string,
   cleanerId: string | null,
   cleanerName: string | null,
-  currentLinkExpires: string | null,
-  forceRotateLink = false,
-): Promise<{ rowWritten: boolean; linkRotated: boolean }> {
-  const rowWritten = await dbUpdate("gh_visits", `id=eq.${visitId}`, {
+  closeIssue = false,
+): Promise<"visit_state_changed" | "db_error" | null> {
+  const visitId = row.id;
+  const currentLinkExpires = (row as CleanerRow).cleaner_token_expires;
+  const changed = recleanLeadChanged(row, cleanerId, cleanerName);
+  const rotate = changed || !linkCoversDate(recleanDate, currentLinkExpires);
+  const patch = {
     reclean_date: recleanDate,
     reclean_cleaner_id: cleanerId,
     reclean_cleaner_name: cleanerName,
     reclean_status: "scheduled",
-  });
+  };
+  if ("entry_epoch" in row) {
+    // The trigger revokes the old entry details in this same transaction.
+    // Neither a stale tab nor a failed link write may replace the assignee
+    // while leaving a live link in the previous cleaner's hands.
+    if (!row.updated_at) return "visit_state_changed";
+    const link = rotate ? mintV2Link(visitId, recleanDate) : null;
+    if (rotate && !link) return "db_error";
+    const written = await dbUpdateCount("gh_visits", scheduleSnapshotMatch(row), {
+      ...patch, ...(link ? v2Fields(link) : {}), ...(closeIssue ? { issue_open: false } : {}),
+    });
+    if (written !== 1) return written === 0 ? "visit_state_changed" : "db_error";
+    if (changed) await logEvent(visitId, bookingId, "owner", "entry_revoked");
+    if (link) await logEvent(visitId, bookingId, "owner", "cleaner_link_rotated", { reason: "reclean_scheduled", expires: link.expires });
+    return null;
+  }
+  // Keep the journal-backed fallback for installations without the migration.
+  const rowWritten = await dbUpdate("gh_visits", `id=eq.${visitId}`, patch);
   // Module scope has no request logger (the `log` helper lives
   // inside the request handler); a failed column write must not
   // throw here — the journal event is the authority until the
   // migration is applied, and the link rotation below must still run.
   if (!rowWritten) console.log(JSON.stringify({ step: "recordReclean", info: "reclean columns not set (migration 20261112 pending?)" }));
   let linkRotated = false;
-  const needByMs = Date.parse(`${recleanDate}T23:59:59Z`) + 2 * 24 * 3600 * 1000;
-  const currentExpiresMs = currentLinkExpires ? Date.parse(currentLinkExpires) : NaN;
-  // Rotate when the cleaner changed (the old link must die at once)
-  // or when the current link would expire before the re-clean (H2).
-  // A still-valid link for the same cleaner is left untouched.
-  if (forceRotateLink || (Number.isFinite(needByMs) && (!Number.isFinite(currentExpiresMs) || currentExpiresMs < needByMs))) {
+  if (rotate) {
     const v2 = mintV2Link(visitId, recleanDate);
     if (v2 && (await writeV2Link(visitId, v2))) {
       linkRotated = true;
@@ -808,7 +820,7 @@ async function recordReclean(
       await logEvent(visitId, bookingId, "owner", "cleaner_link_rotated", { reason: "reclean_scheduled", expires: cleanerLinkExpiry(recleanDate) });
     }
   }
-  return { rowWritten, linkRotated };
+  return null;
 }
 
 /**
@@ -3021,6 +3033,11 @@ export default async function handler(req: Req, res: Res) {
             : json(400, { ok: false, error: checked.error });
         }
       }
+      const atomicReclean = row && recleanRaw && "entry_epoch" in row;
+      if (atomicReclean) {
+        const error = await recordReclean(row, bookingId, recleanRaw, row.cleaner_id ?? null, row.cleaner_name, true);
+        if (error) return json(error === "visit_state_changed" ? 409 : 502, { ok: false, error });
+      }
       await stripePost(STRIPE_SECRET_KEY, `/customers/${customer.id}`, {
         "metadata[gh_state]": "approved",
         "metadata[gh_issue_open]": "",
@@ -3031,21 +3048,9 @@ export default async function handler(req: Req, res: Res) {
       });
       if (row) {
         await logEvent(row.id, bookingId, "owner", "issue_resolved", { reclean_date: parsed.data.reclean_date ?? "" });
-        await dbUpdate("gh_visits", `id=eq.${row.id}`, { issue_open: false });
-        // Task 4: a re-clean gets its own durable date/cleaner/status
-        // on the row (not journal-only), and a cleaner link that stays
-        // valid through the re-clean date. Best-effort — the journal
-        // event above is the authority until the migration is applied.
-        if (recleanRaw) {
-          const rowWide = row as unknown as { cleaner_id?: string | null; cleaner_token_expires?: string | null };
-          await recordReclean(
-            row.id,
-            bookingId,
-            recleanRaw,
-            rowWide.cleaner_id ?? null,
-            row.cleaner_name ?? null,
-            rowWide.cleaner_token_expires ?? null,
-          );
+        if (!atomicReclean) {
+          await dbUpdate("gh_visits", `id=eq.${row.id}`, { issue_open: false });
+          if (recleanRaw) await recordReclean(row, bookingId, recleanRaw, row.cleaner_id ?? null, row.cleaner_name);
         }
       }
       log("resolve", { booking: bookingId });
@@ -3160,7 +3165,10 @@ export default async function handler(req: Req, res: Res) {
       // (Waive is excluded here on purpose: a waive whose row close
       // failed must be allowed to complete on retry, not short-
       // circuited while the issue is still open.)
-      if (decision !== "waived" && prevDecision?.decision === decision && prevDecision.resolution === resolution && issueIsOpen) {
+      const sameArrangement = decision !== "reclean" || !parsed.data.reclean_date || !("entry_epoch" in row) ||
+        (row.reclean_status === "scheduled" && row.reclean_date === parsed.data.reclean_date &&
+          (row.reclean_cleaner_id || row.cleaner_id) === (parsed.data.cleaner_id?.trim() || row.cleaner_id));
+      if (sameArrangement && decision !== "waived" && prevDecision?.decision === decision && prevDecision.resolution === resolution && issueIsOpen) {
         return json(200, { ok: true, already: true, decision, email_sent: false });
       }
       if (!issueIsOpen) {
@@ -3192,7 +3200,6 @@ export default async function handler(req: Req, res: Res) {
       const recleanRaw = decision === "reclean" ? (parsed.data.reclean_date ?? "").trim() : "";
       let recleanCleanerId: string | null = null;
       let recleanCleanerName: string | null = null;
-      let recleanCleanerChanged = false;
       if (recleanRaw) {
         const checked = validateRecleanDate(recleanRaw, events);
         // NB: `!checked.ok` does NOT narrow this union under the app
@@ -3214,8 +3221,6 @@ export default async function handler(req: Req, res: Res) {
           recleanCleanerId = rowWide.cleaner_id ?? null;
           recleanCleanerName = row.cleaner_name ?? null;
         }
-        const rowWide = row as unknown as { cleaner_id?: string | null };
-        recleanCleanerChanged = Boolean(row.cleaner_name) && (rowWide.cleaner_id ? rowWide.cleaner_id !== recleanCleanerId : row.cleaner_name !== recleanCleanerName);
       }
       // Durable record FIRST: the decision event is the authority the
       // report page and the charge gates read. The email is best
@@ -3267,13 +3272,9 @@ export default async function handler(req: Req, res: Res) {
           /* durable state is in the DB */
         }
       }
-      // Task 4: record the arranged re-clean on the row (date, cleaner,
-      // status) and rotate the cleaner link when the cleaner changed or
-      // the link would expire before the re-clean. A changed cleaner
-      // loses entry access first — a failed revoke aborts the arrange,
-      // like assign_confirm, so the old cleaner never keeps access.
       if (decision === "reclean" && recleanRaw) {
-        if (recleanCleanerChanged) {
+        // Older installations have no transaction trigger to revoke entry.
+        if (!("entry_epoch" in row) && recleanLeadChanged(row, recleanCleanerId, recleanCleanerName)) {
           const revoked = await revokeAccessForCleanerChange(row.id, recleanCleanerId);
           if (!revoked) {
             logErr("issue_arrange_reclean", "entry revoke failed — arrange aborted");
@@ -3281,15 +3282,8 @@ export default async function handler(req: Req, res: Res) {
           }
           await logEvent(row.id, bookingId, "owner", "entry_revoked");
         }
-        await recordReclean(
-          row.id,
-          bookingId,
-          recleanRaw,
-          recleanCleanerId,
-          recleanCleanerName,
-          (row as unknown as { cleaner_token_expires?: string | null }).cleaner_token_expires ?? null,
-          recleanCleanerChanged,
-        );
+        const error = await recordReclean(row, bookingId, recleanRaw, recleanCleanerId, recleanCleanerName);
+        if (error) return json(error === "visit_state_changed" ? 409 : 502, { ok: false, error, decision_recorded: true });
       }
       const emailSent = await sendDecisionEmail(decision, decisionText);
       log("issue_decision", { booking: bookingId, decision, emailSent });
@@ -4433,7 +4427,7 @@ export default async function handler(req: Req, res: Res) {
       // never enter the shared customer record.
       if (!row) return json(404, { ok: false, error: "visit_not_found" });
       const value = (parsed.data.access_notes ?? "").trim().slice(0, 1000);
-      if (unsafeEntryNote(value)) return json(400, { ok: false, error: "secret_in_note" });
+      if (unsafeEntryNote(value, "", value ? await readEntry(row.id) : null)) return json(400, { ok: false, error: "secret_in_note" });
       const okUpd = "entry_epoch" in row
         ? !await writeEntry(row, { action: "note", note: value })
         : await saveAccessNote(row.id, bookingId, value);
@@ -4486,7 +4480,7 @@ export default async function handler(req: Req, res: Res) {
           return dValid ?? rValid;
         })()
         ?? row.visit_date ?? null;
-      if (unsafeEntryNote(note, secret)) return json(400, { ok: false, error: "secret_in_note" });
+      if (unsafeEntryNote(note, secret, note ? await readEntry(row.id) : null)) return json(400, { ok: false, error: "secret_in_note" });
       if ("entry_epoch" in row) {
         if (row.reclean_status !== "scheduled") return json(409, { ok: false, error: "no_reclean_scheduled" });
         const error = await writeEntry(row, { action: "save", method: "arrange", note, secret,
