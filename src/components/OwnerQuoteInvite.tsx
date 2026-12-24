@@ -182,6 +182,7 @@ export function OwnerQuoteInvite({ headers }: Auth) {
 }
 
 type EntryVisit = {
+  client_phone?: string | null;
   id: string; updated_at?: string; visit_date: string | null; window: string | null;
   status: string; visit_confirmed?: boolean; cleaner_id?: string | null;
   cleaner_profile?: { partner?: { id: string } | null } | null;
@@ -220,7 +221,7 @@ export function OwnerEmailAccess({ visit, headers, busy, refresh }: Auth & {
   }
 
   return <div className={`mt-3 rounded-lg border p-3 text-sm ${confirmed ? "bg-sage text-sage-foreground" : "bg-amber-50 border-amber-500 text-amber-950"}`}>
-    <p className="font-semibold">Email only · No phone calls or texts to the client</p>
+    <p className="font-semibold">{visit.client_phone ? "Entry by email · No calls. Number for automated updates only." : "Email only · No phone calls or texts to the client"}</p>
     {confirmed ? <p role="status">Entry confirmed by email. Tell {partner ? "both cleaners" : "the cleaner"} directly before departure.</p> : <>
       <p>Keep {partner ? "both cleaners" : "the cleaner"} on hold. On the visit date, get written confirmation of entry by email before anyone travels.</p>
       {canRecord && <>

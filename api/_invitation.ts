@@ -1,3 +1,4 @@
+import { deepAreaKeys, deepAreas, type DeepArea } from "../src/config/deepAreas.js";
 import { MAX_QUOTE_CENTS, MIN_QUOTE_CENTS } from "../src/config/privateQuote.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -61,16 +62,18 @@ export function quotePreview(offer: Invitation, code: unknown) {
   return { ...scope, has_promo: !!promo_digest, ...(code ? { promo_amount_cents } : {}) };
 }
 
-export function addAgreedRooms(rooms: WorkRoom[], o: Invitation) {
+export function addAgreedRooms(rooms: WorkRoom[], o: Pick<Invitation, DeepArea | "all_windows" | "windows">, includeDetail = true) {
   const items = (...labels: string[]) => labels.map(label => ({ label, done: false }));
-  if (o.basement) rooms.push({ name: "Finished basement", items: items("Reachable surfaces dusted", "Floors vacuumed and mopped where suitable") });
-  if (o.laundry) rooms.push({ name: "Laundry room", items: items("Appliance exteriors and surfaces wiped", "Floor cleaned") });
-  if (o.garage) rooms.push({ name: "Garage", items: items("Floor swept", "Cobwebs removed", "Reachable surfaces wiped") });
+  for (const key of deepAreaKeys) {
+    if (o[key]) rooms.push({ name: deepAreas[key].name, items: items(...deepAreas[key].tasks) });
+  }
+  if (!includeDetail && !o.all_windows) return;
   let extras = rooms.find(r => r.name === "Additional agreed work");
   if (!extras) { extras = { name: "Additional agreed work", items: [] }; rooms.push(extras); }
-  extras.items.push(...items("Baseboards and doors wiped", "Reachable ceiling fans and vents dusted",
-    "Under accessible furniture cleaned", "Stairs cleaned", ...(o.all_windows ? ["All safely reachable interior windows cleaned"] : []),
-    ...(o.windows || o.all_windows ? ["Blinds and window sills cleaned"] : [])));
+  if (includeDetail) extras.items.push(...items("Baseboards and doors wiped", "Reachable ceiling fans and vents dusted",
+    "Under accessible furniture cleaned", "Stairs cleaned"));
+  if (o.all_windows) extras.items.push(...items("All safely reachable interior windows cleaned"));
+  if (o.windows || o.all_windows) extras.items.push(...items("Blinds and window sills cleaned"));
 }
 
 type AccessVisit = { visit_date?: string | null; window?: string | null; cleaner_id?: string | null;
