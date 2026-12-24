@@ -88,6 +88,10 @@ describe("fix7 — UX audit fixes", () => {
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));
     expect(screen.queryByText("More about your home (optional)")).not.toBeInTheDocument();
     expect(screen.queryByRole("checkbox", { name: /Text me booking updates/ })).not.toBeInTheDocument();
+    const texts = screen.getByRole("button", { name: /Text updates.*Off/ });
+    expect(texts).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(texts);
+    expect(texts).toHaveAttribute("aria-expanded", "true");
     const optIn = screen.getByRole("checkbox", { name: /automated service texts from Gatehouse Home Cleaning/ });
     expect(optIn).not.toBeChecked();
     expect(optIn).not.toBeRequired();
@@ -105,6 +109,10 @@ describe("fix7 — UX audit fixes", () => {
   it("request: arbitration opt-out note and Stripe button", () => {
     vi.stubEnv("VITE_SERVICE_SMS_ENABLED", "true");
     openRequest();
+    const texts = screen.getByRole("button", { name: /Text updates.*Off/ });
+    expect(texts).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(texts);
+    expect(texts).toHaveAttribute("aria-expanded", "true");
     const consent = screen.getByRole("checkbox", { name: /automated service texts/ });
     expect(consent).not.toBeChecked();
     expect(consent).not.toBeRequired();

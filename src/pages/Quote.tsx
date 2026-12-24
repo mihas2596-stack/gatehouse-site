@@ -1,3 +1,5 @@
+import { AgreedExtras } from "@/components/AgreedExtras";
+import { agreedExtras, selectedExtras, type AgreedExtra } from "@/config/deepAreas";
 import { useBookingPromo } from "@/components/useBookingPromo";
 import { PrivateQuote, type PrivateOffer, type QuoteCardStep } from "@/components/PrivateQuote";
 import type { RepeatVisit } from "@/lib/repeatVisit";
@@ -76,6 +78,8 @@ type QuoteDraft = {
   // Old three-step drafts can resume on the combined details screen.
   step?: 1 | 2 | 3;
   promoExpected?: boolean;
+  agreedExtras?: AgreedExtra[];
+  emailEntry?: boolean;
   contact?: {
     name: string;
     email: string;
@@ -211,8 +215,22 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const [insideOven, setInsideOven] = useState(draft.addons?.insideOven ?? false);
   const [insideFridge, setInsideFridge] = useState(draft.addons?.insideFridge ?? false);
   const [insideCabinets, setInsideCabinets] = useState(draft.addons?.insideCabinets ?? false);
-  const [interiorWindows, setInteriorWindows] = useState(draft.addons?.interiorWindows ?? 0);
+  const [windowCount, setInteriorWindows] = useState(draft.addons?.interiorWindows ?? 0);
   const [pets, setPets] = useState(draft.addons?.pets ?? false);
+  const [entryByEmail, setEntryByEmail] = useState(draft.emailEntry === true);
+  const [extraChoices, setExtraChoices] = useState(() => selectedExtras(draft.agreedExtras));
+  const publicQuote = !offer && !testToken && !testMode;
+  const tier = tierFor(bedrooms, fullBaths);
+  const canChooseAreas = publicQuote && service === "deep" && tier !== null;
+  const selected = canChooseAreas ? extraChoices : [];
+  const areaNames = selected.map(key => agreedExtras[key].name);
+  const emailEntry = canChooseAreas && entryByEmail;
+  const requirePromo = selected.length > 0 || emailEntry;
+  const allWindows = selected.includes("all_windows");
+  const interiorWindows = allWindows ? 0 : windowCount;
+  const changeExtra = (key: AgreedExtra, checked: boolean) => {
+    setExtraChoices(prev => checked ? selectedExtras([...prev, key]) : prev.filter(k => k !== key));
+  };
 
   const addons = useMemo(
     () => ({ insideOven, insideFridge, insideCabinets, interiorWindows, pets }),
@@ -239,7 +257,6 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     setFrequency(next);
   };
 
-  const tier = tierFor(bedrooms, fullBaths);
   // Frequency only applies to a standard clean.
   const isRecurring = service === "standard" && frequency === "every2weeks";
 
@@ -288,13 +305,12 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   }, [testMode, service, bedrooms, fullBaths, frequency, addons]);
 
   // The headline first-visit price used for the booking request.
-  const publicQuote = !offer && !testToken && !testMode;
   const regularPrice = offer ? (offer.promo_amount_cents ?? offer.amount_cents) / 100 : service === "standard" ? breakdown?.first_total ?? null : oneTimeTotal;
 
   const originalCents = publicQuote && regularPrice !== null ? Math.round(regularPrice * 100) : null;
   const promo = useBookingPromo(originalCents,
-    JSON.stringify([originalCents, zip, bedrooms, fullBaths, halfBaths, service, isRecurring, addons]),
-    draft.promoExpected === true);
+    JSON.stringify([originalCents, zip, bedrooms, fullBaths, halfBaths, service, isRecurring, addons, selected]),
+    draft.promoExpected === true, requirePromo);
   const mainPrice = promo.applied ? promo.applied.cents / 100 : regularPrice;
   const saveWithRequest = !!card?.active || !!promo.applied;
 
@@ -309,7 +325,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const isLargeHome = tier === null;
   const canProceed = zipInArea;
   const showPrice = zipInArea && tier !== null;
-  const alternative = !offer && !promo.entered && showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
+  const alternative = !offer && !requirePromo && !promo.entered && showPrice ? kitchenAlternative({ bedrooms, fullBaths, service, frequency, addons, testScale: testMode }) : null;
   const pricePanel = useRef<HTMLDivElement>(null);
   const switchPackage = () => {
     if (!alternative) return;
@@ -344,13 +360,24 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const [step1ZipError, setStep1ZipError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [showOptionalPhone, setShowOptionalPhone] = useState(false);
+  // A number supplied for optional texts may never become a phone contact
+  // when the user goes back and changes the service or home size.
+  const [textMobile, setTextMobile] = useState("");
+  const contactPhone = emailEntry ? textMobile : booking.phone;
   const [smsConsent, setSmsConsent] = useState(false);
+  const [smsExpanded, setSmsExpanded] = useState(false);
   // Only priced visit requests support service texts. A custom quote is email-only.
-  const showSmsChoice = !offer && !isLargeHome;
+  const showSmsChoice = !offer && !isLargeHome && (!emailEntry || !!import.meta.env.VITE_QUO_QUOTE_ACTIVE);
+  const sendPhone = !offer && (!emailEntry || (showSmsChoice && smsConsent));
   const smsDisclosure = import.meta.env.VITE_QUO_QUOTE_ACTIVE ? QUO_QUOTE_SMS : QUOTE_SMS;
   useEffect(() => {
-    if (!showSmsChoice) setSmsConsent(false);
+    if (!showSmsChoice) { setSmsConsent(false); setSmsExpanded(false); }
   }, [showSmsChoice]);
+  useEffect(() => {
+    setTextMobile("");
+    setSmsConsent(false);
+    setSmsExpanded(false);
+  }, [emailEntry]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submitLock = useRef(false);
   const rejectedInput = useRef<HTMLInputElement | null>(null);
@@ -411,15 +438,17 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority,
       step,
       ...(promo.entered ? { promoExpected: true } : {}),
+      ...(entryByEmail ? { emailEntry: true } : {}),
+      ...(extraChoices.length ? { agreedExtras: extraChoices } : {}),
       contact: {
-        name: booking.name, email: booking.email, phone: booking.phone,
+        name: booking.name, email: booking.email, phone: emailEntry ? "" : booking.phone,
         address: booking.address, date: booking.date, city: booking.city, state: booking.state, apt: booking.apt,
       },
     };
     try {
       sessionStorage.setItem(draftKey, JSON.stringify(current));
     } catch { /* A browser that blocks storage can still request a visit. */ }
-  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority, step, booking, promo.entered]);
+  }, [draftKey, zip, bedrooms, fullBaths, halfBaths, frequency, service, addons, visitPriority, step, booking, promo.entered, extraChoices, entryByEmail, emailEntry]);
   // Extras start collapsed so the price form stays short; the summary
   // line always shows what is selected, even while collapsed.
   const [extrasOpen, setExtrasOpen] = useState(false);
@@ -428,6 +457,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     insideOven && !includedAddons.includes("insideOven") && "Inside oven",
     insideFridge && !includedAddons.includes("insideFridge") && "Inside fridge",
     insideCabinets && !includedAddons.includes("insideCabinets") && "Inside cabinets",
+    ...areaNames,
     pets && "Pets",
     interiorWindows > 0 && `${interiorWindows} window${interiorWindows > 1 ? "s" : ""}`,
   ].filter(Boolean).join(", ");
@@ -448,7 +478,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   useEffect(() => {
     requestRef.current = null;
     setSubmitError("");
-  }, [bedrooms, fullBaths, halfBaths, frequency, service, zip, addons, promo.applied, promo.entered]);
+  }, [bedrooms, fullBaths, halfBaths, frequency, service, zip, addons, promo.applied, promo.entered, extraChoices, entryByEmail, emailEntry]);
   const refs = {
     name: useRef<HTMLInputElement>(null),
     email: useRef<HTMLInputElement>(null),
@@ -471,7 +501,9 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     setSubmitError("");
     const t = e.target as HTMLInputElement;
     if (t.name === "phone") setSmsConsent(false);
-    if (t.type === "checkbox") {
+    if (t.id === "b-mobile") {
+      setTextMobile(t.value);
+    } else if (t.type === "checkbox") {
       setBooking((p) => ({ ...p, [t.name]: t.checked }));
     } else if (t.name === "state") {
       // MB-28: "Georgia" becomes "GA" as soon as it is fully typed.
@@ -497,7 +529,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       if (!validServiceDate(value) || value < minDate) return `Choose a valid date on or after ${fmtDate(minDate)}.`;
       return "";
     }
-    if (offer || (isLargeHome && !value.trim())) return "";
+    if (!sendPhone || (isLargeHome && !value.trim())) return "";
     const digits = value.replace(/\D/g, "");
     return digits.length === 10 || (digits.length === 11 && digits.startsWith("1")) ? "" : "Enter a 10-digit US phone number.";
   };
@@ -511,7 +543,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
   const validateBooking = () => {
     const errs: Record<string, string> = {};
     (["date", "name", "email", "phone", "address", "city", "state"] as const).forEach((f) => {
-      const msg = fieldError(f, booking[f]);
+      const msg = fieldError(f, f === "phone" ? contactPhone : booking[f]);
       if (msg) errs[f] = msg;
     });
     if (collectDetails) return errs;
@@ -626,6 +658,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         insideCabinets && !included.includes("insideCabinets") ? ADDONS.insideCabinets.label : "",
         interiorWindows > 0 ? `${interiorWindows} interior windows` : "",
         pets ? ADDONS.pets.label : "",
+        ...areaNames,
       ].filter(Boolean).join(", ");
       const summary = [
         `${bedrooms} BR`,
@@ -661,8 +694,10 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         try {
           // An SMS preference is not a new booking, including after a lost response.
           const intent = JSON.stringify([
-            booking.name.trim(), booking.email.trim().toLowerCase(), booking.phone.replace(/\D/g, ""),
+            booking.name.trim(), booking.email.trim().toLowerCase(), sendPhone ? contactPhone.replace(/\D/g, "") : "",
+            ...(emailEntry ? [true] : []),
             fullAddress, booking.date, service, bedrooms, fullBaths, halfBaths, isRecurring, addons,
+            ...(selected.length ? [selected] : []),
             ...(promo.applied ? [promo.applied.code.toUpperCase().replace(/[\s-]/g, "")] : []),
           ]);
           // Store only a digest, never a second copy of the contact details.
@@ -687,8 +722,10 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         request_id: requestRef.current.id,
         website: booking.website,
         name: booking.name.trim(),
-        ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : { phone: booking.phone.trim() }),
+        ...(offer ? { invite: offer.invite, promo_code: offer.promo_code } : sendPhone ? { phone: contactPhone.trim() } : {}),
+        ...(emailEntry ? { email_entry: true } : {}),
         ...(promo.applied ? { promo_code: promo.applied.code } : {}),
+        ...(selected.length ? { agreed_extras: selected } : {}),
         email: booking.email.trim(),
         service: SERVICE_LABEL_CALC[service],
         date: booking.date,
@@ -741,7 +778,10 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
           if (card?.active && Object.keys(fieldErrs).some(field => field !== "photoConsent" && field !== "termsConsent")) editDetails();
           if (publicQuote) trackFunnel("gh_form_error", { form_type: isLargeHome ? "custom_quote" : "quote", error_stage: "validation" });
           setBookingErrors((p) => ({ ...p, ...fieldErrs }));
-          setSubmitError([...Object.values(fieldErrs), ...other].join(" ") || "Please review your details and try again.");
+          // The promo control already shows the server error. Avoid a second alert after the button.
+          const promoOnly = promo.applied && data.errors.promo_code && res.status < 500 && Object.keys(data.errors).length === 1;
+          setSubmitError(promoOnly ? "" : [...Object.values(fieldErrs), ...other].join(" ") || "Please review your details and try again.");
+          if (promoOnly) requestAnimationFrame(() => document.getElementById("visit-promo")?.focus());
           const first = Object.keys(fieldErrs)[0] as keyof typeof refs | undefined;
           if (first) rejectedInput.current = refs[first].current;
           return;
@@ -824,7 +864,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       // pinned price and details must never be resubmitted as a new visit.
       const quoteReceipt: QuoteReceipt = {
         details: {
-          extras: extrasSummary, home: homeSummary, address: fullAddress, contact: [booking.name, booking.email, booking.phone.trim()].filter(Boolean).join(" · "),
+          extras: extrasSummary, home: homeSummary, address: fullAddress, contact: [booking.name, booking.email, sendPhone && contactPhone.trim()].filter(Boolean).join(" · "),
           date: fmtDate(booking.date), service: serviceAndFrequency, price: recapPrice || "Custom quote requested",
         },
         submission,
@@ -845,11 +885,12 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     "w-full px-4 py-3 rounded-lg border border-border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring";
   const addonNote = isRecurring ? "(every visit)" : "(this visit)";
   // Human-readable add-on summary for the price block, e.g. "Inside oven +$35 (every visit)".
-  const priceBlockAddons = offer ? [] : [
+  const priceBlockAddons = offer ? [] : promo.applied && !isRecurring ? (extrasSummary ? [`Included in your total: ${extrasSummary}`] : []) : [
     insideOven && !includedAddons.includes("insideOven") ? `Inside oven +${fmt$(dispPrice(ADDONS.insideOven.price))} ${addonNote}` : "",
     insideFridge && !includedAddons.includes("insideFridge") ? `Inside fridge +${fmt$(dispPrice(ADDONS.insideFridge.price))} ${addonNote}` : "",
     insideCabinets && !includedAddons.includes("insideCabinets") ? `Inside cabinets +${fmt$(dispPrice(ADDONS.insideCabinets.price))} ${addonNote}` : "",
     interiorWindows > 0 ? `${interiorWindows} interior windows +${fmt$(dispPrice(interiorWindows * ADDONS.interiorWindow.price))} ${addonNote}` : "",
+    ...areaNames,
     pets ? `Pets +${fmt$(dispPrice(ADDONS.pets.price))} ${addonNote}` : "",
   ].filter(Boolean);
   // Shown next to a total only when the test cap lowered it.
@@ -1070,7 +1111,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 className="min-h-11 w-full py-2 text-left text-sm font-semibold text-primary"
               >
                 <span aria-hidden="true" className="mr-2">{extrasOpen ? "−" : "+"}</span>
-                Add extras (optional)<span className={extrasSummary ? "font-normal text-foreground" : "sr-only"}> — {extrasSummary || "None selected"}</span>
+                Add extras (optional){canChooseAreas && !extrasSummary && <span className="font-normal"> · Rooms, windows &amp; pets</span>}<span className={extrasSummary ? "font-normal text-foreground" : "sr-only"}> — {extrasSummary || "None selected"}</span>
               </button>
               {extrasOpen && (<div className="flex flex-col gap-3 mt-1">
                 {!includedAddons.includes("insideOven") && (
@@ -1097,22 +1138,25 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 </label>
                 <div className="flex items-center gap-3 text-sm">
                   <label htmlFor="q-windows">
-                    {ADDONS.interiorWindow.label} (+{fmt$(dispPrice(ADDONS.interiorWindow.price))} each){" "}
-                    <span className="text-muted-foreground">{addonNote}</span>
+                    {allWindows ? "Window count not needed with all reachable windows selected." : <>
+                      {ADDONS.interiorWindow.label} (+{fmt$(dispPrice(ADDONS.interiorWindow.price))} each){" "}
+                      <span className="text-muted-foreground">{addonNote}</span>
+                    </>}
                   </label>
                   <input
                     id="q-windows"
+                    disabled={allWindows}
                     type="number"
                     min={0}
                     max={MAX_INTERIOR_WINDOWS}
-                    value={interiorWindows}
+                    value={allWindows ? "" : interiorWindows}
                     onChange={(e) =>
                       setInteriorWindows(Math.min(MAX_INTERIOR_WINDOWS, Math.max(0, Math.trunc(Number(e.target.value)) || 0)))
                     }
                     className="w-20 px-3 py-2 rounded-lg border border-border bg-background min-h-[44px] focus:outline-none focus:ring-2 focus:ring-ring"
                   />
                 </div>
-
+                {canChooseAreas && <AgreedExtras selected={selected} onChange={changeExtra} />}
               </div>)}
             </div>
 
@@ -1130,7 +1174,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                       </>
                     ) : (
                       <>
-                        <p className="col-span-2 mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · Per visit</p>
+                        <p className="col-span-2 mb-1 text-sm text-foreground sm:mb-2">{serviceAndFrequency} · {requirePromo && !promo.applied ? "Before promo code" : "Per visit"}</p>
                         {service !== "standard" ? (
                           // Deep and move-in/out: one total, oven/fridge/cabinets included.
                           <>
@@ -1198,7 +1242,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   <p className="mt-2 text-center text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
                 </div>}
               </div>
-              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">Your price is locked in when you send your request. Next, enter your address and phone number, then save a card for $0.</p>}
+              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">{requirePromo && !promo.applied ? "Apply your code on the next step to see your total for all agreed work." : <>Your price is locked in when you send your request. Next, enter your address and phone number.{publicQuote && !promo.applied && " You can apply a promo code before saving your card."}</>}</p>}
             </div>}
             {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
             {includedAddons.length > 0 && (
@@ -1269,7 +1313,19 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   {offer && <p className="mt-1.5 text-sm text-muted-foreground" id="b-email-hint">Use the email address that received your private quote.</p>}
                   {bookingErrors.email && <p id="b-email-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.email}</p>}
                 </div>
-                {!offer && <div>
+                {canChooseAreas && (requirePromo || promo.entered) && <div>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-3 font-medium" htmlFor="b-email-entry">
+                    <input id="b-email-entry" type="checkbox" className="size-5 shrink-0 accent-primary"
+                      checked={emailEntry} onChange={e => {
+                        setEntryByEmail(e.target.checked);
+                        setBooking(b => ({...b, phone: ""}));
+                        setBookingErrors(prev => ({...prev, phone: ""}));
+                      }} />
+                    Confirm entry by email instead of a call
+                  </label>
+                  <p className="pl-8 text-sm text-muted-foreground">{emailEntry ? "Reply to Gatehouse on your visit day before your team leaves." : "For visits arranged with Gatehouse using a promo code."}</p>
+                </div>}
+                {!offer && !emailEntry && <div>
                   {isLargeHome && !booking.phone && !bookingErrors.phone && !showOptionalPhone ?
                     <button type="button" className="min-h-11 text-sm font-medium text-primary underline"
                       onClick={() => { setShowOptionalPhone(true); requestAnimationFrame(() => refs.phone.current?.focus()); }}>
@@ -1389,23 +1445,49 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
               {bookingErrors.termsConsent && <p id="b-terms-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.termsConsent}</p>}
               <p className="mt-1.5 text-sm text-muted-foreground">Binding arbitration means disputes are resolved outside court. You can opt out within 30 days — see Terms, Section 16.5.</p>
               {showSmsChoice && (
-                <section aria-labelledby="sms-heading" className="mt-4 border-t border-border pt-3">
-                  <h2 id="sms-heading" className="mb-2 font-heading text-xl font-bold">Text updates <span className="font-body text-base font-normal text-muted-foreground">(optional)</span></h2>
-                  {!import.meta.env.VITE_QUO_QUOTE_ACTIVE && <p className="mb-2 text-sm">We’ll email you about this request. Text updates aren’t available yet.</p>}
-                  <label htmlFor="b-sms" className="flex cursor-pointer items-start gap-3 text-base leading-snug">
-                    <input
-                      id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
-                      className="mt-0.5 h-5 w-5 shrink-0 rounded border-input accent-primary focus:ring-2 focus:ring-ring"
-                      checked={smsConsent} onChange={e => { setSmsConsent(e.target.checked); setSubmitError(""); }}
-                    />
-                    <span>{smsDisclosure.label}</span>
-                  </label>
-                  <p id="b-sms-details" className="mt-1.5 text-base leading-snug text-muted-foreground sm:pl-8">
-                    {smsDisclosure.details}{" "}
-                    <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.privacy}</a>
-                    {" "}and{" "}
-                    <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.terms}</a>.
-                  </p>
+                <section aria-labelledby="sms-heading" className="mt-4 border-y border-border">
+                  <h2 id="sms-heading">
+                    <button type="button" className="flex w-full min-h-12 items-center justify-between gap-3 py-2 text-left text-base font-semibold"
+                      aria-expanded={smsExpanded} aria-controls="booking-text-options" onClick={() => setSmsExpanded(v => !v)}>
+                      <span>Text updates <span className="font-normal text-muted-foreground">(optional)</span></span>
+                      <span className="shrink-0 text-primary">{smsConsent ? "On" : "Off"} <span aria-hidden="true">{smsExpanded ? "−" : "+"}</span></span>
+                    </button>
+                  </h2>
+                  <div id="booking-text-options" hidden={!smsExpanded} className="pb-3">
+                    {!import.meta.env.VITE_QUO_QUOTE_ACTIVE && <p className="mb-2 text-sm">We’ll email you about this request. Text updates aren’t available yet.</p>}
+                    {emailEntry && <div className="mb-3">
+                      <label htmlFor="b-mobile" className="mb-1.5 block text-sm font-medium">Mobile number for texts</label>
+                      <input id="b-mobile" name="phone" type="tel" ref={refs.phone} autoComplete="tel"
+                        required={smsConsent} value={textMobile} onChange={handleBookingChange}
+                        onBlur={handleBookingBlur} placeholder="(404) 555-1234"
+                        aria-invalid={!!bookingErrors.phone} aria-describedby={bookingErrors.phone ? "b-phone-error" : undefined}
+                        className="min-h-11 w-full rounded-lg border border-input bg-background px-4 py-3" />
+                      {bookingErrors.phone && <p id="b-phone-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.phone}</p>}
+                    </div>}
+                    <label htmlFor="b-sms" className="flex cursor-pointer items-start gap-3 text-base leading-snug">
+                      <input
+                        id="b-sms" type="checkbox" autoComplete="off" aria-describedby="b-sms-details"
+                        className="mt-0.5 h-5 w-5 shrink-0 rounded border-input accent-primary focus:ring-2 focus:ring-ring"
+                        checked={smsConsent} onChange={e => {
+                          if (emailEntry && e.target.checked && !/^(1)?[0-9]{10}$/.test(textMobile.replace(/\D/g, ""))) {
+                            setBookingErrors(prev => ({...prev, phone: "Enter a US mobile number first, then check the box."}));
+                            refs.phone.current?.focus();
+                            return;
+                          }
+                          requestRef.current = null;
+                          setSmsConsent(e.target.checked);
+                          setSubmitError("");
+                        }}
+                      />
+                      <span>{smsDisclosure.label}</span>
+                    </label>
+                    <p id="b-sms-details" className="mt-1.5 text-sm leading-relaxed text-muted-foreground sm:pl-8">
+                      {smsDisclosure.details}{" "}
+                      <a href="/privacy" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.privacy}</a>
+                      {" "}and{" "}
+                      <a href="/terms" target="_blank" rel="noopener noreferrer" className="text-primary underline">{smsDisclosure.terms}</a>.
+                    </p>
+                  </div>
                 </section>
               )}
               </>}
@@ -1425,16 +1507,17 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   <div className="border-t border-border pt-2 sm:max-lg:max-w-[15rem] sm:max-lg:border-l sm:max-lg:border-t-0 sm:max-lg:pl-4 sm:max-lg:pt-0">
                     {offer?.promo_amount_cents && <p className="mb-1 text-sm">Quoted {fmt$(offer.amount_cents / 100)} · Promo applied · {fmt$((offer.amount_cents - offer.promo_amount_cents) / 100)} off</p>}
                     {collectDetails && !offer?.promo_amount_cents ? <p className="text-base font-semibold">Apply your promo code on the next screen before you save a card.</p> :
-                      <p className="text-lg leading-snug text-sage-foreground"><strong>Your price:</strong> {reviewPrice}</p>}
+                      <p className={`text-lg leading-snug text-sage-foreground${promo.applied ? " hidden lg:block" : ""}`}><strong>{requirePromo && !promo.applied ? "Before promo:" : "Your price:"}</strong> {reviewPrice}</p>}
                     {capNote}
                   </div>
                 </div>
+                {promo.field && <div className="mt-3 border-t border-border pt-3">{promo.field}</div>}
               </aside>
               <div className="min-w-0 lg:col-start-1 lg:row-start-2">
-                {promo.field}
                 {promo.applied && <p className="mb-3 text-lg font-semibold text-sage-foreground" aria-live="polite">
                   {isRecurring ? reviewPrice : <>Your total: {fmt$(mainPrice)}</>}
                 </p>}
+                {requirePromo && !promo.applied && <p className="mb-3 text-sm font-medium">{emailEntry ? "Apply your code to confirm entry by email." : "Apply your code to include these extras, or go back to price to remove them."}</p>}
                 {saveWithRequest && <CardTerms />}
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : saveWithRequest ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting

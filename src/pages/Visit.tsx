@@ -1018,7 +1018,7 @@ const Visit = () => {
   const cardChoiceNeeded = !isPreview && Boolean(data?.has_card && !data.card_confirmed
     && (data.state === "awaiting_confirmation" || data.state === "confirmed"));
   const savedEntryMethod = data?.entry?.method ?? toVisitMethod(data?.entry_choice?.method);
-  const entryNeeded = !isPreview && data?.entry_available && !entryReady && !data.cleaning_started && !data.report_preparing;
+  const entryNeeded = !isPreview && data?.entry_available && !data.email_access_confirmed && !entryReady && !data.cleaning_started && !data.report_preparing;
   const paymentNote = data?.state === "confirmed" && !cardChoiceNeeded && !data.report_preparing &&
     !data.charge_timer_blocked && !data.charge_timer_block_reason && (
       <p className="my-3 rounded-xl bg-sage/30 px-3 py-2 text-left text-sm leading-relaxed text-sage-foreground">
@@ -1250,6 +1250,7 @@ const Visit = () => {
                   {entryReady ? <><span className="font-semibold text-sage-foreground">Entry instructions saved.</span>{" "}
                     {savedEntryMethod === "home" ? "You’ll be home to let your cleaner in."
                       : savedEntryMethod === "someone" ? "Someone will meet your cleaner." : null}</>
+                    : data.email_access_confirmed ? "You can add private entry instructions here if needed."
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
@@ -1258,7 +1259,7 @@ const Visit = () => {
                 {data.lockup_requested && !entryEditorOpen &&
                   <p className="mt-2">We’ll include your cleaner’s lock-up confirmation in your report email.</p>}
                 <Button
-                  ref={entryToggleRef} className="mt-3 w-full min-h-12 sm:w-auto" variant={entryReady ? "outline" : "hero"}
+                  ref={entryToggleRef} className="mt-3 w-full min-h-12 sm:w-auto" variant={entryReady || data.email_access_confirmed ? "outline" : "hero"}
                   aria-expanded={entryEditorOpen} aria-controls="visit-entry-editor"
                   onClick={() => setEntryEditorOpen((open) => !open)}
                 >
