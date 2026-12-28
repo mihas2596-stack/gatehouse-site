@@ -84,6 +84,15 @@ for (const width of [320, 390, 430, 820, 1440]) {
       const reply = (data: object) => route.fulfill({ json: { ok: true, ...data } });
       if (route.request().method() !== "GET") {
         const { action } = route.request().postDataJSON();
+        // This authenticated POST is a read. Assert its exact shape and keep
+        // recording every other action, including any accidental estimate save.
+        if (url.pathname === "/api/booking-action" && action === "inquiry_list") {
+          expect(route.request().method()).toBe("POST");
+          expect(route.request().postDataJSON()).toEqual({ action: "inquiry_list", archived: false, offset: 0 });
+          return reply({ items: [{ id: "fixture", name: "Sample inquiry", status: "new",
+            created_at: "2026-12-28T12:00:00Z", updated_at: "2026-12-28T12:00:00Z",
+            estimate_cents: null, message: "How much for a deep clean?" }], more: false });
+        }
         writes.push(action);
         if (url.pathname === "/api/cleaner" && action === "checklist") return reply({ ok: ++saves > 1 });
         return route.abort();
@@ -107,6 +116,13 @@ for (const width of [320, 390, 430, 820, 1440]) {
       return route.abort();
     });
     await page.goto("/owner");
+    const inquiries = page.getByText("Website inquiries · 1 open", { exact: true });
+    await inquiries.click();
+    await page.getByText("Sample inquiry", { exact: true }).click();
+    await expect(page.getByText("How much for a deep clean?", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Private estimate ($)", { exact: true })).toHaveValue("");
+    await fits(page);
+    await inquiries.click();
     const queue = page.getByRole("region", { name: "What needs your attention" });
     await expect(queue.getByText(/7–11 AM ET/)).toBeInViewport();
     await expect(queue.getByRole("button", { name: /Review card-ready request/ })).toBeInViewport();
