@@ -1,3 +1,4 @@
+import { ownerInquiry } from "./_inquiries.js";
 import { unsafeEntryNote, writeEntry, readEntry } from "./_entry_gate.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
@@ -1470,6 +1471,12 @@ export default async function handler(req: Req, res: Res) {
     if (!isOwnerAuth(auth, ADMIN_TOKEN, Math.floor(Date.now() / 1000))) {
       logErr("auth", "unauthorized");
       return json(401, { ok: false, error: "unauthorized" });
+    }
+
+    const inquiryAction = (req.body as { action?: unknown } | null)?.action;
+    if (inquiryAction === "inquiry_list" || inquiryAction === "inquiry_update") {
+      res.setHeader("Cache-Control", "private, no-store");
+      return await ownerInquiry(req.body, json);
     }
 
     const parsed = ActionSchema.safeParse(req.body ?? {});
