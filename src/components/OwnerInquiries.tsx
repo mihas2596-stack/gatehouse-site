@@ -94,7 +94,7 @@ export function OwnerInquiries({ headers }: Props) {
     </summary>
     <div className="mb-2 flex flex-wrap gap-2">
       <button className={control} onClick={() => { setArchived(!archived); setOffset(0); }}>{archived ? "Open inquiries" : "Archive"}</button>
-      <button className={control} onClick={reload}>Refresh</button>
+      <button className={control} onClick={reload}>Refresh inquiries</button>
     </div>
     {failed ? <p role="alert">Unavailable. Check your inbox and try again.</p> : !page ? <p>Loading…</p> :
       !page.items.length ? <p className="pb-3">No inquiries here.</p> :
