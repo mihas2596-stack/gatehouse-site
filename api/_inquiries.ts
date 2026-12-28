@@ -31,7 +31,7 @@ const edit = z.object({
 }).strict();
 
 // Called exclusively after the owner session check.
-export async function ownerInquiry(body: unknown, json: (code: number, data: Record<string, unknown>) => unknown) {
+export async function ownerInquiry(body: unknown, json: (code: number, data: Record<string, unknown>) => void) {
   const parsed = z.discriminatedUnion("action", [list, edit]).safeParse(body);
   if (!parsed.success) return json(400, { ok: false, error: "invalid_request" });
   const d = parsed.data;
