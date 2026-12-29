@@ -85,7 +85,9 @@ describe("cleaner room outcomes and uploads", () => {
     fireEvent.click(await screen.findByRole("radio", { name: "Partially complete" }));
     expect(screen.getByRole("button", { name: "Complete 1 more room" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "The client asked me to leave the shelf alone." } });
-    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send to Gatehouse for review" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Finish & send report" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ready to send/)).not.toBeInTheDocument();
   });
 
   it("a note or a damage photo cannot substitute for an after photo", async () => {
@@ -120,7 +122,9 @@ describe("cleaner room outcomes and uploads", () => {
     fireEvent.change(screen.getByLabelText("What did you skip and why?"), { target: { value: "Client was on a call." } });
     expect(screen.getByRole("button", { name: "Waiting for Gatehouse" })).toBeDisabled();
     fireEvent.click(screen.getByLabelText("The client asked me to skip this room"));
-    expect(screen.getByRole("button", { name: "Finish & send report" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Send to Gatehouse for review" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Finish & send report" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ready to send/)).not.toBeInTheDocument();
   });
 
   it("honors a no-photo room while still requiring its result", async () => {

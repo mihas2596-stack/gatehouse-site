@@ -204,7 +204,7 @@ describe("two cleaners with email-only entry", () => {
     const ownRoom = second ? "Garage" : "Kitchen";
     return {
       ...view(), email_only: true,
-      team: { role, teammate: second ? "Alex" : "Bailey", partner_done: false, completed: 0, total: 2,
+      team: { role, your_name: second ? "Bailey" : "Alex", teammate: second ? "Alex" : "Bailey", partner_done: false, completed: 0, total: 2,
         own_rooms: [ownRoom], other_rooms: [second ? "Kitchen" : "Garage"] },
       visit: { ...view().visit, date: today, entry_choice: second ? null : { method: "arrange_before", detail: "door_code" } },
       checklist: { free_cancellation: true, rooms: [{ name: ownRoom, result: "complete", items: [{ label: "Surfaces wiped", done: true }] }] },
@@ -220,12 +220,16 @@ describe("two cleaners with email-only entry", () => {
     expect(await screen.findByText(/Do not travel yet/)).toBeVisible();
     expect(container).toHaveTextContent("7–11 AM ET");
     expect(container).toHaveTextContent("Your rooms · " + active.team.own_rooms[0]);
+    expect(container).toHaveTextContent(role === "lead" ? "Lead cleaner · Alex" : "Second cleaner · Bailey");
     expect(container).not.toHaveTextContent(active.team.other_rooms[0]);
     expect(container).not.toHaveTextContent(active.visit.address);
     expect(screen.queryByRole("button", { name: "Start cleaning" })).toBeNull();
-    mock.mockResolvedValue({ ok: true, json: async () => active });
+    mock.mockResolvedValue({ ok: true, json: async () => ({ ...active, visit: { ...active.visit, team_note: "Clean upstairs last." } }) });
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("Preview rooms and tasks")).toBeVisible();
+    expect(screen.getByText(/Clean upstairs last/)).toBeVisible();
+    expect(screen.getByText(/Match each bedroom/)).toBeVisible();
+    expect(screen.getByText("Room assignments").closest("details")).toHaveAttribute("open");
     expect(container).not.toHaveTextContent(/contact the client|with the client before/i);
     expect(screen.queryByRole("button", { name: "Start cleaning" }) !== null).toBe(role === "lead");
     mock.mockResolvedValue({ ok: true, json: async () => ({ ...active, checklist: { ...active.checklist, started_at: today } }) });
@@ -244,11 +248,13 @@ describe("two cleaners with email-only entry", () => {
     open();
     expect(await screen.findByRole("button", { name: "Waiting for teammate" })).toBeDisabled();
     expect(screen.queryByLabelText(/I locked up/)).toBeNull();
-    mock.mockResolvedValue({ ok: true, json: async () => ({ ...working, team: { ...working.team, partner_done: true, review_required: true } }) });
+    mock.mockResolvedValue({ ok: true, json: async () => ({ ...working, team: { ...working.team, partner_done: true, review_required: true, unfinished_rooms: ["Bathroom 2"] } }) });
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     fireEvent.click(await screen.findByLabelText(/I locked up/));
     expect(screen.getByRole("button", { name: "Send to Gatehouse for review" })).toBeEnabled();
     expect(screen.queryByText(/Ready to send/)).toBeNull();
+    expect(screen.getByText(/unfinished work in Bathroom 2/)).toBeVisible();
+    expect(screen.queryByText(/Your teammate finished their rooms/)).toBeNull();
   });
 
   it("hides the lead’s code on a failed refresh and requires a new current snapshot to start", async () => {

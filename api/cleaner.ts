@@ -525,9 +525,12 @@ async function view(visit: VisitRow, restricted: boolean, role: TeamRole | undef
   const second = role === "partner";
   const done = second && !!full.partner_done;
   const otherRooms = role ? full.rooms.filter(r => !scope.rooms.includes(r)) : [];
+  const unfinished = role === "lead" && full.partner_done ? scopeReviewRooms(otherRooms).map(r => r.name) : [];
   const team = role ? {
     role, partner_done: !!full.partner_done,
-    review_required: !second && !!full.partner_done && scopeReviewRooms(otherRooms).length > 0,
+    review_required: unfinished.length > 0,
+    ...(unfinished.length ? { unfinished_rooms: unfinished } : {}),
+    your_name: second ? visit.cleaner_profile?.partner?.name : visit.cleaner_profile?.lead_name,
     teammate: second ? visit.cleaner_profile?.lead_name : visit.cleaner_profile?.partner?.name,
     own_rooms: scope.rooms.map(r => r.name),
     other_rooms: otherRooms.map(r => r.name),
@@ -784,6 +787,8 @@ async function view(visit: VisitRow, restricted: boolean, role: TeamRole | undef
       },
       entry,
       client_notes: noteEvents[0]?.detail?.text ?? null,
+      ...(role && !done && !preview && !degraded && confirmed && EDITABLE.has(visit.report_status) &&
+        !gate.reclean && (granted || gate.started) && full.team_note ? { team_note: full.team_note } : {}),
       no_photo_zones: visit.no_photo_zones,
       // A4: the full client name — the header must show the whole name,
       // not just the first word (client_first_name truncates it).

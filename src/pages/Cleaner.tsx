@@ -41,6 +41,7 @@ type CleanerView = {
     lockup_on?: string | null;
     entry_choice?: { method: string | null; detail: string | null; notes: string | null } | null;
     client_notes?: string | null;
+    team_note?: string;
     no_photo_zones: string | null;
     // A4: the full client name — the header must show the whole name,
     // not just the first word. client_first_name stays for compat.
@@ -57,7 +58,7 @@ type CleanerView = {
   entry_valid_until?: number;
   entry_changed_after_start?: boolean;
   reclean_entry_revision?: string;
-  team?: { role: "lead" | "partner"; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
+  team?: { role: "lead" | "partner"; your_name?: string; unfinished_rooms?: string[]; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
   checklist: Checklist;
   photos: Photo[];
   // MB-05: the revision the next checklist save/submit must echo back
@@ -793,6 +794,9 @@ const Cleaner = () => {
       setBusy(false);
     }
   };
+  const roleLabel = data.team && <p className="font-semibold break-words">
+    {partner ? "Second cleaner" : "Lead cleaner"}{data.team.your_name && <> · {data.team.your_name}</>}
+  </p>;
   if (data.email_pending) return (
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
@@ -801,6 +805,7 @@ const Cleaner = () => {
         <p>{fmtDate(workDate)} · {formatArrivalWindow(v.window)} · {v.service}</p>
         <p role="status" className="rounded-xl bg-amber-50 text-amber-950 p-4 text-lg font-medium">Do not travel yet. Wait for Gatehouse to confirm access on the day of the visit. Check here before leaving.</p>
         {data.team && <div className="space-y-2 break-words">
+          {roleLabel}
           <p>{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</p>
           {!!data.team.own_rooms?.length && <p><strong>Your rooms</strong> · {data.team.own_rooms.join(", ")}</p>}
           <p>{partner ? "Confirm your availability directly with Gatehouse. Your lead starts the visit and sends the report." : "You start the visit and send one report when both cleaners finish."}</p>
@@ -1014,17 +1019,23 @@ const Cleaner = () => {
         </p>
         {v.service && <p className="text-muted-foreground break-words">{`${v.service}${(v.client_name ?? v.client_first_name) ? ` · for ${v.client_name ?? v.client_first_name}` : ""}`}</p>}
         {data.team && <section role="status" className="mt-3 rounded-xl border bg-card p-4 space-y-2">
+          {roleLabel}
           <h2 className="text-lg font-semibold">{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</h2>
           {data.team.partner_done && partner ? <p>Your rooms are saved. Your lead sends the combined report.</p>
-            : <p>{partner ? "Check with your lead before traveling. Your lead starts the visit and sends one report. Finish only your rooms."
+            : <p>{partner ? (data.email_only ? "Wait for Gatehouse before traveling. Your lead starts the visit and sends one report. Finish only your rooms." : "Check with your lead before traveling. Your lead starts the visit and sends one report. Finish only your rooms.")
               : data.email_only ? "Gatehouse coordinates entry. You start the visit and send one report after both sets of rooms are ready." : "Confirm both cleaners can attend. You handle entry and send one report after both sets of rooms are ready."}</p>}
           <p>Team progress · {data.team.completed} of {data.team.total} rooms marked</p>
-          <details><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
+          {!locked && !inside && <p className="font-medium">Before starting, walk through the home together. Match each bedroom and bathroom to its number and check photo restrictions. Ask Gatehouse if anything is unclear.</p>}
+          <details open={needsStart && !locked}><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
             <p>Your rooms · {checklist.rooms.map(r => r.name).join(", ")}</p>
             <p>{data.team.teammate} · {data.team.other_rooms.join(", ")}</p>
           </details>
           {waitForPartner && <p>Waiting for your teammate to finish. Refresh to check progress.</p>}
-          {!partner && data.team.partner_done && <p>Your teammate finished their rooms.</p>}
+          {!partner && data.team.partner_done && (data.team.review_required
+            ? <p role="alert" className="rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">
+                Your teammate reported unfinished work{data.team.unfinished_rooms?.length ? " in " + data.team.unfinished_rooms.join(", ") : ""}. Check with them before leaving. Gatehouse must review the report.
+              </p>
+            : <p>Your teammate finished their rooms.</p>)}
         </section>}
         {/* B: the visit has not happened yet — the report can be sent
             only after the visit. The server rejects an early submit;
@@ -1140,6 +1151,7 @@ const Cleaner = () => {
             </p>
           )}
           {inside && v.entry?.note && <p className="break-words"><strong>Entry note:</strong> {v.entry.note}</p>}
+          {v.team_note && <p className="rounded-lg bg-sage/20 p-3 whitespace-pre-wrap break-words"><strong>Client instructions for both cleaners</strong><br />{v.team_note}</p>}
           {v.client_notes && (
             <p className="text-base"><span className="font-semibold">Customer notes:</span> {v.client_notes}</p>
           )}
@@ -1408,6 +1420,9 @@ const Cleaner = () => {
                   I reviewed the client’s priority ({priorityNames[checkPriority]}) and noted any missed work.
                 </label>
               )}
+              {scopeReview && <p className="my-2 font-semibold text-amber-900">{partner
+                ? "Tell your lead about unfinished work before leaving. Gatehouse will review the report."
+                : "Check any unfinished work with Gatehouse before leaving. The client will not receive the report until Gatehouse approves it."}</p>}
               {waitForPartner ? <p className="my-2">Wait for your teammate to finish before securing the home or sending the report.</p>
                 : partner ? <p className="my-2">Gather your supplies and check out with your lead. Your lead handles lock-up.</p>
                 : v.lockup_on ? (

@@ -27,8 +27,8 @@ import { emailDocument } from "./_email_copy.js";
 // Nothing here charges the client: a recorded late-cancel fee is
 // collected later by the operator (booking-action charge_fee).
 
-import { createHmac, timingSafeEqual, createDecipheriv, createHash } from "crypto";
-import { dbConfigured, dbSelect, dbSelectStrict, dbUpdate, dbUpdateCount, loadCancellationJournal, logEvent, logEventStrict, scheduleSnapshotMatch } from "./_db.js";
+import { createHmac, timingSafeEqual, createDecipheriv, createHash, randomUUID } from "crypto";
+import { dbConfigured, dbSelect, dbSelectStrict, dbUpdate, dbUpdateCount, dbUpdateReturning, loadCancellationJournal, logEvent, logEventStrict, scheduleSnapshotMatch } from "./_db.js";
 import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
 import { issueStateFrom, everWaivedDecision, timerBlockReason } from "./_payment_basis.js";
 import { pickCustomerByEmail, pickCard, confirmedPaymentMethodId, resolveCustomerByRowId } from "./_stripe_customer.js";
@@ -931,6 +931,11 @@ export default async function handler(req: Req, res: Res) {
     const team = partnerId && typeof profile.lead_name === "string" && profile.lead_name.trim() &&
       typeof partner.name === "string" && partner.name.trim()
       ? { lead_name: profile.lead_name, name: profile.lead_name + " & " + partner.name } : null;
+    // Keep general instructions in the booked scope. The lead's entry note
+    // and secret are separate, even when this visit changes teams.
+    const canWriteTeamNote = Boolean(team && entryAvailable && !reclean.scheduled && currentSchedule &&
+      row?.status === "confirmed" && row.updated_at && row.report_status === "none" && !checklist.started_at &&
+      Array.isArray(checklist.rooms) && checklist.rooms.length && arrangement !== undefined);
     const frequency = await loadBookingFrequency(payload.bid, { events, payload });
     const view = () => {
       const gate = accessState(row ?? {}, arrangement);
@@ -996,6 +1001,10 @@ export default async function handler(req: Req, res: Res) {
         locked_on: !reclean.scheduled && row?.checklist && typeof row.checklist === "object" &&
           (row.report_status === "submitted" || row.report_status === "sent") ? row.checklist.locked_on ?? null : null,
         entry_available: entryAvailable,
+        ...(canWriteTeamNote && !payload.preview ? {
+          team_note: typeof checklist.team_note === "string" ? checklist.team_note : "",
+          team_note_version: checklist.team_note_version ?? "initial",
+        } : {}),
         // Quote-time entry preference (non-secret): shown to the client
         // after confirmation and pre-fills the entry form. Secrets stay
         // in gh_visit_access (entry above); this never carries them.
@@ -1390,6 +1399,35 @@ export default async function handler(req: Req, res: Res) {
       return;
     }
 
+    if (action === "save_team_note") {
+      if (!canWriteTeamNote || !row?.updated_at || body.entry_revision !== accessState(row, arrangement).revision ||
+          body.team_note_version !== (checklist.team_note_version ?? "initial")) {
+        res.status(409).json({ requestId, ok: false, error: "team_note_changed" });
+        return;
+      }
+      const note = body.team_note;
+      if (typeof note !== "string" || note.length > 500) {
+        res.status(400).json({ requestId, ok: false, error: "invalid_team_note" });
+        return;
+      }
+      if (unsafeEntryNote(note, "", arrangement) ||
+          /\b(?:passcode|password|keypad|lock\s?box|door\s?(?:code|pin)|code|pin|key|keys|combination)\b|(?:\d[\s.-]*){3}/i.test(note)) {
+        res.status(400).json({ requestId, ok: false, error: "private_team_note" });
+        return;
+      }
+      const next = { ...checklist, team_note: note.trim(), team_note_version: randomUUID() };
+      const saved = await dbUpdateReturning<BookingRow>("gh_visits",
+        scheduleSnapshotMatch(row) + "&report_status=eq.none", { checklist: next },
+        new Date(Math.max(Date.now(), Date.parse(row.updated_at) + 1)).toISOString());
+      if (saved?.length !== 1) {
+        res.status(saved ? 409 : 502).json({ requestId, ok: false, error: saved ? "team_note_changed" : "db_error" });
+        return;
+      }
+      Object.assign(row, saved[0]);
+      Object.assign(checklist, next);
+      res.status(200).json(view());
+      return;
+    }
     const entryAction = ["confirm_access","save_entry","delete_entry","set_entry_choice"].includes(action) ||
       (action === "update_access" && typeof body.notes === "string");
     if (entryAction && row && entryAvailable) {
