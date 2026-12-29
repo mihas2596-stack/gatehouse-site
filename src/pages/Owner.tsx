@@ -2784,7 +2784,10 @@ const Owner = () => {
                     {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
                     {partner && !soloReturn && <div className="text-sm mb-2 break-words">
                       <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you relay today’s access confirmation" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
-                      <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Finished assigned rooms" : "Waiting for room completion"}</p>
+                      <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Room results submitted" : "Waiting for room results"}</p>
+                      {!scheduleLocked && <p className="mt-1">Confirm availability with both cleaners separately. Check the room split and send each person only their own link.</p>}
+                      {v.checklist?.team_note && <p className="mt-2 whitespace-pre-wrap break-words"><strong>Client instructions for both cleaners</strong><br />{v.checklist.team_note}</p>}
+                      {v.report_status === "draft" && workReview.length > 0 && <p className="mt-2 font-semibold text-amber-900">Unfinished work · {workReview.map(room => room.name).join(", ")}. Check with the team before they leave.</p>}
                       {rooms.length > 0 && <RoomSplit rooms={rooms} lead={lead} partner={partner.name} />}
                     </div>}
                     {/* One status line + one hero button for every link state:
@@ -3203,6 +3206,7 @@ const Owner = () => {
                 {v.report_status === "submitted" && !noWork && workReview.length > 0 && (
                   <div className="mb-3 rounded-xl border border-amber-500 p-3">
                     <h4 className="font-semibold">Review unfinished work before billing</h4>
+                    <p>The report is on hold. The 24-hour payment clock has not started.</p>
                     {workReview.map(room => <p key={room.name}>{room.name} — {room.skip_reason}</p>)}
                     <p>Confirm what was completed and the full price with the client. If they disagree, keep payment on hold and open an issue or return the report.</p>
                   </div>

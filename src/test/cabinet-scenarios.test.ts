@@ -602,11 +602,18 @@ describe("visit exceptions at report handoff", () => {
     expect(piCalls).toHaveLength(0);
   });
 
-  it("preserves one agreed room skip without escalating ordinary work", async () => {
+  it("holds even a customer-requested skip until the owner confirms full-price agreement", async () => {
     const ct = confirmedWorld();
     const rooms = checklist().rooms.map((room, i) => i === 0 ? { ...room, result: "skipped", client_requested_skip: true, skip_reason: "Client asked to skip" } : room);
     photos = photos.filter(photo => photo.room !== "Kitchen");
-    expect((await CL({ ct, action: "submit", checklist: { rooms } })).body.published).toBe(true);
+    expect((await CL({ ct, action: "submit", checklist: { rooms } })).body).toMatchObject({ held: true, published: false });
+    expect(rows[0].report_sent_at).toBeNull();
+    expect((await BA({ action: "send_report", booking_id: BID })).body.error).toBe("scope_review_required");
+    expect(reportEmailLink).toBe("");
+    expect(piCalls).toHaveLength(0);
+    expect((await BA({ action: "send_report", booking_id: BID, reviewed_scope: true })).code).toBe(200);
+    expect(rows[0].report_status).toBe("sent");
+    expect(piCalls).toHaveLength(0);
   });
 
   it("requires a separate scope review before releasing a report with unfinished paid work", async () => {
@@ -630,7 +637,7 @@ describe("visit exceptions at report handoff", () => {
   it("reviews paid add-ons even when the cleaner says a customer requested the skip", () => {
     const rooms = buildWorkRooms({ deep: true, addons: { pets: true, interiorWindows: 2 } });
     expect(scopeReviewRooms(rooms.map(room => ({ ...room, result: "skipped", client_requested_skip: true }))).map(r => r.name))
-      .toEqual(["Kitchen", "Additional agreed work"]);
+      .toEqual(rooms.map(room => room.name));
     expect(scopeReviewRooms(rooms.map(room => ({ ...room, result: "complete" })))).toEqual([]);
   });
 
@@ -1278,6 +1285,45 @@ describe("two-cleaner visit through the real handlers", () => {
     return { visit, write };
   }
 
+  it("shares only explicit team instructions after access and rejects stale, private or late edits", async () => {
+    const { date, client, lead, partner } = await bookPair("promo");
+    const { visit, write } = clientEntry(client);
+    const save = (data: Row, team_note: string) => write("save_team_note", data.entry_revision,
+      { team_note, team_note_version: data.team_note_version });
+    const privateNote = "Use the side entrance.";
+    const text = "Bedroom 1 is upstairs. Please clean it last.";
+    expect((await write("save_entry", (await visit()).entry_revision,
+      { method: "arrange", secret_action: "replace", secret: "fixture-private-A", note: privateNote })).code).toBe(200);
+    const before = await visit();
+    expect(before.team_note_version).toBeTruthy();
+    for (const bad of ["Use fixture-private-A", "key behind planter", "4 3 2 1", "Door code ABC"]) {
+      expect((await save(before, bad)).body.error).toBe("private_team_note");
+    }
+    expect((await save(before, "x".repeat(501))).code).toBe(400);
+    expect((await save(before, "Earlier instructions")).code).toBe(200);
+    expect((await save(before, "Lost edit")).code).toBe(409);
+    expect((await save(await visit(), "")).body.team_note).toBe("");
+    expect((await save(await visit(), text)).body.team_note).toBe(text);
+    for (const ct of [lead, partner]) expect(JSON.stringify((await read(ct)).body)).not.toContain(text);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(date + "T16:00:00Z"));
+      expect((await write("confirm_access", (await visit()).entry_revision)).code).toBe(200);
+      const latest = await visit();
+      for (const ct of [lead, partner]) {
+        const result = (await read(ct)).body;
+        expect(result.visit).toMatchObject({ team_note: text });
+        expect(JSON.stringify(result).includes(privateNote)).toBe(ct === lead);
+        expect(JSON.stringify(result).includes("fixture-private-A")).toBe(ct === lead);
+      }
+      expect((await CL({ ct: lead, action: "start_cleaning" })).code).toBe(200);
+      expect((await save(latest, "Too late")).code).toBe(409);
+      expect((await read(partner)).body.visit).toMatchObject({ team_note: text });
+      expect(JSON.stringify(evts)).not.toContain(text);
+      expect(piCalls).toHaveLength(0);
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(["web", "promo"] as const)("revokes today’s %s entry on replacement and deletion, even on late confirmation", async kind => {
     const { date, bid, client, lead, partner } = await bookPair(kind);
     const emailOnly = kind === "promo";
@@ -1477,6 +1523,8 @@ describe("two-cleaner visit through the real handlers", () => {
     ["promo", "approve"],
     ["promo", "replace declined card"],
     ["promo", "unfinished garage"],
+    ["promo", "unfinished bathroom"],
+    ["promo", "unfinished lead bedroom"],
     ["invite", "replace declined card"],
     ["promo", "resolve issue"],
   ] as const)("%s — two phones merge a deep clean, %s", async (kind, resolution) => {
@@ -1530,7 +1578,9 @@ describe("two-cleaner visit through the real handlers", () => {
         }
         const rooms = (body.checklist as Work).rooms.map(room => ({
           name: room.name, items: room.items.map(item => ({ ...item, done: true })),
-          ...(resolution === "unfinished garage" && room.name === "Garage"
+          ...((resolution === "unfinished garage" && room.name === "Garage") ||
+              (resolution === "unfinished bathroom" && room.name === "Bathroom 1") ||
+              (resolution === "unfinished lead bedroom" && room.name === "Bedroom 3")
             ? { result: "partial", skip_reason: "Stored items blocked access to part of the floor." }
             : { result: "complete" }),
         }));
@@ -1592,8 +1642,12 @@ describe("two-cleaner visit through the real handlers", () => {
       expect(reportEmailLink).toBe("");
       expect(piCalls).toHaveLength(0);
 
-      if (resolution === "unfinished garage") {
-        expect((await read(lead)).body.team).toMatchObject({ review_required: true });
+      if (resolution.startsWith("unfinished")) {
+        const handoff = (await read(lead)).body.team;
+        if (resolution === "unfinished lead bedroom") expect(handoff).toMatchObject({ review_required: false });
+        else expect(handoff).toMatchObject({ review_required: true,
+          unfinished_rooms: [resolution === "unfinished bathroom" ? "Bathroom 1" : "Garage"] });
+        expect(JSON.stringify(handoff)).not.toContain("Stored items");
         expect((await CL(finish)).body).toMatchObject({ ok: true, held: true, published: false });
         expect((await CL(finish)).body).toMatchObject({ already: true, held: true });
         expect((await BA({ action: "send_report", booking_id: bid })).body.error).toBe("scope_review_required");

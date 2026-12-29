@@ -63,6 +63,8 @@ type VisitData = {
   email_access_can_confirm?: boolean;
   entry_ready?: boolean;
   entry_revision?: string;
+  team_note?: string;
+  team_note_version?: string;
   entry_changed_after_start?: boolean;
   // The rooms this visit covers — the same list the cleaner checklist
   // and the owner report show (from the stored work scope).
@@ -804,6 +806,8 @@ const Visit = () => {
   const [accessSaved, setAccessSaved] = useState(false);
   const [entryMethod, setEntryMethod] = useState<string | null>(null);
   const [entryNote, setEntryNote] = useState("");
+  const [teamDraft, setTeamDraft] = useState<{ text: string; version: string; entry?: string } | null>(null);
+  const [teamNotice, setTeamNotice] = useState("");
   const [noteSaved, setNoteSaved] = useState(false);
   const [entrySecret, setEntrySecret] = useState("");
   const [lockupDate, setLockupDate] = useState<string | null>(null);
@@ -928,10 +932,19 @@ const Visit = () => {
       const r = await fetch("/api/visit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bt, ...payload, entry_revision: entryAction ? data?.entry_revision : undefined }),
+        body: JSON.stringify({ bt, ...payload, entry_revision: entryAction || payload.action === "save_team_note" ? data?.entry_revision : undefined }),
         redirect: "error",
       });
       const j = (await r.json()) as VisitData & { ok: boolean; error?: string };
+      if (payload.action === "save_team_note" && (!r.ok || j.ok === false)) {
+        if (j.error === "team_note_changed") await load(false, true);
+        setTeamNotice(j.error === "private_team_note"
+          ? "Keep codes, keys and entry instructions out of this field. Use Home entry for access."
+          : j.error === "team_note_changed"
+            ? "Visit details changed. Check the latest visit before saving again."
+            : "Couldn’t save. Please try again or email Gatehouse.");
+        return false;
+      }
       if (payload.action === "cancel" && r.status === 409 && j.error === "cancellation_fee_changed") {
         setReviewedCancelFee(null);
         if (typeof j.cancel_fee_cents === "number") {
@@ -993,7 +1006,9 @@ const Visit = () => {
       }
       return false;
     } catch {
-      if (entryAction) {
+      if (payload.action === "save_team_note") {
+        setTeamNotice("Connection lost. Refresh to check whether your instructions were saved.");
+      } else if (entryAction) {
         await load(false, true);
         setEntryError("We lost the connection. Check the latest entry status before trying again.");
       } else {
@@ -1061,6 +1076,7 @@ const Visit = () => {
   const entryEdits = entryMethod !== savedEntryMethod || !!entrySecret.trim() ||
     entryNote !== (data?.entry?.note ?? data?.entry_choice?.notes ?? "") ||
     lockupDate !== (data?.lockup_requested ? data.entry_date : null);
+  const teamChanged = teamDraft && (teamDraft.version !== data?.team_note_version || teamDraft.entry !== data?.entry_revision);
   const entryOpen = !isPreview && data?.entry_available && !data.report_preparing &&
     (data.state === "confirmed" || data.state === "issue_open");
   const entryDate = data?.entry_date || (data?.state === "confirmed" ? b.confirmed_date : null);
@@ -1423,15 +1439,39 @@ const Visit = () => {
                   <p className="mt-2">If your cleaner changes, check your entry settings. Removing a code here won’t disable it on your lock.</p>
                 </details>
                 </div>
+                {data.team_note_version && <details className="mt-3 border-t border-border">
+                  <summary className="min-h-11 cursor-pointer pt-3 pb-2 font-semibold">Cleaning instructions for both cleaners</summary>
+                  <label htmlFor="team-note" className="block text-sm font-medium">Room locations, pets or cleaning order</label>
+                  <p id="team-note-help" className="mb-2 text-sm text-muted-foreground">Gatehouse and both assigned cleaners can read this. Use Home entry for access details and Photo preferences for photo restrictions.</p>
+                  <textarea id="team-note" aria-describedby="team-note-help" className="mb-2 w-full rounded-xl border bg-background p-3 text-base" rows={3}
+                    disabled={busy} maxLength={500} value={teamDraft?.text ?? data.team_note ?? ""}
+                    placeholder="Bedroom 1 is upstairs on the left. Please clean it last."
+                    onChange={e => {
+                      setTeamDraft({ text: e.target.value, version: teamDraft?.version ?? data.team_note_version!, entry: teamDraft ? teamDraft.entry : data.entry_revision });
+                      setTeamNotice("");
+                    }} />
+                  {teamChanged ? <div role="alert">
+                    <p>Details changed. Your draft was not sent. Copy anything you need before loading the saved instructions.</p>
+                    <Button variant="outline" disabled={busy} onClick={() => { setTeamDraft(null); setTeamNotice(""); }}>Load saved instructions</Button>
+                  </div> : <Button variant="outline" disabled={busy || !teamDraft} onClick={async () => {
+                    if (!teamDraft) return;
+                    setTeamNotice("");
+                    if (await post({ action: "save_team_note", team_note: teamDraft.text, team_note_version: teamDraft.version })) {
+                      setTeamDraft(null);
+                      setTeamNotice(teamDraft.text.trim() ? "Instructions saved for both cleaners." : "Shared instructions removed.");
+                    }
+                  }}>Save team instructions</Button>}
+                  {teamNotice && <p role="status" className="mt-2 text-sm">{teamNotice}</p>}
+                </details>}
                 <details className="mt-3 border-t border-border">
                   <summary className="cursor-pointer pt-3 pb-2 font-medium">{entryNote.trim() ? "Your note for the cleaner" : "Add a note for your cleaner"}</summary>
-                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">Anything we should know about access, pets, or rooms to clean last?</label>
-                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">Gatehouse and your cleaner can see this note. Put codes in encrypted Entry details only.</p>
+                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">{data.team_note_version ? "Anything your lead cleaner should know about entry?" : "Anything we should know about access, pets, or rooms to clean last?"}</label>
+                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">{data.cleaner?.lead_name ? "Only the lead cleaner sees this entry note on the team." : "Gatehouse and your cleaner can see this note."} Put codes in encrypted Entry details only.</p>
                   <textarea
                     id="v-entry-note" disabled={busy} value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
                     aria-describedby="v-entry-note-help"
                     className="w-full rounded-xl border border-border bg-background p-3 text-base mb-2"
-                    placeholder="e.g. The dog will be in the yard. Please clean the office last."
+                    placeholder={data.team_note_version ? "Please use the front entrance." : "e.g. The dog will be in the yard. Please clean the office last."}
                   />
                   <Button variant="outline" disabled={busy} onClick={() => {
                     setNoteSaved(false);

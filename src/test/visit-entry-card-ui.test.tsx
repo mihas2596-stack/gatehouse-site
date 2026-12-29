@@ -115,6 +115,31 @@ describe("entry permission for a visit coordinated by email", () => {
   };
   const confirmation = { name: "Confirm access for today" };
 
+  it("saves shared instructions separately from the lead's note and never posts the entry details", async () => {
+    let current = { ...emailVisit, team_note: "", team_note_version: "initial",
+      entry: { ...emailVisit.entry, note: "Use the side gate" } };
+    const writes: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        writes.push(body);
+        current = { ...current, team_note: body.team_note, team_note_version: "v2" };
+      }
+      return { ok: true, json: async () => current };
+    }));
+    open();
+    fireEvent.click(await screen.findByText("Cleaning instructions for both cleaners"));
+    const field = screen.getByLabelText("Room locations, pets or cleaning order");
+    expect(field).toHaveValue("");
+    fireEvent.change(field, { target: { value: "Clean upstairs last." } });
+    fireEvent.click(screen.getByRole("button", { name: "Save team instructions" }));
+    expect(await screen.findByText("Instructions saved for both cleaners.")).toBeVisible();
+    expect(writes).toEqual([{ action: "save_team_note", bt: "test-booking", entry_revision: "entry-v1",
+      team_note: "Clean upstairs last.", team_note_version: "initial" }]);
+    expect(screen.getByDisplayValue("Use the side gate")).toBeInTheDocument();
+    expect(field).toHaveValue("Clean upstairs last.");
+  });
+
   it("keeps saving a lockbox code and giving permission separate, then clears permission on removal", async () => {
     const calls: Record<string, unknown>[] = [];
     const empty = { ...emailVisit, entry: visit.entry, entry_ready: false, email_access_can_confirm: false };
