@@ -6,7 +6,8 @@ for (const path of paths) {
   const d = new JSDOM(html).window.document;
   if (process.env.VERCEL_ENV === 'production') {
     if (!d.querySelector('script[src*="app.termly.io/resource-blocker/"]') ||
-        !html.includes('www.googletagmanager.com/gtm.js') || !html.includes('www.googletagmanager.com/ns.html')) {
+        !html.includes('www.googletagmanager.com/gtm.js') || html.includes('www.googletagmanager.com/ns.html') ||
+        !html.includes('getConsentState') || !html.includes('ghMeasurementOff')) {
       throw Error(`Missing production consent or tag manager on ${path}`);
     }
   } else if (/googletagmanager\.com|google-analytics\.com|app\.termly\.io\/resource-blocker|connect\.facebook\.net/i.test(html)) {

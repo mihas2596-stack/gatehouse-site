@@ -6,7 +6,8 @@
 // duplicate buried under a busy same-date page is still found because
 // the scan cap is 200, not 50.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import handler, { bidFromRequestId } from "../../api/send-contact-email";
+import { issuePromo } from "../../api/_promo";
+import handler, { bidFromRequestId, NATURAL_DEDUP_WINDOW_MS } from "../../api/send-contact-email";
 
 const origin = "https://www.gatehousehomecleaning.com";
 
@@ -209,6 +210,96 @@ describe("L2 check-then-act race", () => {
     expect(resendCalls).toHaveLength(2);
     expect(evts.filter((e) => e["event"] === "visit_created")).toHaveLength(1);
   });
+});
+
+describe("A regular submission and the same visit with a public promo", () => {
+  async function requests() {
+    const promo = await issuePromo(30000);
+    const common = {
+      ...baseBody, service: "Deep", service_key: "deep", frequency: "onetime",
+      full_baths: "2", half_baths: "0", terms_version: "2026-12-18",
+    };
+    return {
+      discounted: { ...common, request_id: "11111111-2222-4333-8444-555555555555",
+        price: "300", reviewed_price_cents: 30000, promo_code: promo!.promo_code },
+      regular: { ...common, request_id: "99999999-8888-4777-8666-555555555555",
+        price: "329", reviewed_price_cents: 32900 },
+    };
+  }
+
+  it("preserves the $300 visit after a lost response even if the client removes the code", async () => {
+    const { discounted, regular } = await requests();
+    const original = await submit(discounted);
+    expect(original.body.server_first).toBe("300");
+    const second = await submit(regular);
+    expect(second.code).toBe(200);
+    expect(second.body.duplicate).toBe(true);
+    expect(second.body).not.toHaveProperty("bt");
+    expect(second.body).not.toHaveProperty("booking_id");
+    expect(second.body).not.toHaveProperty("server_first");
+    expect(JSON.stringify(second.body)).not.toContain(discounted.promo_code);
+    expect(resendCalls).toHaveLength(2);
+    const retry = await submit(discounted);
+    expect(retry.body.booking_id).toBe(original.body.booking_id);
+    expect(retry.body.server_first).toBe("300");
+    expect(rows.map(r => r.amount_cents)).toEqual([30000]);
+    expect(evts.filter(e => e.event === "visit_created")).toHaveLength(1);
+  });
+
+  it.each([true, false])("closes the race in both directions (promo first: %s)", async promoFirst => {
+    const { discounted, regular } = await requests();
+    const first = await submit(promoFirst ? discounted : regular);
+    expect(first.code).toBe(200);
+    rows[0].created_at = new Date(Date.now() - 1000).toISOString();
+    raceArmed = true;
+    const second = await submit(promoFirst ? regular : discounted);
+    expect(second.code).toBe(200);
+    expect(second.body.duplicate).toBe(true);
+    expect(second.body.booking_id).toBeUndefined();
+    expect(second.body.bt).toBeUndefined();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ booking_id: first.body.booking_id, amount_cents: promoFirst ? 30000 : 32900 });
+    expect(resendCalls).toHaveLength(2);
+    expect(evts.filter(e => e.event === "visit_created")).toHaveLength(1);
+  });
+
+  it("protects the promo insert before the price journal is visible", async () => {
+    const { discounted, regular } = await requests();
+    expect((await submit(discounted)).code).toBe(200);
+    evts = evts.filter(e => e.event !== "visit_created");
+    const response = await submit(regular);
+    expect(response.body.duplicate).toBe(true);
+    expect(response.body.bt).toBeUndefined();
+    expect(rows.map(r => r.amount_cents)).toEqual([30000]);
+    expect(resendCalls).toHaveLength(2);
+  });
+
+  it("does not accept full price when the original price cannot be read", async () => {
+    const { discounted, regular } = await requests();
+    expect((await submit(discounted)).code).toBe(200);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: Parameters<typeof fetchMock>[1]) => {
+      if (new URL(url).searchParams.get("event") === "eq.visit_created") return res(503, {});
+      return fetchMock(url, init);
+    }));
+    expect((await submit(regular)).code).toBe(503);
+    expect(rows.map(r => r.amount_cents)).toEqual([30000]);
+    expect(resendCalls).toHaveLength(2);
+  });
+
+  it.each(["different quote", "explicit second", "cancelled", "expired window"] as const)(
+    "permits a new visit for %s", async reason => {
+      const { discounted, regular } = await requests();
+      expect((await submit(discounted)).code).toBe(200);
+      if (reason === "cancelled") rows[0].status = "cancelled";
+      if (reason === "expired window") rows[0].created_at = new Date(Date.now() - NATURAL_DEDUP_WINDOW_MS).toISOString();
+      const next = await submit({
+        ...regular, ...(reason === "explicit second" ? { force_new_booking: true } : {}),
+        ...(reason === "different quote" ? { addons: { pets: true }, price: "344", reviewed_price_cents: 34400 } : {}),
+      });
+      expect(next.code).toBe(200);
+      expect(next.body.duplicate).toBeUndefined();
+      expect(rows.map(r => r.amount_cents)).toEqual([30000, reason === "different quote" ? 34400 : 32900]);
+    });
 });
 
 describe("L2 window edge (busy same-date page)", () => {

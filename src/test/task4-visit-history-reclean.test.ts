@@ -36,6 +36,7 @@ let storeMeta: Record<string, string>;
 let storageRemoved: string[];
 let photosDeleted: string[];
 let rpCleared: boolean;
+let raceReclean: boolean;
 
 const hoursAgo = (h: number) => new Date(Date.now() - h * 3600 * 1000).toISOString();
 const daysAgo = (d: number) => new Date(Date.now() - d * 24 * 3600 * 1000).toISOString();
@@ -144,6 +145,13 @@ function installFetch() {
         const id = eq("id");
         const target = id ? rows.find((r) => r["id"] === id) : rows[0];
         if (!target) return supRes([]);
+        if (patch["reclean_status"] === "scheduled" && "entry_epoch" in target) {
+          if (raceReclean) {
+            raceReclean = false;
+            target["updated_at"] = hoursAgo(1);
+          }
+          if (eq("updated_at") !== target["updated_at"] || eq("status") !== target["status"]) return supRes([]);
+        }
         Object.assign(target, patch);
         return supRes([target]);
       }
@@ -299,6 +307,7 @@ beforeEach(() => {
   storageRemoved = [];
   photosDeleted = [];
   rpCleared = false;
+  raceReclean = false;
   installFetch();
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -407,6 +416,51 @@ describe("task4: re-clean is stored on the row (own date, cleaner, status)", () 
     const stale = await callCleanerGet(token);
     expect(stale.body["ok"]).toBe(false);
     expect(stale.body["error"]).toBe("invalid_link");
+  });
+
+  it.each(["issue_arrange_reclean", "resolve"])("retires both old links on A → B → A via %s in the assignment update", async action => {
+    Object.assign(rows[0], { entry_epoch: null, updated_at: hoursAgo(2) });
+    const original = tokenFor();
+    const date = daysFromNow(1);
+    const request = { action: "issue_arrange_reclean", resolution: "We’ll return to the kitchen.", reclean_date: date };
+    expect((await callOwner({ ...request, cleaner_id: "roster-beth" })).code).toBe(200);
+    const middle = mintCleanerLinkV2(SECRET, VISIT_ID, String(rows[0]["cleaner_link_issuance"]));
+    expect(rows[0]["cleaner_token_hash"]).toBe(hashToken(middle));
+    expect(rows[0]["reclean_cleaner_id"]).toBe("roster-beth");
+    expect((await callCleanerGet(original)).body["error"]).toBe("invalid_link");
+
+    // The date and resolution did not change. B's link has plenty of lifetime left.
+    const restored = await callOwner({ ...request, action });
+    expect(restored.code).toBe(200);
+    expect(rows[0]["reclean_cleaner_id"]).toBe("roster-ana");
+    expect(rows[0]["issue_open"]).toBe(action !== "resolve");
+    expect((await callCleanerGet(original)).body["error"]).toBe("invalid_link");
+    expect((await callCleanerGet(middle)).body["error"]).toBe("invalid_link");
+    const current = mintCleanerLinkV2(SECRET, VISIT_ID, String(rows[0]["cleaner_link_issuance"]));
+    expect((await callCleanerGet(current)).body["ok"]).toBe(true);
+    const writes = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).includes("/rest/v1/gh_visits") && init?.method === "PATCH")
+      .map(([, init]) => JSON.parse(String(init?.body)) as Row)
+      .filter(patch => "reclean_cleaner_id" in patch || "cleaner_token_hash" in patch);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).toMatchObject({ reclean_cleaner_id: "roster-beth", cleaner_token_hash: hashToken(middle) });
+    expect(writes[1]).toMatchObject({ reclean_cleaner_id: "roster-ana", cleaner_token_hash: hashToken(current) });
+  });
+
+  it("rejects a stale re-clean assignment without a separate link write, then permits a real retry", async () => {
+    Object.assign(rows[0], { entry_epoch: null, updated_at: hoursAgo(2) });
+    const token = tokenFor();
+    raceReclean = true;
+    const request = { action: "issue_arrange_reclean", resolution: "We’ll return to the kitchen.",
+      reclean_date: daysFromNow(1), cleaner_id: "roster-beth" };
+    expect((await callOwner(request)).code).toBe(409);
+    expect(rows[0]["reclean_status"]).toBeUndefined();
+    expect(rows[0]["cleaner_token_hash"]).toBe(hashToken(token));
+    expect(events.some(e => e.event === "cleaner_link_rotated")).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("api.resend.com"))).toBe(false);
+    expect((await callOwner(request)).code).toBe(200);
+    expect(rows[0]["reclean_cleaner_id"]).toBe("roster-beth");
+    expect((await callCleanerGet(token)).body["error"]).toBe("invalid_link");
+    expect(events.filter(e => e.event === "cleaner_link_rotated")).toHaveLength(1);
   });
 
   it("arranging a re-clean with an unknown cleaner is 404 and writes nothing", async () => {

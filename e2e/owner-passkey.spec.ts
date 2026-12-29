@@ -135,6 +135,7 @@ test("verified owner sets up laptop sign-in, signs out and returns with a passke
     expect(rows).toHaveLength(0);
     await page.evaluate((session) => localStorage.setItem("gh_owner_session", session), session);
     await page.reload();
+    await page.getByRole("button", { name: "Owner tools" }).click();
     await page.getByRole("button", { name: "Set up a passkey on this device" }).click();
     await expect(page.getByText("Passkey ready for this browser.")).toBeVisible();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();

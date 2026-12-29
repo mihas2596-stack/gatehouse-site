@@ -41,6 +41,7 @@ type CleanerView = {
     lockup_on?: string | null;
     entry_choice?: { method: string | null; detail: string | null; notes: string | null } | null;
     client_notes?: string | null;
+    team_note?: string;
     no_photo_zones: string | null;
     // A4: the full client name — the header must show the whole name,
     // not just the first word. client_first_name stays for compat.
@@ -50,7 +51,14 @@ type CleanerView = {
   };
   email_only?: boolean;
   email_pending?: boolean;
-  team?: { role: "lead" | "partner"; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
+  client_confirmed_entry?: boolean;
+  entry_authorized?: boolean;
+  entry_ready?: boolean;
+  entry_requires_code?: boolean;
+  entry_valid_until?: number;
+  entry_changed_after_start?: boolean;
+  reclean_entry_revision?: string;
+  team?: { role: "lead" | "partner"; your_name?: string; unfinished_rooms?: string[]; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
   checklist: Checklist;
   photos: Photo[];
   // MB-05: the revision the next checklist save/submit must echo back
@@ -74,6 +82,16 @@ type CleanerView = {
   degraded?: boolean;
   error?: string;
 };
+
+// Keep work in progress on a network failure, but never retain a code
+// or a green light to travel from the previous snapshot.
+function clearEntry(data: CleanerView): CleanerView {
+  return {
+    ...data, entry_authorized: false, entry_valid_until: undefined, reclean_entry_revision: undefined,
+    dispatch: data.dispatch?.access === "confirmed" ? { ...data.dispatch, access: null } : data.dispatch,
+    visit: { ...data.visit, entry: data.visit.entry ? { ...data.visit.entry, secret: null } : null },
+  };
+}
 
 const Cleaner = () => {
   const [searchParams] = useSearchParams();
@@ -193,6 +211,9 @@ const Cleaner = () => {
   useEffect(() => { saver.activate(); return () => saver.dispose(); }, [saver]);
 
   const activeRead = useRef<number | null>(null);
+  const hideEntry = useCallback(() => {
+    setData(current => current && clearEntry(current));
+  }, []);
   const load = useCallback(async (automatic = false) => {
     if (dispatchWriting.current || (automatic && activeRead.current !== null)) return;
     const id = ++loadId.current;
@@ -212,6 +233,7 @@ const Cleaner = () => {
       if (automatic && (sending.current || saver.isDirty() || saver.revision() !== startedAtRevision ||
         revisionBeforeLoad !== revisionRef.current)) return;
       if (!j.ok) {
+        hideEntry();
         const err = j.error ?? "load_failed";
         // A refetch that fails must not wipe a loaded page: the cleaner
         // keeps working on the data they have (the "Updated …" stamp
@@ -228,8 +250,10 @@ const Cleaner = () => {
       }
       dataLoaded.current = true;
       setError("");
-      setRefreshError(j.degraded === true);
-      setData(j);
+      const expired = !!j.entry_valid_until && Date.now() >= j.entry_valid_until;
+      const unverified = j.degraded === true || expired;
+      setRefreshError(unverified);
+      setData(preview || unverified || document.hidden ? clearEntry(j) : j);
       setLastUpdated(new Date().toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }));
       // Photo uploads refresh the page data too. A response started before
       // an edit must not replace the cleaner's newer local checklist.
@@ -255,13 +279,14 @@ const Cleaner = () => {
     } catch {
       // Same as above: a failed refetch never wipes a loaded page.
       if (id === loadId.current) {
+        hideEntry();
         if (!dataLoaded.current) setError("load_failed");
         else setRefreshError(true);
       }
     } finally {
       if (activeRead.current === id) activeRead.current = null;
     }
-  }, [ct, searchParams, saver]);
+  }, [ct, searchParams, saver, hideEntry, preview]);
 
   useEffect(() => {
     void load();
@@ -277,6 +302,15 @@ const Cleaner = () => {
   const watchVisit = !!data && !data.cancelled && !error && !preview && (
     data.email_pending || data.confirmed === false || (data.editable && (waitForPartner || awaitingDecision || (awaitingStart && data.visit.date === todayET)))
   );
+  // Clear stale access even when autosaves pause the normal refresh timer.
+  useEffect(() => {
+    if (!data?.entry_valid_until) return;
+    const timer = window.setTimeout(() => {
+      hideEntry();
+      if (!data.checklist.started_at) setRefreshError(true);
+    }, Math.max(0, Math.min(data.entry_valid_until - Date.now(), 90_000)));
+    return () => window.clearTimeout(timer);
+  }, [data, hideEntry]);
   // Follow an open decision or today's entry instructions only while the
   // cleaner can safely receive a new snapshot. No polling during edits.
   const pauseWatch = busy || !!pendingDelete || verifyRemoval || submitStale ||
@@ -285,6 +319,10 @@ const Cleaner = () => {
   useEffect(() => {
     const onVisible = () => {
       if (document.visibilityState === "visible") void load();
+      else {
+        ++loadId.current;
+        hideEntry();
+      }
     };
     const timer = watchVisit && !pauseWatch ? window.setInterval(() => {
       if (document.visibilityState === "visible" && !sending.current && !saver.isDirty()) void load(true);
@@ -294,7 +332,7 @@ const Cleaner = () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [load, watchVisit, pauseWatch, saver]);
+  }, [load, watchVisit, pauseWatch, saver, hideEntry]);
 
   const saveChecklist = useCallback(
     (next: Checklist, room?: string) => {
@@ -689,6 +727,9 @@ const Cleaner = () => {
   const v = data.visit;
   const workDate = data.reclean?.date || v.date;
   const needsLockup = Boolean(v.lockup_on && lockedOn !== v.lockup_on);
+  const authorized = data.entry_authorized && !preview && !refreshError && workDate === todayET;
+  const mustConfirm = !authorized && !!(data.entry_requires_code || data.email_only ||
+    (data.dispatch && data.dispatch.access !== "confirmed"));
   // Unconfirmed visits are read-only: the cleaner may look, but no
   // photos, checklist edits, or submit until the owner confirms. The
   // server enforces the same gate, so this is display, not security.
@@ -726,6 +767,7 @@ const Cleaner = () => {
     if (!dispatch || preview || busy || dispatchWriting.current || saver.isDirty() || sending.current || refreshError) return;
     // A read begun before this answer must never restore the old actions.
     ++loadId.current;
+    hideEntry();
     dispatchWriting.current = true;
     setDispatchPending(true);
     setBusy(true);
@@ -733,12 +775,12 @@ const Cleaner = () => {
     setDispatchError("");
     try {
       const result = await post({ action: "job_update", choice, version: dispatch.version });
-      if (result.ok && result.dispatch) {
-        const updated = result.dispatch as DispatchInfo;
-        setData(current => current?.dispatch?.version === dispatch.version ? { ...current, dispatch: updated } : current);
-      } else {
+      // Only a fresh GET can show access. A delayed reply to this POST
+      // may already be obsolete if the client edited entry in another tab.
+      if (!result.ok || !result.dispatch) {
         setDispatchError(result.error === "schedule_conflict"
           ? "This overlaps another job. Call Gatehouse before accepting."
+          : result.error === "entry_not_ready" ? "Entry is incomplete. Do not travel. Contact Gatehouse."
           : result.error === "visit_state_changed" || result.error === "check_visit_date"
             ? "The visit changed. Check the current date and status before trying again."
             : "Couldn’t save your update. Do not travel until you’ve checked with Gatehouse.");
@@ -752,14 +794,18 @@ const Cleaner = () => {
       setBusy(false);
     }
   };
+  const roleLabel = data.team && <p className="font-semibold break-words">
+    {partner ? "Second cleaner" : "Lead cleaner"}{data.team.your_name && <> · {data.team.your_name}</>}
+  </p>;
   if (data.email_pending) return (
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
       <div className="cleaner-flow max-w-2xl mx-auto px-4 pb-6 space-y-3">
         <h1 className="font-heading text-3xl font-bold">Wait for Gatehouse</h1>
         <p>{fmtDate(workDate)} · {formatArrivalWindow(v.window)} · {v.service}</p>
-        <p role="status" className="rounded-xl bg-amber-50 text-amber-950 p-4 text-lg font-medium">Do not travel yet. Gatehouse will confirm entry by email with the client on the day of the visit. Check here before leaving.</p>
+        <p role="status" className="rounded-xl bg-amber-50 text-amber-950 p-4 text-lg font-medium">Do not travel yet. Wait for Gatehouse to confirm access on the day of the visit. Check here before leaving.</p>
         {data.team && <div className="space-y-2 break-words">
+          {roleLabel}
           <p>{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</p>
           {!!data.team.own_rooms?.length && <p><strong>Your rooms</strong> · {data.team.own_rooms.join(", ")}</p>}
           <p>{partner ? "Confirm your availability directly with Gatehouse. Your lead starts the visit and sends the report." : "You start the visit and send one report when both cleaners finish."}</p>
@@ -777,12 +823,15 @@ const Cleaner = () => {
     </div>
   );
   const needsStart = !locked && awaitingStart;
-  const startCleaning = async () => {
+  const startCleaning = async (reclean = false) => {
+    if (preview || busy || refreshError || (!reclean && mustConfirm)) return;
+    ++loadId.current;
+    hideEntry();
     setBusy(true);
     setStartError("");
     try {
-      const result = await post({ action: "start_cleaning" });
-      if (!result.ok) setStartError("Check the visit date and status with Gatehouse before starting.");
+      const result = await post(reclean ? { action: "confirm_reclean_entry", version: data.reclean_entry_revision } : { action: "start_cleaning" });
+      if (!result.ok) setStartError("Check today’s entry instructions with Gatehouse before starting.");
     } catch {
       setStartError("We couldn’t confirm the start. Check your connection and try again before cleaning.");
     } finally {
@@ -847,19 +896,25 @@ const Cleaner = () => {
   const entryContact = data.email_only ? "Gatehouse" : "the client";
   const arrivalDetails = (
     <>
-      {data.email_only ? (!locked && !inside && <p className="rounded-xl bg-sage/25 p-3 font-semibold">Gatehouse confirmed entry by email. Contact Gatehouse directly if you can’t get in.</p>) : partner ? null : dispatch && !preview && (!v.date || v.date >= todayET) ? (
+      {data.email_only ? (!locked && !inside && <p className="rounded-xl bg-sage/25 p-3 font-semibold">
+        {authorized ? <>{data.client_confirmed_entry ? "The client confirmed entry for today." : "Gatehouse confirmed entry by email."} Wait for the go-ahead from Gatehouse before traveling. If you can’t get in, contact Gatehouse right away and don’t start the visit.</>
+          : "Do not travel yet. Refresh and check with Gatehouse."}
+      </p>) : partner ? (!inside && !authorized && <p className="font-semibold">Do not travel until your lead confirms entry.</p>) : dispatch && !preview && (!v.date || v.date >= todayET) ? (
         <CleanerDispatch
           key={dispatch.version}
-          dispatch={dispatch} confirmed={data.confirmed}
+          dispatch={dispatch} confirmed={data.confirmed} entryReady={data.entry_ready}
           phone={v.client_phone} name={v.client_name ?? v.client_first_name}
           disabled={preview || pauseWatch || refreshError || !dispatch.version}
           sending={dispatchPending} error={dispatchError}
           onUpdate={choice => void updateDispatch(choice)}
         />
       ) : !locked && !inside && <div className="rounded-xl bg-sage/25 p-3 text-left">
-        <p className="mb-2 font-semibold text-sage-foreground">{CLEANER_CALL}</p>
+        <p className="mb-2 font-semibold text-sage-foreground">{authorized ? "Entry confirmed with the client." : CLEANER_CALL}</p>
         <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />
-        <p className="mt-2 text-sm">{CLEANER_NO_ENTRY}</p>
+        {!authorized && <p className="mt-2 text-sm">{CLEANER_NO_ENTRY}</p>}
+        {data.reclean_entry_revision && <Button className="mt-2" disabled={busy || preview || refreshError}
+          onClick={() => void startCleaning(true)}>Entry confirmed</Button>}
+        {data.reclean && startError && <p role="alert" className="text-destructive">{startError}</p>}
       </div>}
       {v.address && (
         <div className="flex flex-wrap items-center justify-between gap-x-2">
@@ -870,9 +925,15 @@ const Cleaner = () => {
         </div>
       )}
       {!partner && !data.email_only && !locked && inside && <ClientContact phone={v.client_phone} name={v.client_name ?? v.client_first_name ?? null} />}
-      {!partner && <div className="rounded-xl border border-border bg-card p-4">
+      {!partner && !data.entry_changed_after_start && <div className="rounded-xl border border-border bg-card p-4">
         <p className="font-heading text-lg font-bold mb-2">Getting in</p>
         {(() => {
+          if (preview && data.entry_requires_code) return <p>Entry codes are hidden in preview.</p>;
+          if (inside && data.entry_requires_code && !authorized) return <p>Refresh to check entry details. Contact Gatehouse if you need help.</p>;
+          if (data.entry_requires_code && !data.entry_ready) return <p>A valid entry code is unavailable. Do not travel. Contact Gatehouse for help.</p>;
+          if (data.entry_requires_code && data.entry_ready && !authorized) return <p>
+            {refreshError ? "Refresh and check with Gatehouse before leaving." : "The code will appear here after entry is confirmed on the day of the visit."}
+          </p>;
           // A preparation note alone does not replace an agreed entry
           // choice or imply that an entry code is required.
           if (v.entry && (v.entry.method || v.entry.secret || v.entry.secret_undecryptable)) {
@@ -888,9 +949,10 @@ const Cleaner = () => {
                 {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
               </div>
             );
-            if (v.entry.secret) return (
+            if (v.entry.secret && authorized) return (
               <div className="text-base space-y-1">
                 <p><span className="font-semibold">Entry details:</span> {v.entry.secret}</p>
+                <p className="text-sm">Use this code only for this visit. Keep it out of photos, messages and notes.</p>
                 {v.entry.note && <p><span className="font-semibold">Note:</span> {v.entry.note}</p>}
               </div>
             );
@@ -957,17 +1019,23 @@ const Cleaner = () => {
         </p>
         {v.service && <p className="text-muted-foreground break-words">{`${v.service}${(v.client_name ?? v.client_first_name) ? ` · for ${v.client_name ?? v.client_first_name}` : ""}`}</p>}
         {data.team && <section role="status" className="mt-3 rounded-xl border bg-card p-4 space-y-2">
+          {roleLabel}
           <h2 className="text-lg font-semibold">{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</h2>
           {data.team.partner_done && partner ? <p>Your rooms are saved. Your lead sends the combined report.</p>
-            : <p>{partner ? "Check with your lead before traveling. Your lead starts the visit and sends one report. Finish only your rooms."
+            : <p>{partner ? (data.email_only ? "Wait for Gatehouse before traveling. Your lead starts the visit and sends one report. Finish only your rooms." : "Check with your lead before traveling. Your lead starts the visit and sends one report. Finish only your rooms.")
               : data.email_only ? "Gatehouse coordinates entry. You start the visit and send one report after both sets of rooms are ready." : "Confirm both cleaners can attend. You handle entry and send one report after both sets of rooms are ready."}</p>}
           <p>Team progress · {data.team.completed} of {data.team.total} rooms marked</p>
-          <details><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
+          {!locked && !inside && <p className="font-medium">Before starting, walk through the home together. Match each bedroom and bathroom to its number and check photo restrictions. Ask Gatehouse if anything is unclear.</p>}
+          <details open={needsStart && !locked}><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
             <p>Your rooms · {checklist.rooms.map(r => r.name).join(", ")}</p>
             <p>{data.team.teammate} · {data.team.other_rooms.join(", ")}</p>
           </details>
           {waitForPartner && <p>Waiting for your teammate to finish. Refresh to check progress.</p>}
-          {!partner && data.team.partner_done && <p>Your teammate finished their rooms.</p>}
+          {!partner && data.team.partner_done && (data.team.review_required
+            ? <p role="alert" className="rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">
+                Your teammate reported unfinished work{data.team.unfinished_rooms?.length ? " in " + data.team.unfinished_rooms.join(", ") : ""}. Check with them before leaving. Gatehouse must review the report.
+              </p>
+            : <p>Your teammate finished their rooms.</p>)}
         </section>}
         {/* B: the visit has not happened yet — the report can be sent
             only after the visit. The server rejects an early submit;
@@ -1073,13 +1141,17 @@ const Cleaner = () => {
               {!dispatch && <p className="text-sm text-muted-foreground">If you can no longer attend, call Gatehouse right away so we can arrange another cleaner.</p>}
             </>
           )}
-          {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door before you leave." : "No one will be home. Confirm how to lock up with " + entryContact + " before you go."}</p>}
+          {data.entry_changed_after_start && <p role="status" className="rounded-xl bg-amber-50 p-3 text-amber-950">
+            The entry instructions changed. Contact Gatehouse if you need help securing the home.
+          </p>}
+          {v.lockup_on && <p className="font-semibold">{inside ? "Lock up as agreed and check the door once everyone has finished." : "No one will be home. Confirm how to lock up with " + entryContact + " before you go."}</p>}
           {checkPriority && !locked && (
             <p className="rounded-lg bg-sage/20 px-3 py-2 text-sage-foreground">
               <strong>Client priority: {priorityNames[checkPriority]}.</strong> Double-check this area before you leave. Follow the full checklist and photo restrictions.
             </p>
           )}
           {inside && v.entry?.note && <p className="break-words"><strong>Entry note:</strong> {v.entry.note}</p>}
+          {v.team_note && <p className="rounded-lg bg-sage/20 p-3 whitespace-pre-wrap break-words"><strong>Client instructions for both cleaners</strong><br />{v.team_note}</p>}
           {v.client_notes && (
             <p className="text-base"><span className="font-semibold">Customer notes:</span> {v.client_notes}</p>
           )}
@@ -1201,7 +1273,7 @@ const Cleaner = () => {
               <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
               <ReportChecklistView checklist={checklist} />
             </details>
-            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || checkDate || preview || (!!dispatch && refreshError)}
+            <Button variant="hero" size="lg" className="w-full" disabled={busy || isFutureVisit || checkDate || preview || refreshError || !!mustConfirm}
               onClick={() => void startCleaning()}>{busy ? "Checking visit…" : "Start cleaning"}</Button>
             {startError && <p role="alert" className="text-destructive">{startError}</p>}
           </section>}
@@ -1348,6 +1420,9 @@ const Cleaner = () => {
                   I reviewed the client’s priority ({priorityNames[checkPriority]}) and noted any missed work.
                 </label>
               )}
+              {scopeReview && <p className="my-2 font-semibold text-amber-900">{partner
+                ? "Tell your lead about unfinished work before leaving. Gatehouse will review the report."
+                : "Check any unfinished work with Gatehouse before leaving. The client will not receive the report until Gatehouse approves it."}</p>}
               {waitForPartner ? <p className="my-2">Wait for your teammate to finish before securing the home or sending the report.</p>
                 : partner ? <p className="my-2">Gather your supplies and check out with your lead. Your lead handles lock-up.</p>
                 : v.lockup_on ? (

@@ -127,9 +127,9 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     const owner = page.locator('section[aria-labelledby="meet-nick"]');
     const payment = (await page.locator("#when-you-pay").boundingBox())!;
     const lastPrice = (await page.locator("main a[data-main-cta]").last().boundingBox())!;
-    if (width < 1280) {
+    if (width < 1024) {
       await expect(owner).toBeHidden();
-      const ask = page.getByRole("button", { name: "Questions? Ask Nick, the owner", exact: true });
+      const ask = page.getByRole("button", { name: "Questions? Contact the owner", exact: true });
       const portrait = ask.locator("img");
       await expect(portrait).toBeVisible();
       await portrait.evaluate((img: HTMLImageElement) => img.decode());

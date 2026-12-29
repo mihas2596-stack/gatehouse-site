@@ -1,3 +1,6 @@
+import { unsafeEntryNote } from "./_entry_gate.js";
+import { agreedExtraKeys, selectedExtras, extraDescription } from "../src/config/deepAreas.js";
+import { lookupPromo, validPromoAmount } from "./_promo.js";
 import { addAgreedRooms, readInvitation, promoMatches, quotePreview } from "./_invitation.js";
 import { bookingPriority, visitPriorities } from "./_visit_priority.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
@@ -251,7 +254,7 @@ export function bidFromRequestId(requestId: string): string {
 export const NATURAL_DEDUP_WINDOW_MS = 60 * 60 * 1000;
 
 export type VisitDedupRow = {
-  checklist?: { email_only?: boolean; contact_receipt?: string } | null;
+  checklist?: { email_only?: boolean; contact_receipt?: string; promo_receipt?: string } | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -290,6 +293,34 @@ export function isNaturalDuplicate(
   if (!Number.isFinite(created)) return false;
   const age = nowMs - created;
   return age >= 0 && age < NATURAL_DEDUP_WINDOW_MS;
+}
+
+// Two prices can describe the same visit if one submission used a public
+// promo and the other omitted it. Compare the original server quote in both
+// directions, including when a competing insert wins the post-write race.
+async function findDuplicateVisit(
+  key: NaturalBookingKey, rows: VisitDedupRow[], promoOriginal: number | undefined,
+  privateInvitation: boolean, nowMs = Date.now(),
+) {
+  for (const row of rows) {
+    if (isNaturalDuplicate(key, row, nowMs)) return row;
+    if (privateInvitation || (row.checklist?.email_only && !row.checklist.promo_receipt) || key.amountCents == null || row.amount_cents == null) continue;
+    if (promoOriginal !== undefined) {
+      if (!row.checklist?.promo_receipt && isNaturalDuplicate({ ...key, amountCents: promoOriginal }, row, nowMs)) return row;
+      continue;
+    }
+    if (!row.checklist?.promo_receipt || row.amount_cents >= key.amountCents ||
+        !isNaturalDuplicate({ ...key, amountCents: row.amount_cents }, row, nowMs)) continue;
+
+    const price = await dbSelectStrict<{ detail: { quoted_cents: number } }>(
+      "gh_events", `visit_id=eq.${encodeURIComponent(row.id)}&event=eq.visit_created&select=detail&limit=1`,
+    );
+    if (!price.ok) throw new Error("Could not verify the original visit price");
+    // The winning promo insert may not have journaled its price yet. Keep
+    // that request instead of accepting a second, more expensive one.
+    const original = price.rows[0]?.detail?.quoted_cents;
+    if (!Number.isSafeInteger(original) || original === key.amountCents) return row;
+  }
 }
 
 function signBooking(
@@ -519,6 +550,8 @@ const ContactSchema = z.object({
   founding: z.boolean().optional(),
   test_token: z.string().max(300).optional(),
   test_price_window: z.boolean().optional(),
+  agreed_extras: z.array(z.enum(agreedExtraKeys)).min(1).max(agreedExtraKeys.length).optional(),
+  email_entry: z.literal(true).optional(),
   extra_zones: z.string().max(200).optional(),
   scope_review: z.boolean().optional(),
   scope_reasons: z.string().max(300).optional(),
@@ -717,6 +750,26 @@ export default async function handler(req: Req, res: Res) {
       logErr("parse", "empty or non-object body");
       return json(400, { ok: false, errors: { form: "The request could not be read. Please try again." } });
     }
+    const promoError = (status: number, message: string) =>
+      json(status, { ok: false, errors: { promo_code: message } });
+    const invalidCode = () => promoError(400, "Check the code or ask Gatehouse for a new one. Codes expire after 72 hours.");
+    const promoOffline = () => promoError(503, "We couldn’t check the code. Try again in a moment.");
+    const alreadyUsed = () => promoError(409, "This code has already been used. Check your request email or ask Gatehouse for help.");
+    const noDiscount = () => promoError(400, "Your current price is already as low or lower. Remove the code to keep this price.");
+    if ("action" in body && body.action === "preview_promo") {
+      res.setHeader("Cache-Control", "private, no-store");
+      const preview = body as Record<string, unknown>;
+      if (globalTestCutActive() || !validPromoAmount(preview.price_cents)) return invalidCode();
+      const promo = await lookupPromo(preview.promo_code);
+      if (promo === "unavailable") return promoOffline();
+      if (!promo) return invalidCode();
+      const taken = await dbSelectStrict("gh_visits",
+        `booking_id=eq.${bidFromRequestId(promo.key)}&visit_no=eq.1&select=id&limit=1`);
+      if (!taken.ok) return promoOffline();
+      if (taken.rows.length) return alreadyUsed();
+      if (promo.amount_cents >= preview.price_cents) return noDiscount();
+      return json(200, { ok: true, amount_cents: promo.amount_cents, expires_at: promo.expires_at });
+    }
     if ("action" in body && body.action === "preview_invite") {
       const preview = body as Record<string, unknown>;
       const offer = readInvitation(preview.invite);
@@ -737,8 +790,27 @@ export default async function handler(req: Req, res: Res) {
       return json(400, { ok: false, errors });
     }
     const d = parsed.data;
+    if (d.entry_notes && unsafeEntryNote(d.entry_notes))
+      return json(400, { ok: false, errors: { entry_notes: "Add codes only in Home entry after your visit is confirmed." } });
     const invite = readInvitation(d.invite);
-    if (d.invite || d.promo_code) {
+    const standalonePromo = !d.invite && d.promo_code !== undefined;
+    if (standalonePromo && (d.source !== "quote" || !d.request_id || !d.terms_version || !d.service_key ||
+        !d.frequency || d.test_token || d.force_new_booking || !dbConfigured())) return invalidCode();
+    const agreed = selectedExtras(d.agreed_extras);
+    // The existing email_only checklist flag routes access through the owner.
+    // Text consent stays separate and never gives the crew a contact number.
+    const emailEntry = !!invite || !!d.email_entry;
+    if (d.agreed_extras || d.email_entry) {
+      if (!standalonePromo || d.service_key !== "deep" || d.frequency !== "onetime" ||
+          d.extra_zones?.trim() || agreed.length !== (d.agreed_extras?.length ?? 0) ||
+          (agreed.includes("all_windows") && d.addons?.interiorWindows)) {
+        return promoError(400, "Review your agreed extras and apply your one-time deep cleaning code.");
+      }
+      if (d.email_entry && d.phone?.trim() && !d.sms_consent) {
+        return json(400, { ok: false, errors: { phone: "Remove the mobile number to keep updates by email." } });
+      }
+    }
+    if (d.invite) {
       if (!invite || d.source !== "quote" || !promoMatches(invite, d.promo_code) || d.test_token ||
           d.force_new_booking || d.phone?.trim() || d.sms_consent || d.sms_version || d.extra_zones?.trim() ||
           d.service_key !== "deep" || d.frequency !== "onetime" || d.zip !== invite.zip ||
@@ -754,9 +826,14 @@ export default async function handler(req: Req, res: Res) {
       d.price = String(d.reviewed_price_cents / 100);
       d.extra_zones = [invite.basement && "Finished basement", invite.laundry && "Laundry room", invite.garage && "Garage"].filter(Boolean).join(", ");
     }
+    const agreedWork = agreed.map(extraDescription).join("; ");
+    const ownerScope = [agreedWork || d.extra_zones, d.email_entry && "Confirm entry by email. No phone calls."].filter(Boolean).join(" · ");
     const activeQuoForm = parsed.data.sms_version === QUO_QUOTE_SMS.version &&
       (process.env.QUO_SMS_MODE === "live" ||
         (process.env.QUO_SMS_MODE === "pilot" && process.env.VERCEL_ENV !== "production"));
+    if (d.email_entry && d.sms_consent && !activeQuoForm) {
+      return json(400, { ok: false, errors: { sms_consent: "Refresh to check text availability or continue by email." } });
+    }
     const knownSmsForm = activeQuoForm || parsed.data.sms_version === QUOTE_SMS.version;
     {
       const errors: Record<string, string> =
@@ -822,6 +899,7 @@ export default async function handler(req: Req, res: Res) {
     let visitUrl: string | null = null;
     // Server-verified first-visit price (recomputed, never the browser value).
     let serverFirst: string | undefined;
+    let promoOriginal: number | undefined;
     // LB-04: true when the home is larger than the price table — a
     // custom quote, not a priced booking. Declared here (outer scope)
     // because the response below reads it outside the isQuote block.
@@ -915,8 +993,34 @@ export default async function handler(req: Req, res: Res) {
         if (!server || cutScale || testScale) return json(409,{ok:false,error:"invalid_invitation"});
         server.first_total = server.recurring_total = (invite.promo_amount_cents ?? invite.amount_cents) / 100;
       }
+      // A code locks the first visit only. Recalculate the regular total here
+      // even if the client already previewed a code. Never fall back to full price.
+      let promoBid: string | undefined;
+      let promoReceipt: string | undefined;
+      if (standalonePromo) {
+        if (!server || cutScale || testScale || (d.service_key !== "standard" && d.frequency !== "onetime")) return invalidCode();
+        const promo = await lookupPromo(d.promo_code);
+        if (promo === "unavailable") return promoOffline();
+        if (!promo) return invalidCode();
+        promoOriginal = Math.round(server.first_total * 100);
+        if (promo.amount_cents >= promoOriginal) return noDiscount();
+        if (d.reviewed_price_cents !== promo.amount_cents || Number(d.price) !== promo.amount_cents / 100) {
+          return promoError(409, "Apply your code again and review your total before saving a card.");
+        }
+        server.first_total = promo.amount_cents / 100;
+        if (requestFrequency === "onetime") server.recurring_total = server.first_total;
+        // The existing unique (booking_id, visit_no) constraint arbitrates
+        // concurrent redemptions. Only a retry of the winning request may resume.
+        promoBid = bidFromRequestId(promo.key);
+        promoReceipt = createHash("sha256").update(JSON.stringify([
+          d.request_id, d.email?.trim().toLowerCase(), d.phone?.replace(/\D/g, ""), d.name, d.address,
+          d.date, d.time, d.zip, d.service_key, requestFrequency, d.bedrooms, d.full_baths, d.bathrooms,
+          d.half_baths, d.cleaned_recently, d.addons, promoOriginal, server.recurring_total,
+          ...(agreed.length ? [agreed] : []), ...(d.email_entry ? [true] : []),
+        ])).digest("hex");
+      }
       needsCustomQuote = !server;
-      if (!invite && !needsCustomQuote && !parsed.data.phone?.trim()) {
+      if (!emailEntry && !needsCustomQuote && !parsed.data.phone?.trim()) {
         return json(400, { ok: false, errors: { phone: "Enter a 10-digit US phone number." } });
       }
       if (needsCustomQuote && parsed.data.sms_consent) {
@@ -926,7 +1030,7 @@ export default async function handler(req: Req, res: Res) {
       const priceChanged = reviewed !== undefined && (!server || Math.round(server.first_total * 100) !== reviewed);
       const priceConflict = () => json(409, { ok: false, errors: { price: "Your price has changed. Refresh this page and review your total before sending your request." } });
       if (priceChanged && !dbConfigured()) return priceConflict();
-      let tokenPrice = (price ?? "").trim() || undefined;
+      let tokenPrice = standalonePromo ? String(server?.first_total) : (price ?? "").trim() || undefined;
       let tokenRecurring: string | undefined;
       if (server) {
         const browserPriceNum = tokenPrice ? parseFloat(tokenPrice.replace(/[^0-9.]/g, "")) : NaN;
@@ -962,9 +1066,9 @@ export default async function handler(req: Req, res: Res) {
         service: (service ?? "").trim() || undefined,
         date: (date ?? "").trim() || undefined,
         // A second visit is independent, but retries of that same intent share an ID.
-        bid: invite ? bidFromRequestId("invite:" + invite.id) : parsed.data.request_id
+        bid: promoBid ?? (invite ? bidFromRequestId("invite:" + invite.id) : parsed.data.request_id
           ? bidFromRequestId(forceNewBooking ? `second:${parsed.data.request_id}` : parsed.data.request_id)
-          : undefined,
+          : undefined),
       });
       bookingToken = signed.token;
       bookingId = signed.bid;
@@ -1007,6 +1111,11 @@ export default async function handler(req: Req, res: Res) {
             : String(Math.max(0, Math.floor(parseFloat(bathrooms ?? "") - (parseFloat(parsed.data.half_baths ?? "") || 0) / 2)));
           const rooms = buildWorkRooms({ bedrooms, fullBaths: fullBathsForRooms, halfBaths: parsed.data.half_baths, extraZones: invite ? undefined : extra_zones, deep: server?.first_service === "deep", addons: parsed.data.addons });
           if (invite) addAgreedRooms(rooms, invite);
+          else if (agreed.length) addAgreedRooms(rooms, {
+            basement: agreed.includes("basement"), laundry: agreed.includes("laundry"),
+            garage: agreed.includes("garage"), windows: d.addons?.interiorWindows ?? 0,
+            ...(agreed.includes("all_windows") ? { all_windows: true as const } : {}),
+          }, agreed.includes("details"));
           // M6/N-upsert: insert-only, never merge. A retried or
           // concurrent submission reproduces the same booking id by
           // design — it must never regress a visit that has already
@@ -1056,7 +1165,7 @@ export default async function handler(req: Req, res: Res) {
                 logErr("dedup_read", "could not check for an existing identical booking");
                 return json(503, { ok: false, error: "booking_save_failed" });
               }
-              const duplicateRow = dupCheck.rows.find((row) => isNaturalDuplicate(naturalKey, row));
+              const duplicateRow = await findDuplicateVisit(naturalKey, dupCheck.rows, promoOriginal, !!invite);
               if (duplicateRow && duplicateRow.booking_id) {
                 return json(200, await duplicateBody(duplicateRow));
               }
@@ -1080,7 +1189,8 @@ export default async function handler(req: Req, res: Res) {
               // stored in the row, Stripe metadata, or email.
               access_notes: null,
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
-              checklist: { rooms, free_cancellation: true, ...(invite ? {email_only:true} : {}), ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
+              checklist: { rooms, free_cancellation: true, ...(emailEntry ? {email_only:true} : {}),
+                ...(promoReceipt ? { promo_receipt: promoReceipt } : {}), ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
               is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
                 process.env.QUO_SMS_MODE === "pilot" && /^(sk|rk)_test_/.test(signingSecret)),
@@ -1098,6 +1208,9 @@ export default async function handler(req: Req, res: Res) {
               visitRow = reread[0] ?? null;
             }
           }
+          if (promoReceipt && visitRow && (visitRow.checklist?.promo_receipt !== promoReceipt ||
+              visitRow.amount_cents !== naturalKey.amountCents || visitRow.status === "cancelled" ||
+              visitRow.client_email?.trim().toLowerCase() !== naturalKey.email)) return alreadyUsed();
           // Reconcile an unprocessed row again on retry. A failed cleanup must
           // never turn the second row into an accepted visit on the next call.
           if (!forceNewBooking && visitRow?.created_at && (createdByThisCall || visitRow.status === "requested")) {
@@ -1113,10 +1226,10 @@ export default async function handler(req: Req, res: Res) {
               address: (visitRow.address ?? "").trim().toLowerCase(),
               window: visitRow.window ?? "", amountCents: visitRow.amount_cents,
             };
-            const earlier = recheck.rows.find((row) =>
-              row.booking_id !== bookingId && isNaturalDuplicate(savedKey, row, Date.parse(mineCreatedAt))
-              && ((row.created_at ?? "") < mineCreatedAt
+            const candidates = recheck.rows.filter((row) =>
+              row.booking_id !== bookingId && ((row.created_at ?? "") < mineCreatedAt
                 || (row.created_at === mineCreatedAt && row.booking_id < (bookingId ?? ""))));
+            const earlier = await findDuplicateVisit(savedKey, candidates, promoOriginal, !!invite, Date.parse(mineCreatedAt));
             if (earlier) {
               // A previously accepted booking must never be removed on a retry.
               const history = createdByThisCall ? null : await dbSelectStrict<{ id: string }>(
@@ -1175,6 +1288,9 @@ export default async function handler(req: Req, res: Res) {
                 first_service: server ? server.first_service : null,
                 ...(parsed.data.terms_version ? { terms_version: parsed.data.terms_version } : {}),
                 ...(invite ? { email_only:true, quoted_cents:invite.amount_cents, discount_cents:invite.amount_cents - (invite.promo_amount_cents ?? invite.amount_cents) } : {}),
+                ...(d.email_entry ? { email_only: true } : {}),
+                ...(agreed.length ? { agreed_extras: agreed } : {}),
+                ...(promoOriginal ? { quoted_cents: promoOriginal, discount_cents: promoOriginal - (visitRow.amount_cents ?? 0) } : {}),
                 first_total: server ? server.first_total : null,
                 recurring_total: server ? server.recurring_total : null,
               });
@@ -1260,7 +1376,7 @@ export default async function handler(req: Req, res: Res) {
           ${time ? row("Preferred Time", escapeHtml(time)) : ""}
           ${message ? row("Notes from client", escapeHtml(message).replace(/\n/g, "<br>")) : ""}
 ${isQuote ? row("Test price mode (reduced)", testScale || cutScale ? "YES" : "NO") : ""}
-${isQuote && extra_zones ? row("Extra areas to clean", escapeHtml(extra_zones)) : ""}
+${isQuote && ownerScope ? row("Extra areas to clean", escapeHtml(ownerScope)) : ""}
 ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reasons || "check scope")}. Agree the scope (and any price change) with the client BEFORE confirming the visit.`) : ""}
           ${Object.entries(parsed.data.attribution || {}).map(([key, value]) => value ? row(key, escapeHtml(value)) : "").join("")}
         </table>
@@ -1298,7 +1414,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         zip && !address?.includes(zip) ? zip : null].filter(Boolean).join(", "),
       amountCents: serverFirst && Number.isFinite(Number(serverFirst)) ? Math.round(Number(serverFirst) * 100) : null,
       bookingId, isTest: testScale, reducedPrice: testScale || cutScale, scopeReview: scope_review, scopeReasons: scope_reasons,
-      needsCustomQuote, extraZones: extra_zones, attribution: parsed.data.attribution,
+      needsCustomQuote, extraZones: ownerScope || undefined, attribution: parsed.data.attribution,
     }) : null;
     let ownerEmailSent = false;
     {
@@ -1440,8 +1556,12 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
           date && `Requested date: ${emailDate(date)}`,
           time && `Arrival preference: ${emailArrivalWindow(time)}`,
           `Service: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}`,
+          promoOriginal && `Promo applied. Original first visit: ${fmtUsd(String(promoOriginal / 100))}. Your first visit: ${priceDisplay}.`,
           invite?.promo_amount_cents && `Original quote: ${fmtUsd(String(invite.amount_cents / 100))}. Promo discount: ${fmtUsd(String((invite.amount_cents - invite.promo_amount_cents) / 100))}.`,
-          invite ? `Total for this one-time cleaning: ${priceDisplay}. We’ll arrange entry by email.` :
+          agreedWork && `Agreed extras: ${agreedWork}.`,
+          agreedWork && d.addons?.pets && "Extra pet-hair cleanup included.",
+          agreedWork && d.addons?.interiorWindows && `Interior windows: ${d.addons.interiorWindows}.`,
+          emailEntry ? `Total for this one-time cleaning: ${priceDisplay}. We’ll arrange entry by email.` :
           hasPrice && `Quoted price: ${priceDisplay}${sameVisitPrice ? " per visit" : " for the first visit"}${recurringDisplay}.`,
           !needsCustomQuote && !hasPrice && "We’ll confirm your price before booking.",
         ].filter(Boolean).join("\n");
@@ -1507,6 +1627,8 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
       customerEmailSent,
       ownerEmailSent,
       ...(isQuote ? { created: createdByThisCall } : {}),
+      ...(isQuote && (testScale || cutScale || /^(sk|rk)_test_/.test(process.env["STRIPE_SECRET_KEY"] ?? ""))
+        ? { test_traffic: true } : {}),
       ...(serverFirst ? { server_first: serverFirst } : {}),
       ...(serverRecurring ? { server_recurring: serverRecurring } : {}),
       ...(needsCustomQuote ? { needs_custom_quote: true } : {}),

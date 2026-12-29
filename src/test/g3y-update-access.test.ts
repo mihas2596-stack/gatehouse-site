@@ -153,21 +153,32 @@ const post = (body: Record<string, unknown>) => ({
 });
 
 describe("M12: update_access validates before writing, checks the row write", () => {
-  it("happy path: zones go to Stripe AND the row, notes go to gh_visit_access", async () => {
+  it("rejects a lockbox code in notes before any Stripe or database write", async () => {
     const r = res();
     await visitHandler(post({ action: "update_access", notes: "Lockbox 1234", no_photo_zones: "Office" }) as never, r as never);
+    expect(r.code).toBe(400);
+    expect(r.body.error).toBe("secret_in_note");
+    expect(storeMeta["gh_no_photo_zones"]).toBeUndefined();
+    expect(row["no_photo_zones"]).toBeNull();
+    expect(accessRows).toHaveLength(0);
+    expect(JSON.stringify(r.body)).not.toContain("1234");
+  });
+
+  it("happy path: zones go to Stripe AND the row, notes go to gh_visit_access", async () => {
+    const r = res();
+    await visitHandler(post({ action: "update_access", notes: "Park by the driveway", no_photo_zones: "Office" }) as never, r as never);
     expect(r.code).toBe(200);
     expect(storeMeta["gh_no_photo_zones"]).toBe("Office");
     expect(row["no_photo_zones"]).toBe("Office");
     expect(storeMeta["gh_access_notes"]).toBeUndefined();
-    const note = accessRows.find((a) => a["entry_note"] === "Lockbox 1234");
+    const note = accessRows.find((a) => a["entry_note"] === "Park by the driveway");
     expect(note).toBeTruthy();
   });
 
   it("entry closed: notes+zones is rejected BEFORE any write — no leaked zones", async () => {
     setupRow(true); // report sent -> entry closed
     const r = res();
-    await visitHandler(post({ action: "update_access", notes: "Lockbox 1234", no_photo_zones: "Office" }) as never, r as never);
+    await visitHandler(post({ action: "update_access", notes: "Park by the driveway", no_photo_zones: "Office" }) as never, r as never);
     expect(r.code).toBe(409);
     expect(r.body["error"]).toBe("entry_not_available");
     expect(storeMeta["gh_no_photo_zones"]).toBeUndefined();
@@ -187,7 +198,7 @@ describe("M12: update_access validates before writing, checks the row write", ()
   it("a failed row write fails visibly with 502 and leaves the row unchanged", async () => {
     patchVisitsFail = true;
     const r = res();
-    await visitHandler(post({ action: "update_access", notes: "Lockbox 1234", no_photo_zones: "Office" }) as never, r as never);
+    await visitHandler(post({ action: "update_access", notes: "Park by the driveway", no_photo_zones: "Office" }) as never, r as never);
     expect(r.code).toBe(502);
     expect(r.body["error"]).toBe("db_error");
     expect(row["no_photo_zones"]).toBeNull();

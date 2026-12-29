@@ -39,7 +39,7 @@ it("completes an unpriced request without fetching a payment status or restoring
   expect(events).not.toContainEqual(expect.objectContaining({ event: "gh_lead_submit" }));
   expect(await screen.findByRole("heading", { name: "Custom quote requested" })).toBeInTheDocument();
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(events.filter(event => event.event === "gh_lead_submit")).toHaveLength(1);
+  expect(events.filter(event => event.event === "gh_lead_submit")).toEqual([expect.objectContaining({ form_type: "custom_quote" })]);
   expect(screen.queryByRole("button", { name: /Stripe/ })).toBeNull();
 });
 
@@ -73,5 +73,14 @@ it("brings a server-rejected date back onto the editable page", async () => {
   await waitFor(() => expect(screen.getByLabelText("Preferred date *")).toHaveAttribute("aria-invalid", "true"));
   expect(screen.getByLabelText("Preferred date *")).toHaveFocus();
   expect(screen.getByLabelText("Preferred date *")).toHaveAccessibleDescription(/Please choose a later date/);
+  expect(events).not.toContainEqual(expect.objectContaining({ event: "gh_lead_submit" }));
+});
+
+it("does not count a server-classified test request even with an unmarked public URL", async () => {
+  const events: Record<string, unknown>[] = [];
+  vi.stubGlobal("Termly", { getConsentState: () => ({ analytics: true }) });
+  vi.stubGlobal("dataLayer", events);
+  request(6, { ok: true, created: true, needs_custom_quote: true, test_traffic: true });
+  expect(await screen.findByRole("heading", { name: "Custom quote requested" })).toBeVisible();
   expect(events).not.toContainEqual(expect.objectContaining({ event: "gh_lead_submit" }));
 });

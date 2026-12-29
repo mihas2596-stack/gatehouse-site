@@ -15,9 +15,12 @@ export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_
 export type Checklist = {
   partner_done?: string;
   partner_note?: string;
+  team_note?: string; // Explicit customer instructions, never copied from Home entry.
+  team_note_version?: string;
   team_revisions?: { lead?: string; partner?: string };
   email_only?: boolean;
   email_access?: string;
+  email_access_source?: "owner" | "client" | "phone";
   visit_priority?: VisitPriority;
   priority_reviewed?: boolean;
   rooms: ChecklistRoom[];
@@ -63,12 +66,10 @@ export function allRoomsSkipped(rooms?: ChecklistRoom[] | null): boolean {
   return Array.isArray(rooms) && rooms.length > 0 && rooms.every(r => r.result === "skipped");
 }
 
-// The cleaner marks results per room. Use server-owned scope labels, not a
-// guess about which item the free-text note describes.
+// Every unfinished room needs a price/scope decision before first publication.
+// A client-requested skip explains the reason, not consent to the full price.
 export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[] {
-  return (Array.isArray(rooms) ? rooms : []).filter(r => (r.result === "partial" || r.result === "skipped") &&
-    (["Additional agreed work", "Garage", "Finished basement", "Laundry room"].includes(r.name) || (r.items ?? []).some(it =>
-      /^Inside (oven|fridge|cabinets)\b/i.test(it.label))));
+  return (Array.isArray(rooms) ? rooms : []).filter(r => r.result === "partial" || r.result === "skipped");
 }
 
 export function reportSubmitted(row?: { report_status?: string | null; status?: string | null } | null): boolean {

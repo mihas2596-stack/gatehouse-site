@@ -1,3 +1,4 @@
+import { deepAreas } from "../src/config/deepAreas.js";
 // One explicit work scope for new visits. Labels match the public inclusion list.
 export type WorkRoom = { name: string; items: { label: string; done: boolean }[] };
 export function buildWorkRooms(options: {
@@ -39,7 +40,10 @@ export function buildWorkRooms(options: {
   // B7: a one-letter zone is never a real room — drop it instead of
   // creating a room the cleaner can never finish (cf. booking 7898b53d,
   // where "Home off…" became single-letter rooms).
-  for (const zone of (options.extraZones ?? "").split(",").map((s) => s.trim()).filter((s) => s.length >= 2).slice(0, 8)) rooms.push(room(zone.slice(0, 60), living));
+  for (const zone of (options.extraZones ?? "").split(",").map((s) => s.trim()).filter((s) => s.length >= 2).slice(0, 8)) {
+    const area = Object.values(deepAreas).find(a => a.name.toLowerCase() === zone.toLowerCase());
+    rooms.push(room(zone.slice(0, 60), area?.tasks ?? living));
+  }
   const extra: string[] = [];
   if ((options.addons?.interiorWindows ?? 0) > 0) extra.push(`Interior windows cleaned — ${Math.min(40, Math.floor(options.addons!.interiorWindows!))} windows`);
   if (options.addons?.pets) extra.push("Extra pet-hair work completed (pet waste is not included)");

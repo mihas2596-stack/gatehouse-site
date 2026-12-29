@@ -45,7 +45,7 @@ describe("checkout when analytics is unavailable", () => {
     vi.stubGlobal("fetch", fetchStatus);
     render(
       <HelmetProvider>
-        <MemoryRouter initialEntries={["/save-card?saved=1&session_id=fixture&bt=fixture-booking"]}>
+        <MemoryRouter initialEntries={["/save-card?saved=1&session_id=cs_live_fixture&bt=fixture-booking"]}>
           <SaveCard />
         </MemoryRouter>
       </HelmetProvider>,

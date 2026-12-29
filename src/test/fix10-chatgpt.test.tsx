@@ -13,7 +13,7 @@ vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("@/lib/measurement", () => ({ campaignAttribution: () => ({}), trackFunnel: () => true }));
 
 const CANONICAL =
-  "See your photo report before payment. Approve to pay, or report an issue. You have 24 hours to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.";
+  "You have 24 hours after we send your photo report to review it. Approve to pay, or report a problem to stop automatic payment for that visit. If you do neither, we’ll charge your card at the next scheduled billing time after that window.";
 
 describe("fix10 — ChatGPT spec, item 1: canonical payment sentence", () => {
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); });

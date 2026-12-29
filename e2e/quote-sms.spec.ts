@@ -17,6 +17,11 @@ test.beforeEach(async ({ context, page, baseURL }) => {
   await page.getByLabel(/ZIP code/).fill("30518");
   await page.getByRole("button", { name: "Choose a date" }).click();
   const sms = page.locator("#b-sms");
+  const options = page.getByRole("button", {name:/Text updates.*Off/});
+  await expect(options).toHaveAttribute("aria-expanded", "false");
+  await expect(sms).not.toBeChecked();
+  await expect(sms).toBeHidden();
+  await options.click();
   await expect(sms).toBeVisible();
   await expect(sms).not.toBeChecked();
   await expect(sms).toHaveJSProperty("required", false);
@@ -71,6 +76,12 @@ test("optional service texts and policy links precede the final summary and Send
     await expect(sms).not.toBeChecked();
   }
   await sms.check();
+  const toggle = form.getByRole("button",{name:/Text updates.*On/});
+  await toggle.click();
+  await expect(sms).toBeHidden();
+  await expect(toggle).toHaveAttribute("aria-expanded","false");
+  await toggle.click();
+  await expect(sms).toBeChecked();
   await expect(terms).not.toBeChecked();
   await phone.fill("7705550101");
   await expect(sms).not.toBeChecked();
@@ -124,6 +135,11 @@ test("custom quotes never offer SMS or retain a hidden opt-in", async ({ page })
   await back.click();
   await page.getByLabel("Bedrooms").selectOption("3");
   await page.getByRole("button", { name: "Choose a date" }).click();
+  const options = page.getByRole("button", {name:/Text updates.*Off/});
+  await expect(options).toHaveAttribute("aria-expanded", "false");
+  await expect(sms).not.toBeChecked();
+  await expect(sms).toBeHidden();
+  await options.click();
   await expect(sms).toBeVisible();
   await expect(sms).not.toBeChecked();
 });

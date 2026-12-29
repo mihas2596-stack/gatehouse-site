@@ -21,6 +21,15 @@
         initialGatehouseInvite = location.hash.slice(8);
         history.replaceState(history.state, "", location.pathname + "#invite");
       }
+      // Only the live public site loads measurement. Exclude private links,
+      // owner pricing tests and QA pages before any tag can read the URL.
+      window.ghMeasurementOff = !["www.gatehousehomecleaning.com", "gatehousehomecleaning.com"].includes(location.hostname)
+        || location.hash.startsWith("#invite")
+        || ["tp","bt","ct","session_id","gh_test"].some(key => new URLSearchParams(location.search).has(key));
+      try {
+        if (/[?&](?:tp|gh_test)(?:[=&]|$)/.test(location.search)) sessionStorage.setItem("gh_qa_tab", "1");
+        if (sessionStorage.getItem("gh_qa_tab")) window.ghMeasurementOff = true;
+      } catch (_) { /* current URL exclusions still apply */ }
       function onTermlyLoaded() {
         function changed() { document.dispatchEvent(new Event("gh-consent")); }
         Termly.on("initialized", changed);
@@ -31,16 +40,26 @@
     <!-- Google Tag Manager (deferred until idle/interaction to reduce TBT) -->
     <script>
       (function(){
-        if (location.hash === "#invite" || location.hash.startsWith("#invite=")) return;
+        if (window.ghMeasurementOff) return;
+        window.dataLayer = window.dataLayer || [];
+        window.gtag = window.gtag || function(){window.dataLayer.push(arguments);};
         var loaded=false;
         function loadGTM(){
-          if(loaded)return;loaded=true;
+          if (loaded || window.ghMeasurementOff) return;
+          try {
+            if (window.Termly?.getConsentState?.()?.analytics !== true) return;
+          } catch (_) { return; }
+          loaded = true;
+          if (/^https:\/\/(?:[a-z0-9-]+\.)*stripe\.com(?:\/|$)/i.test(document.referrer)) {
+            window.gtag("set", {ignore_referrer: true, page_referrer: ""});
+          }
           (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
           new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
           j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
           'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
           })(window,document,'script','dataLayer','GTM-5CRF8657');
         }
+        document.addEventListener("gh-consent", loadGTM);
         if(document.readyState==='complete')setTimeout(loadGTM,3000);
         else window.addEventListener('load',function(){setTimeout(loadGTM,3000);});
         ['mousemove','touchstart','scroll','keydown'].forEach(function(e){
@@ -68,7 +87,7 @@
     <meta name="theme-color" content="#D4855A">
     <meta name="apple-mobile-web-app-title" content="Gatehouse Home Cleaning">
     <title>Every-Other-Week House Cleaning in North Atlanta | Gatehouse</title>
-    <meta name="description" content="Every-other-week house cleaning in Sugar Hill, Suwanee, Buford, Duluth, Johns Creek, Alpharetta and Roswell. See your price online. You approve the clean before we charge your card.">
+    <meta name="description" content="Every-other-week house cleaning in Sugar Hill, Suwanee, Buford, Duluth, Johns Creek, Alpharetta and Roswell. See your price online. Review your photo report for 24 hours after we send it.">
     
     
     <meta property="og:type" content="website" />
@@ -95,11 +114,6 @@
   </head>
 
   <body>
-    <!-- production-measurement:start -->
-    <!-- Google Tag Manager (noscript) -->
-    <noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-5CRF8657"
-    height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
-    <!-- production-measurement:end -->
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

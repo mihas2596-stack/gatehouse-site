@@ -204,7 +204,7 @@ describe("two cleaners with email-only entry", () => {
     const ownRoom = second ? "Garage" : "Kitchen";
     return {
       ...view(), email_only: true,
-      team: { role, teammate: second ? "Alex" : "Bailey", partner_done: false, completed: 0, total: 2,
+      team: { role, your_name: second ? "Bailey" : "Alex", teammate: second ? "Alex" : "Bailey", partner_done: false, completed: 0, total: 2,
         own_rooms: [ownRoom], other_rooms: [second ? "Kitchen" : "Garage"] },
       visit: { ...view().visit, date: today, entry_choice: second ? null : { method: "arrange_before", detail: "door_code" } },
       checklist: { free_cancellation: true, rooms: [{ name: ownRoom, result: "complete", items: [{ label: "Surfaces wiped", done: true }] }] },
@@ -220,12 +220,16 @@ describe("two cleaners with email-only entry", () => {
     expect(await screen.findByText(/Do not travel yet/)).toBeVisible();
     expect(container).toHaveTextContent("7–11 AM ET");
     expect(container).toHaveTextContent("Your rooms · " + active.team.own_rooms[0]);
+    expect(container).toHaveTextContent(role === "lead" ? "Lead cleaner · Alex" : "Second cleaner · Bailey");
     expect(container).not.toHaveTextContent(active.team.other_rooms[0]);
     expect(container).not.toHaveTextContent(active.visit.address);
     expect(screen.queryByRole("button", { name: "Start cleaning" })).toBeNull();
-    mock.mockResolvedValue({ ok: true, json: async () => active });
+    mock.mockResolvedValue({ ok: true, json: async () => ({ ...active, visit: { ...active.visit, team_note: "Clean upstairs last." } }) });
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("Preview rooms and tasks")).toBeVisible();
+    expect(screen.getByText(/Clean upstairs last/)).toBeVisible();
+    expect(screen.getByText(/Match each bedroom/)).toBeVisible();
+    expect(screen.getByText("Room assignments").closest("details")).toHaveAttribute("open");
     expect(container).not.toHaveTextContent(/contact the client|with the client before/i);
     expect(screen.queryByRole("button", { name: "Start cleaning" }) !== null).toBe(role === "lead");
     mock.mockResolvedValue({ ok: true, json: async () => ({ ...active, checklist: { ...active.checklist, started_at: today } }) });
@@ -244,10 +248,71 @@ describe("two cleaners with email-only entry", () => {
     open();
     expect(await screen.findByRole("button", { name: "Waiting for teammate" })).toBeDisabled();
     expect(screen.queryByLabelText(/I locked up/)).toBeNull();
-    mock.mockResolvedValue({ ok: true, json: async () => ({ ...working, team: { ...working.team, partner_done: true, review_required: true } }) });
+    mock.mockResolvedValue({ ok: true, json: async () => ({ ...working, team: { ...working.team, partner_done: true, review_required: true, unfinished_rooms: ["Bathroom 2"] } }) });
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     fireEvent.click(await screen.findByLabelText(/I locked up/));
     expect(screen.getByRole("button", { name: "Send to Gatehouse for review" })).toBeEnabled();
     expect(screen.queryByText(/Ready to send/)).toBeNull();
+    expect(screen.getByText(/unfinished work in Bathroom 2/)).toBeVisible();
+    expect(screen.queryByText(/Your teammate finished their rooms/)).toBeNull();
+  });
+
+  it("hides the lead’s code on a failed refresh and requires a new current snapshot to start", async () => {
+    const lead = snapshot("lead");
+    const code = "fixture-home-code";
+    const active = { ...lead, entry_requires_code: true, entry_ready: true, entry_authorized: true,
+      entry_valid_until: Date.now() + 45_000, client_confirmed_entry: true,
+      visit: { ...lead.visit, entry: { method: "arrange", secret: code } } };
+    const mock = vi.fn().mockResolvedValue({ json: async () => active });
+    vi.stubGlobal("fetch", mock);
+    const { container } = open();
+    const start = await screen.findByRole("button", { name: "Start cleaning" });
+    expect(start).toBeEnabled();
+    expect(container).toHaveTextContent("The client confirmed entry for today.");
+    expect(container.textContent!.includes(code)).toBe(true);
+    mock.mockRejectedValueOnce(new Error("Offline"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await screen.findByText(/couldn't refresh all visit details/);
+    expect(start).toBeDisabled();
+    expect(container.textContent!.includes(code)).toBe(false);
+    expect(container).not.toHaveTextContent("The client confirmed entry for today.");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(container.textContent!.includes(code)).toBe(true);
+  });
+
+  it("discards a delayed authorized response after newer instructions revoke access", async () => {
+    const lead = snapshot("lead");
+    const code = "fixture-old-code";
+    const active = { ...lead, entry_authorized: true, entry_valid_until: Date.now() + 45_000,
+      visit: { ...lead.visit, entry: { method: "arrange", secret: code } } };
+    const mock = vi.fn().mockResolvedValue({ json: async () => active });
+    vi.stubGlobal("fetch", mock);
+    const { container } = open();
+    await screen.findByRole("button", { name: "Start cleaning" });
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    mock.mockResolvedValueOnce({ json: async () => { await delayed; return active; } })
+      .mockResolvedValue({ json: async () => ({ ...lead, email_pending: true, editable: false }) });
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    fireEvent.click(refresh);
+    fireEvent.click(refresh);
+    await screen.findByText("Wait for Gatehouse");
+    await act(async () => { release(); await delayed; });
+    expect(container.textContent!.includes(code)).toBe(false);
+    expect(screen.queryByRole("button", { name: "Start cleaning" })).toBeNull();
+  });
+
+  it("keeps work open after a mid-visit access change, while hiding the revoked code", async () => {
+    const lead = snapshot("lead");
+    const code = "fixture-revoked-code";
+    const working = { ...lead, entry_changed_after_start: true, entry_authorized: false,
+      visit: { ...lead.visit, entry: { method: "arrange", secret: code } },
+      checklist: { ...lead.checklist, started_at: today } };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ json: async () => working }));
+    const { container } = open();
+    await screen.findByText(/The entry instructions changed/);
+    expect(container.textContent!.includes(code)).toBe(false);
+    expect(screen.getByRole("radio", { name: "Complete" })).toBeEnabled();
   });
 });

@@ -5,7 +5,7 @@ import SEO from "@/components/SEO";
 import { Button } from "@/components/ui/button";
 import { ArrowDownRight, Images } from "lucide-react";
 import ReportShowcase from "@/components/ReportShowcase";
-import AskNick from "@/components/AskNick";
+import AskNick, { OwnerContactLinks } from "@/components/AskNick";
 import ownerPortrait from "@/assets/nik-founder.jpeg";
 import heroImage from "@/assets/hero-kitchen.webp";
 
@@ -17,17 +17,17 @@ const howItWorks = [
   {
     n: "01",
     title: "See your price",
-    text: "Enter your ZIP code, bedroom count and number of full bathrooms.",
+    text: "Enter your ZIP code and room counts. For 6+ bedrooms or 6+ full baths, we’ll email you a custom quote.",
   },
   {
     n: "02",
     title: "Request a date",
-    text: "We’ll email you to confirm your date, arrival window and who’s coming.",
+    text: "Choose a date and save a card with Stripe. Your visit is pending until we confirm your date, arrival window and cleaner by email.",
   },
   {
     n: "03",
     title: "Check the results",
-    text: "Get a private photo report and checklist after the visit. Approve to pay or tell us what we missed.",
+    text: "Get a private photo report and checklist after the visit. Review each room and tell us if we missed anything.",
   },
 ];
 
@@ -97,11 +97,11 @@ const Index = () => {
           <p className="mx-auto mt-3 max-w-md text-balance text-lg leading-relaxed text-foreground md:mx-0 md:mt-5">
             One-time, recurring, and deep cleaning. Review your private photo report room by room.
           </p>
-          <div className="mt-4 flex flex-col items-center md:mt-6 md:items-start xl:flex-row xl:flex-wrap xl:items-center xl:gap-x-2">
+          <div className="mt-4 flex flex-col items-center md:mt-6 md:items-start">
             <Button asChild variant="hero" size="lg" className="min-h-12 w-full rounded-full px-8 md:w-auto">
-              <Link to="/quote" data-main-cta>See My Price</Link>
+              <Link to="/quote" data-main-cta aria-describedby="price-hint">See My Price</Link>
             </Button>
-            <p className="mt-2 w-full text-sm text-muted-foreground xl:order-last">No email or card needed to see your price.</p>
+            <p id="price-hint" className="mt-2 w-full text-sm text-muted-foreground">No email or card needed to get started.</p>
             <AskNick />
           </div>
         </div>
@@ -164,9 +164,7 @@ const Index = () => {
             <h3 id="when-you-pay-heading" className="font-heading !text-[1.625rem] font-bold leading-tight text-sage-foreground sm:!text-[1.875rem] lg:!text-[2rem]">When you pay</h3>
             <p className="mt-3 text-base leading-normal text-sage-foreground lg:text-lg"><strong>Save your card at booking — you pay $0 today.</strong></p>
             <p className="mt-3 max-w-[60ch] text-base leading-normal text-foreground lg:text-lg">
-              See your photo report before payment. Approve to pay, or report an issue.{" "}
-              <br />
-              You have <strong>24 hours</strong> to review your report after we send it. If you haven't approved it or reported an issue, we'll charge your card at the next scheduled billing time after that window.
+              You have <strong>24 hours</strong> after we send your photo report to review it. Approve to pay, or report a problem to stop automatic payment for that visit. If you do neither, we’ll charge your card at the next scheduled billing time after that window.
             </p>
             <Link to="/faq#reclean" className="mt-1 inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">How free re-cleans work</Link>
           </section>
@@ -178,26 +176,26 @@ const Index = () => {
       </div>
     </section>
 
-    <section aria-labelledby="meet-nick" className="hidden border-b border-border/60 bg-card xl:block">
-      <div className="container mx-auto grid max-w-5xl grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 py-5 sm:gap-x-6 sm:py-6">
+    <section aria-labelledby="meet-nick" className="hidden border-b border-border/60 bg-card nav:block">
+      <div className="container mx-auto grid max-w-5xl grid-cols-[auto_minmax(0,1fr)_20rem] items-center gap-6 py-6">
         <img
           src={ownerPortrait}
           alt="Nick, owner of Gatehouse Home Cleaning"
           width={96}
           height={96}
           loading="lazy"
-          className="h-16 w-16 rounded-full object-cover object-top ring-1 ring-border sm:row-span-3 sm:h-24 sm:w-24"
+          className="size-24 rounded-full object-cover object-top ring-1 ring-border"
         />
-        <h2 id="meet-nick" className="font-heading text-2xl font-bold leading-tight text-sage-foreground sm:text-3xl">
-          Hi, I’m Nick<span className="mt-0.5 block font-body text-base font-medium text-muted-foreground">Owner of Gatehouse</span>
-        </h2>
-        <p className="col-span-2 max-w-[62ch] text-base text-foreground sm:col-span-1 lg:text-lg">
-          I coordinate your visit with your cleaner. If you have a question or something was missed, you can reach me directly.
-        </p>
-        <div className="col-span-2 flex flex-wrap gap-x-6 sm:col-span-1">
-          <a href="mailto:hello@gatehousehomecleaning.com" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">Email Nick</a>
+        <div>
+          <h2 id="meet-nick" className="font-heading text-3xl font-bold leading-tight text-sage-foreground">
+            Hi, I’m Nick<span className="mt-0.5 block font-body text-base font-medium text-muted-foreground">Owner of Gatehouse</span>
+          </h2>
+          <p className="mt-2 text-base text-foreground">
+            I coordinate your visit with your cleaner. If you have any questions, text or email me directly.
+          </p>
           <Link to="/about" className="inline-flex min-h-11 items-center font-semibold text-primary underline underline-offset-4">About Gatehouse</Link>
         </div>
+        <OwnerContactLinks />
       </div>
     </section>
 

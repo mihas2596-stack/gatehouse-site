@@ -1,3 +1,4 @@
+import { OwnerPromoCode } from "@/components/OwnerPromoCode";
 import { OwnerQuoteInvite, OwnerEmailAccess } from "@/components/OwnerQuoteInvite";
 import { partnerRoomNames } from "@/lib/teamRooms";
 import { priorityNames } from "../../api/_visit_priority";
@@ -10,7 +11,7 @@ import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, ro
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
-import { CalendarDays, Copy, Loader2, MapPin, RefreshCw } from "lucide-react";
+import { CalendarDays, Copy, Ellipsis, Loader2, MapPin, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -107,6 +108,8 @@ type Visit = {
   visit_confirmed?: boolean;
   cancel_fee_cents?: number;
   entry_agreed?: boolean;
+  entry_ready?: boolean; entry_authorized?: boolean; entry_status_stale?: boolean;
+  entry_confirmed_by?: string | null; entry_changed_after_start?: boolean;
   lockup_on?: string | null;
   reclean_date?: string | null;
   reclean_status?: string | null;
@@ -114,7 +117,7 @@ type Visit = {
   entry_detail?: string | null;
   entry_notes?: string | null;
   entry_choice?: { method: string | null; detail: string | null; notes: string | null } | null;
-  entry?: { method: string | null; note: string; has_secret: boolean; secret?: string | null; assigned_cleaner_id?: string | null; expires_at?: string | null; reminder_sent?: boolean } | null;
+  entry?: { method: string | null; note: string; has_secret: boolean; assigned_cleaner_id?: string | null; expires_at?: string | null; reminder_sent?: boolean } | null;
   proposed_date?: string;
   proposed_pending?: boolean;
   confirmation_email?: string | null;
@@ -203,7 +206,7 @@ function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = fa
             {partner && !candidates.some(c => c.id === partner) && <option disabled value={partner}>Choose another second cleaner</option>}
             {candidates.map(option)}
           </select>
-          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "You confirm entry by email. The first cleaner starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
+          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "Check today’s confirmation on the visit page. You confirm entry by email only if the client replies directly. The lead starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
           {partner && rooms.length > 0 && <RoomSplit preview rooms={rooms}
             lead={active.find(r => r.id === lead)?.name ?? "Lead cleaner"}
             partner={candidates.find(r => r.id === partner)?.name ?? "Second cleaner"} />}
@@ -332,6 +335,7 @@ const ISSUE_DECISION_LABEL: Record<string, string> = {
 function entryStatusText(v: Visit): string {
   const method = v.entry_choice?.method ?? v.entry_method ?? v.entry?.method ?? null;
   const detail = v.entry_choice?.detail ?? v.entry_detail ?? null;
+  if (!method && v.checklist?.email_only) return v.entry_authorized ? "Access confirmed for today" : "Awaiting access confirmation";
   if (!method) return "Not arranged yet";
   if (method === "decide_later") return "To be arranged — contact the client";
   if (method === "arrange_before" || method === "arrange") {
@@ -428,7 +432,7 @@ const EVENT_LABELS: Record<string, string> = {
 // Detail keys that must never render in Activity (defense in depth —
 // events should not carry them, but the panel never displays them).
 const HIDDEN_DETAIL_KEYS = /token|hash|secret|password|sealed|api[_-]?key/i;
-type OwnerFilter = "attention" | "upcoming" | "past" | "completed" | "cancelled" | "all";
+type OwnerFilter = "active" | "attention" | "upcoming" | "past" | "completed" | "cancelled" | "all";
 
 type OwnerDetail = { ok: boolean; error?: string; visit?: Visit; photos?: Photo[]; events?: GhEvent[] };
 
@@ -530,7 +534,8 @@ const Owner = () => {
   const nextOffsetRef = useRef<number | null>(null);
   const loadAllRef = useRef(false);
   useEffect(() => { nextOffsetRef.current = nextOffset; }, [nextOffset]);
-  const [filter, setFilter] = useState<OwnerFilter>("attention");
+  const [filter, setFilter] = useState<OwnerFilter>("active");
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [confirmDate, setConfirmDate] = useState("");
   const [windowTimes, setWindowTimes] = useState({ start: "", end: "" });
   const confirmWindow = confirmedWindowValue(windowTimes);
@@ -696,6 +701,7 @@ const Owner = () => {
   }, [rememberSession]);
 
   const clearSession = useCallback(() => {
+    setToolsOpen(false);
     try { localStorage.removeItem("gh_owner_session"); sessionStorage.removeItem("gh_owner_session"); sessionStorage.removeItem("gh_admin_token"); } catch { /* storage unavailable */ }
     tokenRef.current = "";
     selectedIdRef.current = null;
@@ -783,8 +789,15 @@ const Owner = () => {
         setSelected(j.visit);
         setPhotos(j.photos ?? []);
         setEvents(j.events ?? []);
+        return;
       }
-    } catch { /* silent: the Refresh button is still there */ }
+    } catch { /* Keep the selected order, but never rely on a cached permission. */ }
+    if (isCurrentVisit(visitId, visitEpoch) && read === detailReadRef.current) {
+      setSelected(current => current?.id === visitId && current.entry_authorized
+        ? { ...current, entry_authorized: false, entry_agreed: false, entry_status_stale: true,
+          dispatch: current.dispatch ? { ...current.dispatch, access: null } : current.dispatch }
+        : current);
+    }
   }, [token, headers, syncSchedule]);
 
   // Watch for incoming requests even on the empty queue. Detail
@@ -1676,10 +1689,16 @@ const Owner = () => {
     return action ? [{ visit, action }] : [];
   }).sort((a, b) => a.action.order - b.action.order
     || (a.action.order === 0 ? String(b.visit.issue_opened_at ?? "").localeCompare(String(a.visit.issue_opened_at ?? "")) : 0));
-  const isAttention = (v: Visit): boolean => Boolean(topQueueAction(v));
-  const showQueue = filter === "attention" && !searchQuery.trim();
+  const queuedIds = new Set(actionQueue.map(({ visit }) => visit.id));
+  const isAttention = (v: Visit): boolean => queuedIds.has(v.id);
+  // Keep unanswered issues in front even after payment. Each active
+  // visit appears once, either in the action queue or in the list below.
+  const showActive = filter === "active" && !searchQuery.trim();
+  const showQueue = showActive || (filter === "attention" && !searchQuery.trim());
+  const waitingVisits = listedVisits.filter(v => !isClosedVisit(v) && !isAttention(v));
   const filterCounts: Record<OwnerFilter, number> = {
-    attention: listedVisits.filter(isAttention).length,
+    active: actionQueue.length + waitingVisits.length,
+    attention: actionQueue.length,
     upcoming: listedVisits.filter((v) => !isClosedVisit(v) && !isPastUnfinishedVisit(v)).length,
     past: listedVisits.filter((v) => isPastUnfinishedVisit(v)).length,
     completed: listedVisits.filter((v) => v.status === "paid" || v.status === "refunded").length,
@@ -1687,6 +1706,7 @@ const Owner = () => {
     all: listedVisits.length,
   };
   const FILTERS: { key: OwnerFilter; label: string; empty: string }[] = [
+    { key: "active", label: "Active", empty: "No active visits." },
     { key: "attention", label: "Needs attention", empty: "Nothing needs attention right now." },
     { key: "upcoming", label: "Upcoming", empty: "No upcoming visits." },
     { key: "past", label: "Past dates to review", empty: "No unfinished visits with past dates." },
@@ -1694,7 +1714,7 @@ const Owner = () => {
     { key: "cancelled", label: "Cancelled", empty: "No cancelled visits." },
     { key: "all", label: "All visits", empty: "No visits yet." },
   ];
-  const quickFilter = (key: OwnerFilter) => key === "attention" || key === "upcoming" || key === "all";
+  const quickFilter = (key: OwnerFilter) => key === "active" || key === "attention" || key === "all";
   const searchActive = Boolean(searchQuery.trim());
   const filterButton = (f: typeof FILTERS[number]) => {
     const active = !searchActive && filter === f.key;
@@ -1711,7 +1731,7 @@ const Owner = () => {
       </button>
     );
   };
-  const filteredVisits = listedVisits.filter((v) => {
+  const filteredVisits = showActive ? waitingVisits : listedVisits.filter((v) => {
     if (searchQuery.trim()) {
       const q = searchQuery.trim().toLowerCase();
       // N9: search covers client name, email, phone, address, booking id,
@@ -1740,15 +1760,89 @@ const Owner = () => {
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
       <div className="mx-auto max-w-2xl px-4 pb-6 pt-3 [overflow-wrap:anywhere]">
-        {!selected && (
-        <div className="flex flex-wrap gap-2 items-center justify-between mb-4">
-          <h1 className="mr-auto font-heading text-3xl font-bold">Visits</h1>
-          <button type="button" className="min-h-11 px-2 text-sm underline" onClick={clearSession}>Sign out</button>
-          <Button variant="outline" size="sm" onClick={() => void loadList()}>
-            <RefreshCw className="w-4 h-4 mr-1" /> Refresh
-          </Button>
+        <div hidden={!!selected}>
+          <div className="mb-3 flex flex-wrap items-center gap-1 sm:gap-3">
+            <h1 className="mr-auto font-heading text-2xl font-bold sm:text-3xl">Visits</h1>
+            <OwnerPromoCode headers={headers} />
+            <Button variant="ghost" size="icon" aria-label="Owner tools" title="Owner tools"
+              className="size-11" aria-expanded={toolsOpen} aria-controls="owner-tools"
+              onClick={() => setToolsOpen(open => !open)}><Ellipsis /></Button>
+          </div>
+          <div id="owner-tools" hidden={!toolsOpen} className="mb-4 rounded-xl border border-border p-3">
+            <div className="mb-2 flex items-center justify-between">
+              <h2 className="font-semibold">Owner tools</h2>
+              <button type="button" className="min-h-11 px-2 text-sm underline" onClick={clearSession}>Sign out</button>
+            </div>
+            {!selected && <OwnerQuoteInvite headers={headers} />}
+            <details
+              className="mb-5 rounded-xl border border-border bg-card p-4"
+              onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !rosterLoaded) void loadRoster(); }}
+            >
+              <summary className="font-semibold cursor-pointer">Cleaners — directory</summary>
+              <p className="text-sm text-muted-foreground mt-2">
+                Only people you add here can be assigned to visits. Candidates from Indeed are added by hand
+                or by pasting their exported list below — there is no automatic sync.
+              </p>
+              {roster.length === 0 ? (
+                rosterLoaded ? (
+                  <p className="text-sm text-muted-foreground mt-2">No cleaners in the directory yet.</p>
+                ) : (
+                  <p className="text-sm text-muted-foreground mt-2">Loading cleaners…</p>
+                )
+              ) : (
+                <ul className="space-y-2 mt-3">
+                  {roster.map((c) => (
+                    <li key={c.id} className="rounded-lg border border-border p-3">
+                      {editRosterId === c.id ? (
+                        <div className="space-y-2">
+                          <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterName} onChange={(e) => setEditRosterName(e.target.value)} placeholder="Name" />
+                          <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhone} onChange={(e) => setEditRosterPhone(e.target.value)} placeholder="Phone — optional" />
+                          <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhoto} onChange={(e) => setEditRosterPhoto(e.target.value)} placeholder="Photo URL — optional (https://)" />
+                          <label className="flex items-center gap-2 text-sm">
+                            <input type="checkbox" checked={editRosterActive} onChange={(e) => setEditRosterActive(e.target.checked)} /> Active (assignable)
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <Button variant="hero" size="sm" onClick={() => void saveRosterEdit()}>Save</Button>
+                            <Button variant="outline" size="sm" onClick={() => setEditRosterId(null)}>Cancel</Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold">{c.name}</span>
+                          {c.phone && <span className="text-sm">{c.phone}</span>}
+                          <span className={`text-xs px-2 py-0.5 rounded ${c.active ? "bg-green-100 text-green-900" : "bg-muted text-muted-foreground"}`}>{c.active ? "Active" : "Inactive"}</span>
+                          <span className="ml-auto flex gap-2">
+                            <Button variant="outline" size="sm" onClick={() => { setEditRosterId(c.id); setEditRosterName(c.name); setEditRosterPhone(c.phone ?? ""); setEditRosterPhoto(c.photo_url ?? ""); setEditRosterActive(c.active); }}>Edit</Button>
+                            <Button variant="outline" size="sm" onClick={() => void toggleRosterActive(c)}>{c.active ? "Deactivate" : "Activate"}</Button>
+                          </span>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="space-y-2 mt-4">
+                <p className="text-sm font-medium">Add a cleaner</p>
+                <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Name" value={rosterName} onChange={(e) => setRosterName(e.target.value)} />
+                <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Phone — optional" value={rosterPhone} onChange={(e) => setRosterPhone(e.target.value)} />
+                <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Photo URL — optional (https://)" value={rosterPhoto} onChange={(e) => setRosterPhoto(e.target.value)} />
+                <Button variant="hero" size="sm" onClick={() => void addRosterCleaner()}>Add cleaner</Button>
+              </div>
+              <div className="space-y-2 mt-4">
+                <p className="text-sm font-medium">Import a list (Indeed export or spreadsheet)</p>
+                <p className="text-xs text-muted-foreground">One cleaner per line: name, phone, photo URL, active. A header row starting with “name” is skipped.</p>
+                <textarea rows={4} className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder={"Chenika Williams, 7705550100, https://…, yes\nTaylor Allen, 7705550101, , yes"} value={rosterCsv} onChange={(e) => setRosterCsv(e.target.value)} />
+                <Button variant="outline" size="sm" onClick={() => void importRosterCsv()}>Import list</Button>
+                {rosterCsvMsg && <p className="text-sm" role="status">{rosterCsvMsg}</p>}
+              </div>
+              {rosterMsg && <p className="text-sm mt-3" role="status">{rosterMsg}</p>}
+            </details>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {!selected?.checklist?.email_only && !selected?.cleaner_profile?.partner && <VisitGuide />}
+              <OwnerPasskey key={token} session={token} onSignIn={rememberSession} />
+            </div>
+          </div>
         </div>
-        )}
         {error && <p className="text-sm text-destructive mb-3" role="alert">{error}</p>}
         {smsUnavailable && <p role="status" className="mb-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh this page.</p>}
         {loading && visits.length > 0 && <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />}
@@ -1762,6 +1856,9 @@ const Owner = () => {
                 aria-expanded={filtersOpen} aria-controls="visit-filters" onClick={() => setFiltersOpen(open => !open)}>
                 Filters <span aria-hidden="true">{filtersOpen ? "−" : "+"}</span>
               </button>
+              <Button variant="outline" size="icon" aria-label="Refresh" title="Refresh" className="size-11 shrink-0" onClick={() => void loadList()}>
+                <RefreshCw className="size-4" />
+              </Button>
             </div>
             <div id="visit-filters" hidden={!filtersOpen} className="mb-3 rounded-xl border border-border bg-card p-2">
               {(!loading || visits.length > 0) && (
@@ -1775,7 +1872,7 @@ const Owner = () => {
             {loading && visits.length === 0 ? (
               <p className="text-sm text-muted-foreground mb-4" role="status">Loading visits…</p>
             ) : (
-              <div className="mb-3 grid grid-cols-[1.25fr_1fr_1fr] gap-1.5 sm:gap-2" role="group" aria-label="Filter visits">
+              <div className="mb-3 grid grid-cols-[1fr_1.35fr_1fr] gap-1.5 sm:gap-2" role="group" aria-label="Filter visits">
                 {FILTERS.filter(f => quickFilter(f.key)).map(filterButton)}
               </div>
             )}
@@ -1792,13 +1889,13 @@ const Owner = () => {
             )}
 
           {showQueue && (!loading || visits.length > 0) && (!error || visits.length > 0) && (
-            <section className="mb-5 rounded-xl border border-border bg-card p-4" aria-labelledby="owner-action-queue">
-              <h2 id="owner-action-queue" className="font-heading text-xl font-bold">What needs your attention</h2>
+            <section className={showActive && !actionQueue.length ? "mb-3" : "mb-5 rounded-xl border border-border bg-card p-4"} aria-labelledby="owner-action-queue">
+              <h2 id="owner-action-queue" className={showActive && !actionQueue.length ? "sr-only" : "font-heading text-xl font-bold"}>What needs your attention</h2>
                 {actionQueue.length > 0 && <p className="text-sm text-muted-foreground">Arrival windows use Atlanta time.</p>}
               {actionQueue.length === 0 ? (
                 <div>
                   <p className="mt-2 text-sm text-muted-foreground">No action needed in the visits shown.</p>
-                  {visits.length > 0 && <Button variant="outline" className="mt-3" onClick={() => { setFilter("all"); setHideTestPersist(false); }}>
+                  {!showActive && visits.length > 0 && <Button variant="outline" className="mt-3" onClick={() => { setFilter("all"); setHideTestPersist(false); }}>
                     Show all visits ({visits.length}{nextOffset !== null ? "+" : ""})
                   </Button>}
                 </div>
@@ -1867,7 +1964,7 @@ const Owner = () => {
             </section>
           )}
           <div className="space-y-2">
-            {!showQueue && filteredVisits.map((v) => (
+            {(!showQueue || (showActive && !selected)) && filteredVisits.map((v) => (
               <button
                 key={v.id}
                 type="button"
@@ -1932,74 +2029,6 @@ const Owner = () => {
                 )}
               </div>
             )}
-          {!selected && <OwnerQuoteInvite headers={headers} />}
-          <details
-            className="mb-5 rounded-xl border border-border bg-card p-4"
-            onToggle={(e) => { if ((e.target as HTMLDetailsElement).open && !rosterLoaded) void loadRoster(); }}
-          >
-            <summary className="font-semibold cursor-pointer">Cleaners — directory</summary>
-            <p className="text-sm text-muted-foreground mt-2">
-              Only people you add here can be assigned to visits. Candidates from Indeed are added by hand
-              or by pasting their exported list below — there is no automatic sync.
-            </p>
-            {roster.length === 0 ? (
-              rosterLoaded ? (
-                <p className="text-sm text-muted-foreground mt-2">No cleaners in the directory yet.</p>
-              ) : (
-                <p className="text-sm text-muted-foreground mt-2">Loading cleaners…</p>
-              )
-            ) : (
-              <ul className="space-y-2 mt-3">
-                {roster.map((c) => (
-                  <li key={c.id} className="rounded-lg border border-border p-3">
-                    {editRosterId === c.id ? (
-                      <div className="space-y-2">
-                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterName} onChange={(e) => setEditRosterName(e.target.value)} placeholder="Name" />
-                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhone} onChange={(e) => setEditRosterPhone(e.target.value)} placeholder="Phone — optional" />
-                        <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" value={editRosterPhoto} onChange={(e) => setEditRosterPhoto(e.target.value)} placeholder="Photo URL — optional (https://)" />
-                        <label className="flex items-center gap-2 text-sm">
-                          <input type="checkbox" checked={editRosterActive} onChange={(e) => setEditRosterActive(e.target.checked)} /> Active (assignable)
-                        </label>
-                        <div className="flex flex-wrap gap-2">
-                          <Button variant="hero" size="sm" onClick={() => void saveRosterEdit()}>Save</Button>
-                          <Button variant="outline" size="sm" onClick={() => setEditRosterId(null)}>Cancel</Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold">{c.name}</span>
-                        {c.phone && <span className="text-sm">{c.phone}</span>}
-                        <span className={`text-xs px-2 py-0.5 rounded ${c.active ? "bg-green-100 text-green-900" : "bg-muted text-muted-foreground"}`}>{c.active ? "Active" : "Inactive"}</span>
-                        <span className="ml-auto flex gap-2">
-                          <Button variant="outline" size="sm" onClick={() => { setEditRosterId(c.id); setEditRosterName(c.name); setEditRosterPhone(c.phone ?? ""); setEditRosterPhoto(c.photo_url ?? ""); setEditRosterActive(c.active); }}>Edit</Button>
-                          <Button variant="outline" size="sm" onClick={() => void toggleRosterActive(c)}>{c.active ? "Deactivate" : "Activate"}</Button>
-                        </span>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="space-y-2 mt-4">
-              <p className="text-sm font-medium">Add a cleaner</p>
-              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Name" value={rosterName} onChange={(e) => setRosterName(e.target.value)} />
-              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Phone — optional" value={rosterPhone} onChange={(e) => setRosterPhone(e.target.value)} />
-              <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Photo URL — optional (https://)" value={rosterPhoto} onChange={(e) => setRosterPhoto(e.target.value)} />
-              <Button variant="hero" size="sm" onClick={() => void addRosterCleaner()}>Add cleaner</Button>
-            </div>
-            <div className="space-y-2 mt-4">
-              <p className="text-sm font-medium">Import a list (Indeed export or spreadsheet)</p>
-              <p className="text-xs text-muted-foreground">One cleaner per line: name, phone, photo URL, active. A header row starting with “name” is skipped.</p>
-              <textarea rows={4} className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder={"Chenika Williams, 7705550100, https://…, yes\nTaylor Allen, 7705550101, , yes"} value={rosterCsv} onChange={(e) => setRosterCsv(e.target.value)} />
-              <Button variant="outline" size="sm" onClick={() => void importRosterCsv()}>Import list</Button>
-              {rosterCsvMsg && <p className="text-sm" role="status">{rosterCsvMsg}</p>}
-            </div>
-            {rosterMsg && <p className="text-sm mt-3" role="status">{rosterMsg}</p>}
-          </details>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {!selected?.checklist?.email_only && !selected?.cleaner_profile?.partner && <VisitGuide />}
-            <OwnerPasskey key={token} session={token} onSignIn={rememberSession} />
-          </div>
           </div>
         </div>
 
@@ -2192,7 +2221,9 @@ const Owner = () => {
                   </div>
                 </div>
                 <p className="mt-1">{v.service ?? "Cleaning"} · <strong>{money(v.amount_cents)}</strong></p>
-                {v.checklist?.email_only && !isTerminal && !scheduleLocked &&
+                {v.entry_changed_after_start && v.report_status === "draft" && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Home entry changed after cleaning started. Contact the lead now to check the exit and lock-up plan. Do not share a code by text or email.</p>}
+                {v.entry_status_stale && !scheduleLocked && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Couldn’t verify access. Refresh the visit before anyone travels.</p>}
+                {!v.entry_status_stale && v.checklist?.email_only && !isTerminal && (!scheduleLocked || v.reclean_status === "scheduled") &&
                   <OwnerEmailAccess key={[v.id, v.updated_at, v.visit_date, v.window, v.cleaner_id, partner?.id].join("|")}
                     visit={v} headers={headers} busy={!!acting} refresh={refreshSelected} />}
                 {v.checklist?.visit_priority && <p className="mt-1 font-semibold text-sage-foreground">Client priority: {priorityNames[v.checklist.visit_priority]}{v.checklist.priority_reviewed && " · Reviewed by cleaner"}</p>}
@@ -2249,7 +2280,7 @@ const Owner = () => {
                   <details className="mt-2" open={dispatch?.access === "unreachable" || undefined}>
                     <summary className="cursor-pointer py-3 font-semibold">Entry or arrival problem?</summary>
                     <ul className="list-disc space-y-2 pl-5">
-                      <li>{v.checklist?.email_only ? "Email the client before dispatch." : <>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave.</>} If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
+                      <li>{v.checklist?.email_only ? "Check today’s access confirmation before dispatch." : <>The cleaner calls the client {ENTRY_CALL_LEAD} before they plan to leave.</>} If entry is still unconfirmed at departure time, the cleaner must not travel. Confirm the cleaner is still home. Cancel below and notify the cleaner. No cleaning report is due.
                         <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
                           onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
                       </li>
@@ -2387,7 +2418,7 @@ const Owner = () => {
                     )}
                   </div>
                 )}
-                {!v.checklist?.email_only && v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
+                {(!v.checklist?.email_only || v.client_phone) && v.sms_status_unavailable && <p role="status" className="mt-3 text-sm">Text delivery status is unavailable. Check your Quo inbox and refresh.</p>}
                 {v.sms_latest?.state === "accepted" && <p className="mt-3 text-sm">Latest customer text: accepted by Quo. Delivery has not been confirmed. Check the conversation in Quo before resending.</p>}
                 {v.sms_latest?.state === "delivered" && <p className="mt-3 text-sm">Latest customer text: Quo reported delivery.</p>}
                 {v.sms_notices?.map(notice => (
@@ -2460,7 +2491,7 @@ const Owner = () => {
                         in the "Payment:" line above, not here. */}
                     <li>Card: {noStripeCustomer ? "no Stripe customer — no card can be charged" : cardMethod === "saved" ? (cardBrand && cardLast4 ? `${formatCardBrand(cardBrand)} •••• ${cardLast4}` : "Card ready") : cardMethod === "none" ? "not saved yet" : v.card_confirmed ? "Card ready" : "not saved yet"}</li>
                     <li>
-                      {`Entry: ${entryStatusText(v)}${v.entry_agreed ? " · entry plan saved" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
+                      {`Entry: ${entryStatusText(v)}${v.entry_agreed && !v.checklist?.email_only ? " · entry plan saved" : ""}${v.entry?.has_secret ? " · private entry details saved" : ""}`}
                     </li>
                     {(v.entry_choice?.notes ?? v.entry_notes) && (
                       <li>Parking/building notes: {v.entry_choice?.notes ?? v.entry_notes}</li>
@@ -2752,8 +2783,11 @@ const Owner = () => {
 
                     {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
                     {partner && !soloReturn && <div className="text-sm mb-2 break-words">
-                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you confirm entry by email" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
-                      <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Finished assigned rooms" : "Waiting for room completion"}</p>
+                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you relay today’s access confirmation" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
+                      <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Room results submitted" : "Waiting for room results"}</p>
+                      {!scheduleLocked && <p className="mt-1">Confirm availability with both cleaners separately. Check the room split and send each person only their own link.</p>}
+                      {v.checklist?.team_note && <p className="mt-2 whitespace-pre-wrap break-words"><strong>Client instructions for both cleaners</strong><br />{v.checklist.team_note}</p>}
+                      {v.report_status === "draft" && workReview.length > 0 && <p className="mt-2 font-semibold text-amber-900">Unfinished work · {workReview.map(room => room.name).join(", ")}. Check with the team before they leave.</p>}
                       {rooms.length > 0 && <RoomSplit rooms={rooms} lead={lead} partner={partner.name} />}
                     </div>}
                     {/* One status line + one hero button for every link state:
@@ -3172,6 +3206,7 @@ const Owner = () => {
                 {v.report_status === "submitted" && !noWork && workReview.length > 0 && (
                   <div className="mb-3 rounded-xl border border-amber-500 p-3">
                     <h4 className="font-semibold">Review unfinished work before billing</h4>
+                    <p>The report is on hold. The 24-hour payment clock has not started.</p>
                     {workReview.map(room => <p key={room.name}>{room.name} — {room.skip_reason}</p>)}
                     <p>Confirm what was completed and the full price with the client. If they disagree, keep payment on hold and open an issue or return the report.</p>
                   </div>
