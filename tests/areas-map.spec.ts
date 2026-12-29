@@ -1,12 +1,7 @@
 import { test, expect } from "@playwright/test";
 
-/**
- * Visual regression: the /areas page must render a real Google Maps embed,
- * not a blank white iframe. We screenshot the iframe element and assert
- * pixel variance is high enough that the frame contains actual map content
- * (roads, labels, land/water colors) rather than a uniform white box.
- */
-
+// The map controls are per-city links. Verify the rendered pixels as well as
+// the destination without navigating to a third party.
 async function imageStats(
   page: import("@playwright/test").Page,
   pngBuffer: Buffer,
@@ -37,38 +32,25 @@ async function imageStats(
   }, `data:image/png;base64,${b64}`);
 }
 
-test("Areas map iframe loads and is not a blank white rectangle", async ({ page }) => {
+test("each service city has a visible, usable link to its own Google map", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/areas", { waitUntil: "domcontentloaded" });
-
-  const iframe = page.locator('iframe[title*="Map of North Atlanta"]');
-  await expect(iframe).toBeVisible();
-
-  // Confirm the iframe actually navigated to a Google Maps URL.
-  const src = await iframe.getAttribute("src");
-  expect(src, "iframe should point at Google Maps").toMatch(/maps\.google\.com|google\.com\/maps/);
-
-  // Give the embed time to load tiles (it's a third-party request).
-  await page.waitForTimeout(4000);
-
-  // The iframe element itself should have non-zero size.
-  const box = await iframe.boundingBox();
-  expect(box).not.toBeNull();
-  expect(box!.width).toBeGreaterThan(200);
-  expect(box!.height).toBeGreaterThan(200);
-
-  const shot = await iframe.screenshot();
-  const { mean, stddev } = await imageStats(page, shot);
-
-  // A blank white iframe would read mean≈255, stddev≈0. A real Google Map
-  // (land/water/roads/labels) reads mean roughly 200–240 with stddev > 20.
-  expect(
-    stddev,
-    `iframe screenshot stddev=${stddev.toFixed(1)} mean=${mean.toFixed(1)} — ` +
-      `near-zero stddev means the map rendered as a uniform (likely blank) rectangle.`,
-  ).toBeGreaterThan(15);
-  expect(
-    mean,
-    `iframe mean brightness ${mean.toFixed(1)} — pure white (≈255) indicates a blank embed.`,
-  ).toBeLessThan(250);
+  const cities = ["Sugar Hill", "Suwanee", "Buford", "Duluth", "Johns Creek", "Alpharetta", "Roswell"];
+  await expect(page.getByRole("link", { name: /on Google Maps$/ })).toHaveCount(cities.length);
+  for (const city of cities) {
+    const row = page.getByRole("listitem").filter({ hasText: city + ", GA" });
+    const link = row.getByRole("link", { name: `Open ${city} on Google Maps`, exact: true });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveText("See on map");
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toHaveAttribute("href",
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(city + ", GA")}`);
+    await link.click({ trial: true });
+    const box = await link.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    const { mean, stddev } = await imageStats(page, await link.screenshot());
+    expect(stddev, city + " map link should have visible contrast").toBeGreaterThan(15);
+    expect(mean, city + " map link should not be blank").toBeLessThan(250);
+  }
 });
