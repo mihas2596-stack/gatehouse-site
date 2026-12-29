@@ -1,4 +1,4 @@
-import { allRoomsSkipped, type Checklist } from "./_room_report.js";
+import { teamApprovalOnly, allRoomsSkipped, type Checklist } from "./_room_report.js";
 // Shared charge flow (RA01–RA13): ONE implementation for the three
 // payment paths — client Approve, owner charge, 24h timer cron.
 //
@@ -446,6 +446,9 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
     },
     input.nowMs,
   );
+  if (teamApprovalOnly(row.checklist) && (basis === "timer_rule" || source === "timer_24h")) {
+    return { outcome: "blocked", error: "visit_not_chargeable" };
+  }
   if (!basis || !input.allowedBases.includes(basis)) {
     return { outcome: "blocked", error: "payment_basis_missing" };
   }
@@ -551,7 +554,8 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
   }
   if (preRow.status !== "payment_pending") return { outcome: "blocked", error: "claim_lost" };
   if (preRow.report_sent_at !== row.report_sent_at) return { outcome: "blocked", error: "report_changed" };
-  if (allRoomsSkipped(preRow.checklist?.rooms)) {
+  if (allRoomsSkipped(preRow.checklist?.rooms) ||
+      (teamApprovalOnly(preRow.checklist) && (basis === "timer_rule" || source === "timer_24h"))) {
     await releaseClaim();
     return { outcome: "blocked", error: "visit_not_chargeable" };
   }
@@ -695,7 +699,8 @@ async function runChargeVisit(input: ChargeInput): Promise<ChargeOutcome> {
       if (frow.status === "paid") return "already_paid";
       if (frow.status === "cancelled") return "visit_not_chargeable";
       if (frow.status !== "payment_pending") return "claim_lost";
-      if (allRoomsSkipped(frow.checklist?.rooms)) return "visit_not_chargeable";
+      if (allRoomsSkipped(frow.checklist?.rooms) ||
+          (teamApprovalOnly(frow.checklist) && (basis === "timer_rule" || source === "timer_24h"))) return "visit_not_chargeable";
       if (frow.report_status !== "sent") return "report_not_current";
       if (frow.report_sent_at !== row.report_sent_at) return "report_changed";
       const fev = await loadEvents(bookingId, expectedVisitId);

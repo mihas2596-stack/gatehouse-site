@@ -43,8 +43,9 @@ function ConcernForm({ room, disabled, send }: {
   </div>;
 }
 
-export default function CleanerRoom({ room, index, total, open, setOpen, roomRef, photos, zones, roomNames, concerns, busy, awaitingOwner,
+export default function CleanerRoom({ team, room, index, total, open, setOpen, roomRef, photos, zones, roomNames, concerns, busy, awaitingOwner,
   pendingSave, update, upload, uploads, retry, dismiss, remove, contact, next }: {
+  team?: boolean;
   pendingSave?: import("@/lib/autosaveQueue").AutosaveState;
   room: ChecklistRoom; index: number; total: number; open: boolean; setOpen: () => void; roomRef: RefCallback<HTMLDetailsElement>;
   photos: CleanerPhoto[]; zones: string | null; roomNames?: string[]; concerns: CleanerConcern[]; busy: boolean; awaitingOwner: boolean;
@@ -98,11 +99,19 @@ export default function CleanerRoom({ room, index, total, open, setOpen, roomRef
       </div>
     ))}
     <p className="mt-3 text-sm text-muted-foreground">Check your work and fix anything you missed before choosing a result.</p>
-    <ul className="mt-2 list-disc space-y-1 pl-5">{room.items.map((it, i) => <li key={i}>{it.label === "Inside cabinets cleaned" ? "Clean inside cabinets and drawers" : it.label}</li>)}</ul>
+    {team && room.result === "partial" ? <fieldset disabled={busy} className="mt-2">
+      <legend className="font-semibold">Check the tasks you completed</legend>
+      {room.items.map((it, i) => <label key={i} className="flex min-h-11 items-center gap-2">
+        <input className="h-5 w-5 shrink-0" type="checkbox" checked={it.done} onChange={e =>
+          update({ items: room.items.map((item, n) => n === i ? { ...item, done: e.target.checked } : item) })} />
+        {it.label}
+      </label>)}
+    </fieldset> : <ul className="mt-2 list-disc space-y-1 pl-5">{room.items.map((it, i) => <li key={i}>{it.label === "Inside cabinets cleaned" ? "Clean inside cabinets and drawers" : it.label}</li>)}</ul>}
     <fieldset className="my-3" disabled={busy}><legend className="font-semibold">Room result</legend>
       <div className="mt-1 flex flex-wrap gap-2">{(Object.keys(roomResults) as RoomResult[]).map((value) => <label key={value}
         className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 ${room.result === value ? "border-primary bg-primary/5" : ""}`}>
-        <input type="radio" name={`result-${room.name}`} checked={room.result === value} onChange={() => update({ result: value, client_requested_skip: undefined })} />{roomResults[value]}
+        <input type="radio" name={`result-${room.name}`} checked={room.result === value} onChange={() => update({ result: value, client_requested_skip: undefined,
+          ...(team ? { items: room.items.map(item => ({ ...item, done: value === "complete" })) } : {}) })} />{roomResults[value]}
       </label>)}</div>
     </fieldset>
     <label className="block font-medium">{room.result === "partial" || room.result === "skipped" ? "What did you skip and why?" : "Room note (optional)"}

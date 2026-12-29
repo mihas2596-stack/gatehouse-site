@@ -234,24 +234,24 @@ describe("two cleaners with email-only entry", () => {
     expect(screen.queryByRole("button", { name: "Start cleaning" }) !== null).toBe(role === "lead");
     mock.mockResolvedValue({ ok: true, json: async () => ({ ...active, checklist: { ...active.checklist, started_at: today } }) });
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    const finish = await screen.findByRole("button", { name: role === "lead" ? "Waiting for teammate" : "Finish my rooms" });
-    expect(finish.hasAttribute("disabled")).toBe(role === "lead");
+    const finish = await screen.findByRole("button", { name: "Submit my report" });
+    expect(finish).toBeEnabled();
     expect(screen.getAllByRole("radio", { name: "Complete" })).toHaveLength(1);
     expect(mock.mock.calls.every(([url]) => url === "/api/cleaner?ct=test-cleaner-token")).toBe(true);
   });
 
-  it("withholds lock-up until the partner finishes, then routes their unfinished scope to owner review", async () => {
+  it("keeps the lock-up duty independent and lets the lead submit despite a partner exception", async () => {
     const lead = snapshot("lead");
     const working = { ...lead, visit: { ...lead.visit, lockup_on: today }, checklist: { ...lead.checklist, started_at: today } };
     const mock = vi.fn().mockResolvedValue({ ok: true, json: async () => working });
     vi.stubGlobal("fetch", mock);
     open();
-    expect(await screen.findByRole("button", { name: "Waiting for teammate" })).toBeDisabled();
-    expect(screen.queryByLabelText(/I locked up/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Submit my report" })).toBeDisabled();
+    expect(screen.getByLabelText(/I locked up/)).toBeEnabled();
     mock.mockResolvedValue({ ok: true, json: async () => ({ ...working, team: { ...working.team, partner_done: true, review_required: true, unfinished_rooms: ["Bathroom 2"] } }) });
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     fireEvent.click(await screen.findByLabelText(/I locked up/));
-    expect(screen.getByRole("button", { name: "Send to Gatehouse for review" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Submit my report" })).toBeEnabled();
     expect(screen.queryByText(/Ready to send/)).toBeNull();
     expect(screen.getByText(/unfinished work in Bathroom 2/)).toBeVisible();
     expect(screen.queryByText(/Your teammate finished their rooms/)).toBeNull();

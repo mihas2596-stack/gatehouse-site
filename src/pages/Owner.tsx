@@ -7,7 +7,7 @@ import type { QuoNotice } from "../../api/_quo_owner";
 import { OwnerPasskey } from "@/components/OwnerPasskey";
 import { confirmedWindowValue, parseArrivalWindow } from "@/lib/arrivalWindow";
 import VisitGuide from "@/components/VisitGuide";
-import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
+import { allRoomsSkipped, teamReviewRooms, teamApprovalOnly, roomNeeds, cleaningStarted, reportSubmitted, roomPhotosBlocked, roomResults, type Checklist } from "../../api/_room_report";
 import { formatArrivalWindow } from "@/lib/utils";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Helmet } from "react-helmet-async";
@@ -161,7 +161,7 @@ const topQueueAction = (v: Visit): QueueAction | null => {
 
 // Check the roster IDs the owner actually saw. A stale tab must not
 // copy a replacement cleaner’s private link under the previous name.
-const leadOnly = (v: Visit) => v.report_status === "returned" || ["scheduled", "submitted", "completed"].includes(v.reclean_status ?? "");
+const leadOnly = (v: Visit) => (v.report_status === "returned" && !v.checklist?.team_correction) || ["scheduled", "submitted", "completed"].includes(v.reclean_status ?? "");
 const expectedTeam = (v: Visit) => ({
   expected_cleaner_id: v.cleaner_id ?? "",
   expected_partner_id: v.cleaner_profile?.partner?.id ?? "",
@@ -206,7 +206,7 @@ function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = fa
             {partner && !candidates.some(c => c.id === partner) && <option disabled value={partner}>Choose another second cleaner</option>}
             {candidates.map(option)}
           </select>
-          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "Check today’s confirmation on the visit page. You confirm entry by email only if the client replies directly. The lead starts the visit and sends the final report." : "The first cleaner confirms entry, starts the visit and sends the final report."} Share each link privately.</p>}
+          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "Check today’s confirmation on the visit page. You confirm entry by email only if the client replies directly. The first cleaner handles entry and lock-up." : "The first cleaner confirms entry and handles lock-up."} Share each link privately. Each cleaner submits their own report.</p>}
           {partner && rooms.length > 0 && <RoomSplit preview rooms={rooms}
             lead={active.find(r => r.id === lead)?.name ?? "Lead cleaner"}
             partner={candidates.find(r => r.id === partner)?.name ?? "Second cleaner"} />}
@@ -232,6 +232,52 @@ function RoomSplit({ rooms, lead, partner, preview = false }: { preview?: boolea
 
 
 type Photo = { id: string; room: string; kind: string; note: string | null; url: string | null; thumb_url?: string | null };
+function TeamReports({ visit, photos, lead, partner }: { visit: Visit; photos: Photo[]; lead: string; partner: string }) {
+  const work = visit.checklist;
+  if (!work?.rooms?.length) return null;
+  const names = work.rooms.map(r => r.name);
+  const second = partnerRoomNames(work.rooms);
+  const active = ["draft", "none", "returned", "submitted"].includes(visit.report_status);
+  return <section aria-label="Individual reports" className="my-3 space-y-2">
+    {([["lead", lead], ["partner", partner]] as const).map(([role, name]) => {
+      const rooms = work.rooms.filter(r => second.has(r.name) === (role === "partner"));
+      const own = photos.filter(p => p.kind === "after" && rooms.some(r => r.name === p.room));
+      const submitted = !!(role === "lead" ? work.lead_done : work.partner_done) ||
+        ["submitted", "sent"].includes(visit.report_status);
+      const missing = rooms.filter(r => r.result && roomNeeds(r, own, visit.no_photo_zones, names));
+      const needsReview = active && (visit.entry_changed_after_start || work.team_access_review ||
+        visit.dispatch?.access === "unreachable" || visit.dispatch?.access === "cancel_requested" ||
+        missing.length > 0 || rooms.some(r => r.result && (r.result !== "complete" ||
+          r.items.some(it => !it.done) || work.team_photo_review?.includes(r.name))) ||
+        work.concerns?.some(c => !c.decision && rooms.some(r => r.name === c.room)));
+      const started = !!work.team_revisions?.[role] || own.length || rooms.some(r => r.result || r.items.some(it => it.done));
+      const state = needsReview ? "Needs attention" : submitted ? "Report submitted" : started ? "In progress" : "Not started";
+      const note = role === "lead" ? work.problem_note : work.partner_note;
+      return <details key={role} className="rounded-xl border p-3 break-words">
+        <summary className="min-h-11 cursor-pointer">
+          <strong>{name}</strong> · <span className={needsReview ? "font-semibold text-amber-900" : "font-medium"}>{state}</span>
+          <span className="block text-sm">{needsReview && submitted && "Report submitted · "}{rooms.filter(r => r.result === "complete").length} of {rooms.length} rooms complete · {own.length} after photos</span>
+        </summary>
+        {note && <p className="mt-2">{note}</p>}
+        {rooms.map(room => <div key={room.name} className="mt-3 border-t pt-2">
+          <p className="font-semibold">{room.name} · {room.result ? roomResults[room.result] : "Not marked"}</p>
+          {room.skip_reason && <p>{room.skip_reason}</p>}
+          {active && missing.includes(room) && <p className="font-medium text-amber-900">{roomNeeds(room, own, visit.no_photo_zones, names)}</p>}
+          {roomPhotosBlocked(work, visit.no_photo_zones, room.name) && <p>{work.team_photo_review?.includes(room.name) ? "Confirm the client’s photo request." : "No photos requested."}</p>}
+          {([true, false] as const).map(done => {
+            const items = room.items.filter(item => item.done === done);
+            return items.length ? <p key={String(done)} className="text-sm mt-1"><strong>{done ? "Done" : "Not done"} · </strong>{items.map(it => it.label).join(", ")}</p> : null;
+          })}
+          <div className="mt-2 grid grid-cols-3 gap-2">{own.filter(ph => ph.room === room.name).map(ph =>
+            ph.url ? <ZoomablePhoto key={ph.id} src={ph.url} alt={name + " — " + room.name}>
+              <img alt={name + " — " + room.name} src={ph.thumb_url || ph.url} loading="lazy" className="h-20 w-full rounded-lg object-cover" />
+            </ZoomablePhoto> : <p key={ph.id}>Photo unavailable</p>)}</div>
+        </div>)}
+      </details>;
+    })}
+  </section>;
+}
+
 type GhEvent = { id: number; actor: string; event: string; detail: Record<string, unknown> | null; created_at: string };
 
 const money = (cents: number | null): string =>
@@ -2098,7 +2144,8 @@ const Owner = () => {
           const linkReusable = Boolean(v.cleaner_link_reusable);
           const rooms = v.checklist?.rooms ?? [];
           const noWork = allRoomsSkipped(rooms);
-          const workReview = scopeReviewRooms(rooms);
+          const workReview = teamReviewRooms(v.checklist);
+          const manualOnly = teamApprovalOnly(v.checklist);
           const scheduleLocked = cleaningStarted(v) || reportSubmitted(v) || v.report_status === "sent" || !!v.report_sent_at;
           // Cabinets audit (fix 2): report photos vs the client's own
           // complaint attachments — labelled separately in the Report
@@ -2136,7 +2183,7 @@ const Owner = () => {
           // fire days before a future visit date. The server is the
           // single source of truth — no client-side fallback, so a
           // missing value shows nothing rather than a wrong date.
-          const autoChargeAt = v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal && !paymentFailed
+          const autoChargeAt = !manualOnly && v.report_status === "sent" && v.report_sent_at && !v.issue_open && !v.issue_ever && !v.charge_waived && !v.report_bounced && !isTerminal && !paymentFailed
             ? (v.auto_charge_deadline ?? null)
             : null;
           // Cancel gating — mirrors the server owner_cancel rule
@@ -2783,8 +2830,9 @@ const Owner = () => {
 
                     {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
                     {partner && !soloReturn && <div className="text-sm mb-2 break-words">
-                      <p><strong>{lead}</strong> {v.checklist?.email_only ? "starts the visit after you relay today’s access confirmation" : "confirms entry, starts the visit"} and sends the report once both are done.</p>
-                      <p className="mt-1"><strong>{partner.name}</strong> · {v.checklist?.partner_done ? "Room results submitted" : "Waiting for room results"}</p>
+                      <p>Coordinate arrival with each cleaner separately. Wait for confirmed access before clearing either cleaner to travel. <strong>{lead}</strong> handles entry and lock-up.</p>
+                      <p className="mt-1">Each cleaner submits independently. Gatehouse combines the reports.</p>
+                      <TeamReports visit={v} photos={photos} lead={lead} partner={partner.name} />
                       {!scheduleLocked && <p className="mt-1">Confirm availability with both cleaners separately. Check the room split and send each person only their own link.</p>}
                       {v.checklist?.team_note && <p className="mt-2 whitespace-pre-wrap break-words"><strong>Client instructions for both cleaners</strong><br />{v.checklist.team_note}</p>}
                       {v.report_status === "draft" && workReview.length > 0 && <p className="mt-2 font-semibold text-amber-900">Unfinished work · {workReview.map(room => room.name).join(", ")}. Check with the team before they leave.</p>}
@@ -3203,11 +3251,13 @@ const Owner = () => {
                 ))}
 
                 {v.report_status === "submitted" && noWork && <p role="alert" className="mb-3 font-semibold">No rooms were cleaned. Publishing and payment are blocked. Contact the cleaner and return the report for review.</p>}
-                {v.report_status === "submitted" && !noWork && workReview.length > 0 && (
+                {v.report_status === "submitted" && !noWork && (workReview.length > 0 || manualOnly) && (
                   <div className="mb-3 rounded-xl border border-amber-500 p-3">
                     <h4 className="font-semibold">Review unfinished work before billing</h4>
                     <p>The report is on hold. The 24-hour payment clock has not started.</p>
-                    {workReview.map(room => <p key={room.name}>{room.name} — {room.skip_reason}</p>)}
+                    {v.checklist?.team_access_review && <p>Confirm the entry and lock-up details with the cleaner.</p>}
+                    {workReview.map(room => <p key={room.name}>{room.name} — {room.skip_reason || (v.checklist?.team_photo_review?.includes(room.name) ? "Confirm the photo exception" : "Check unfinished tasks")}</p>)}
+                    {manualOnly && <p>Payment will require the client’s approval.</p>}
                     <p>Confirm what was completed and the full price with the client. If they disagree, keep payment on hold and open an issue or return the report.</p>
                   </div>
                 )}
@@ -3219,9 +3269,9 @@ const Owner = () => {
                         disabled={acting !== ""}
                         onClick={() => {
                           void (async () => {
-                            if (workReview.length && !(await askConfirm("Review unfinished work", "Has the client agreed to the completed work at the full booked price? If not, keep this report on hold.", "Yes, client agreed"))) return;
+                            if ((workReview.length || manualOnly) && !(await askConfirm("Review unfinished work", "Have you checked all exceptions and confirmed the completed work at the full booked price with the client? If not, keep this report on hold.", "Yes, client agreed"))) return;
                           if (v.issue_open && !(await askConfirm("Publish report", "This booking has an OPEN customer issue. Sending this report will close the issue. Automatic payment will stay blocked. Continue?", "Publish report"))) return;
-                            void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(workReview.length ? { reviewed_scope: true } : {}), ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
+                            void runAction("Publish & notify customer", { action: "send_report", booking_id: v.booking_id, ...(workReview.length || manualOnly ? { reviewed_scope: true } : {}), ...(v.issue_open ? { resolve_issue: true } : {}) }, (j) => {
                             setPublishMsg(
                               j["email_sent"] === true
                                 ? "Published. The customer email was sent."
@@ -3368,6 +3418,7 @@ const Owner = () => {
                       : "The review window has ended. Automatic charging can run at the next scheduled billing time."}
                   </p>
                 )}
+                {!isTerminal && manualOnly && !v.issue_ever && !v.issue_open && <p>Automatic payment is off. The client must approve payment.</p>}
                 {!isTerminal && !v.charge_waived && (v.issue_ever || v.issue_open) && (
                   <p className="text-sm mt-1">Automatic charging is blocked for this visit. Payment requires the customer’s approval after the issue is resolved.</p>
                 )}
@@ -3431,7 +3482,7 @@ const Owner = () => {
                     >
                       Charge {money(v.amount_cents)}
                     </Button>
-                    {!isTerminal && !v.charge_waived && !v.issue_open && !v.issue_ever && !paymentFailed && (
+                    {!isTerminal && !v.charge_waived && !v.issue_open && !v.issue_ever && !manualOnly && !paymentFailed && (
                       <p className="text-sm text-muted-foreground mt-1">
                         {v.can_charge === true
                           ? "Charging will attempt to collect the displayed amount now."

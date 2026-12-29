@@ -418,7 +418,8 @@ function sentWorld() {
 
 async function call(handler: (req: unknown, res: unknown) => Promise<void> | void, req: Record<string, unknown>) {
   const r = response();
-  await handler(req, r as never);
+  const headers = { "x-forwarded-for": `192.0.2.${scenario}`, ...(req.headers as Record<string, string>) };
+  await handler({ ...req, headers }, r as never);
   return r;
 }
 
@@ -1520,6 +1521,11 @@ describe("two-cleaner visit through the real handlers", () => {
   it.each([
     ["web", "approve"],
     ["web", "approve with USD 300 public promo"],
+    ["web", "USD 300 concurrent"],
+    ["web", "USD 300 lead first"],
+    ["web", "USD 300 missing task"],
+    ["web", "USD 300 entry withdrawn"],
+    ["web", "USD 300 dispute"],
     ["promo", "approve"],
     ["promo", "replace declined card"],
     ["promo", "unfinished garage"],
@@ -1528,7 +1534,7 @@ describe("two-cleaner visit through the real handlers", () => {
     ["invite", "replace declined card"],
     ["promo", "resolve issue"],
   ] as const)("%s — two phones merge a deep clean, %s", async (kind, resolution) => {
-    const code = resolution === "approve with USD 300 public promo" ? await issuePromo() : undefined;
+    const code = resolution.includes("USD 300") ? await issuePromo() : undefined;
     const { date, bid, lead, partner, client, amount } = await bookPair(kind, code);
     const confirmAccess = () => ownerPost({ action: "email_access", visit_id: rows[0].id, revision: rows[0].updated_at });
     if (kind !== "web") expect((await confirmAccess()).code).toBe(409);
@@ -1616,6 +1622,13 @@ describe("two-cleaner visit through the real handlers", () => {
       a.checklist_revision = saves[0].body.checklist_revision;
       b.checklist_revision = saves[1].body.checklist_revision;
 
+      if (code) {
+        expect((await CL({ ...a, action: "submit" })).body.error).toBe("rooms_incomplete");
+        expect(rows[0].report_sent_at).toBeNull();
+        expect((await read(lead)).body.editable).toBe(true);
+        expect(reportEmailLink).toBe("");
+      }
+
       // Independent phone camera uploads, including replayed registrations.
       for (const payload of [a, b]) {
         for (const room of payload.checklist.rooms) await upload(payload.ct, room.name);
@@ -1630,17 +1643,35 @@ describe("two-cleaner visit through the real handlers", () => {
         payload.checklist_revision = fresh.body.checklist_revision;
       }
 
+      if (resolution === "USD 300 missing task") a.checklist.rooms[0].items[0].done = false;
+      if (resolution === "USD 300 entry withdrawn") rows[0].entry_changed_after_start = true;
       const finish = { ...a, action: "submit" };
-      expect((await CL(finish)).body.error).toBe("partner_pending");
       const partnerDone = { ...b, action: "submit" };
-      const partnerSubmissions = await Promise.all([CL(partnerDone), CL(partnerDone)]);
-      for (const submission of partnerSubmissions) expect(submission.body).toMatchObject({ ok: true, partner_done: true });
-      expect(evts.filter(e => e.event === "partner_finished")).toHaveLength(1);
-      expect((await CL(partnerDone)).body.partner_done).toBe(true);
-      expect((await read(lead)).body.team).toMatchObject({ partner_done: true });
-      expect(rows[0].report_status).toBe("draft");
-      expect(reportEmailLink).toBe("");
-      expect(piCalls).toHaveLength(0);
+      const leadFirst = resolution === "USD 300 lead first";
+      const concurrent = resolution === "USD 300 concurrent";
+      const [first, last] = leadFirst ? [finish, partnerDone] : [partnerDone, finish];
+      if (!concurrent) {
+        const pair = await Promise.all([CL(first), CL(first)]);
+        for (const response of pair) expect(response.body).toMatchObject({ ok: true, submitted: true, published: false });
+        expect(evts.filter(e => e.event === (leadFirst ? "lead_finished" : "partner_finished"))).toHaveLength(1);
+        expect((await CL(first)).body.already).toBe(true);
+        expect((await read(first.ct)).body).toMatchObject({ editable: false, team: { submitted: true },
+          visit: { address: null, entry: null, client_phone: null }, photos: [] });
+        expect((await CL({ ...first, action: "checklist" })).body.error).toBe("report_locked");
+        expect((await read(last.ct)).body).toMatchObject({ editable: true, team: { submitted: false, partner_done: !leadFirst } });
+        expect(rows[0]).toMatchObject({ report_status: "draft", report_sent_at: null });
+        expect((await BA({ action: "send_report", booking_id: bid })).body.error).toBe("report_not_ready");
+        expect(reportEmailLink).toBe("");
+        expect(piCalls).toHaveLength(0);
+      }
+      if (resolution === "USD 300 entry withdrawn" || resolution === "USD 300 missing task") {
+        expect((await CL(finish)).body).toMatchObject({ published: false, held: true });
+        expect((await BA({ action: "send_report", booking_id: bid })).body.error).toBe("scope_review_required");
+        expect(rows[0]).toMatchObject({ report_status: "submitted", report_sent_at: null, amount_cents: 30000 });
+        expect(reportEmailLink).toBe("");
+        expect(piCalls).toHaveLength(0);
+        return;
+      }
 
       if (resolution.startsWith("unfinished")) {
         const handoff = (await read(lead)).body.team;
@@ -1657,7 +1688,12 @@ describe("two-cleaner visit through the real handlers", () => {
         return;
       }
 
-      const submissions = await Promise.all([CL(finish), CL(finish)]);
+      const submissions = await Promise.all(concurrent ? [CL(finish), CL(partnerDone), CL(finish), CL(partnerDone)] : [CL(last), CL(last)]);
+      for (const response of submissions) expect(response.body.ok).toBe(true);
+      expect(evts.filter(e => e.event === "partner_finished")).toHaveLength(1);
+      expect(evts.filter(e => e.event === "lead_finished")).toHaveLength(1);
+      expect(evts.filter(e => e.event === "report_submitted")).toHaveLength(1);
+      expect((await CL(partnerDone)).body.already).toBe(true);
       expect(submissions.some(r => r.body.published === true)).toBe(true);
       expect((await CL(finish)).body.already).toBe(true);
       expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
@@ -1690,7 +1726,8 @@ describe("two-cleaner visit through the real handlers", () => {
         expect(change.body).toMatchObject({ ok: true });
         expect(piCalls[0].ok).toBe(false);
       }
-      if (resolution === "resolve issue") {
+      const disputed = resolution === "resolve issue" || resolution === "USD 300 dispute";
+      if (disputed) {
         const issue = await reply({ action: "issue", reason: "Please check the garage floor." });
         expect(issue.body.state).toBe("issue_open");
         expect((await approve()).body.error).toBe("issue_open");
@@ -1701,9 +1738,9 @@ describe("two-cleaner visit through the real handlers", () => {
         expect((await approve()).body.error).toBe("issue_open");
         expect(piCalls).toHaveLength(0);
       }
-      expect((await approve(resolution === "resolve issue")).body).toMatchObject({ state: "paid", receipt_sent: true });
+      expect((await approve(disputed)).body).toMatchObject({ state: "paid", receipt_sent: true });
       expect((await approve()).body.error).toBe("already_paid");
-      if (resolution === "resolve issue") expect(rows[0]).toMatchObject({ issue_ever: true, issue_open: false });
+      if (disputed) expect(rows[0]).toMatchObject({ issue_ever: true, issue_open: false });
       if (resolution === "replace declined card") expect(piCalls[0].pm).toBe("pm_replacement");
       expect((await readCustomer(visitHandler, client)).body.state).toBe("paid");
       expect(piCalls).toEqual([expect.objectContaining({ ok: true, amount: String(amount), booking: bid })]);
@@ -2147,19 +2184,30 @@ describe("two-cleaner visit through the real handlers", () => {
       expect(assigned.sort()).toEqual(expectedRooms);
       expect(photos.filter(p => p.kind === "after").map(p => p.room).sort()).toEqual(expectedRooms);
       expect(piCalls).toHaveLength(0);
-      expect(await lead.getByRole("button", { name: "Waiting for teammate" }).isDisabled()).toBe(true);
+      const mine = (phone: typeof lead) => phone.getByRole("button", { name: "Submit my report" });
       const lock = lead.getByLabel("I locked up and left the home.");
-      expect(!await lock.isVisible() || await lock.isDisabled()).toBe(true);
+      expect(await mine(lead).isDisabled()).toBe(true);
+      expect(await mine(partner).isEnabled()).toBe(true);
       expect(await partner.getByLabel("I locked up and left the home.").count()).toBe(0);
-      await partner.getByRole("button", { name: "Finish my rooms" }).click();
-      await partner.getByText(/Your rooms are saved/).waitFor();
-      expect(reportEmailLink).toBe("");
-      await lead.getByRole("button", { name: "Refresh", exact: true }).click();
-      await lock.waitFor();
-      expect(await lead.getByRole("button", { name: "Finish & send report" }).isDisabled()).toBe(true);
       await lock.check();
-      await lead.getByRole("button", { name: "Finish & send report" }).click();
-      await lead.getByText(/Report published/).waitFor();
+      const [first, last] = emailOnly ? [lead, partner] : [partner, lead];
+      await assertFits(first, mine(first));
+      await mine(first).click();
+      await first.getByText("Your report was received.").waitFor();
+      expect(reportEmailLink).toBe("");
+      expect(rows[0].report_sent_at).toBeNull();
+      expect(JSON.stringify((await read(leadToken)).body).includes(guestCode) && emailOnly).toBe(false);
+      await owner.goto(visitUrl);
+      const individual = owner.getByRole("region", { name: "Individual reports" });
+      await individual.getByText("Report submitted", { exact: true }).waitFor();
+      await individual.getByText("In progress", { exact: true }).waitFor();
+      const row = individual.locator("details").filter({ hasText: "Report submitted" });
+      await row.locator("summary").click();
+      await row.getByText("Done", { exact: false }).first().waitFor();
+      expect(await row.locator("img").count()).toBeGreaterThan(0);
+      await assertFits(last, mine(last));
+      await mine(last).click();
+      await last.getByText("Your report was received.").waitFor();
       expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
       expect(rows[0].checklist).toMatchObject({ locked_on: date });
       expect(access).toHaveLength(0);
@@ -2282,13 +2330,11 @@ describe("two-cleaner visit through the real handlers", () => {
         await room.getByLabel("Complete", { exact: true }).check();
         await phone.getByText("All changes saved.", { exact: true }).waitFor();
       }));
-      expect(await lead.getByRole("button", { name: "Waiting for teammate" }).isDisabled()).toBe(true);
-      await partner.getByRole("button", { name: "Finish my rooms" }).click();
-      await partner.getByText(/Your rooms are saved/).waitFor();
-      expect(reportEmailLink).toBe("");
-      await lead.getByRole("button", { name: "Refresh", exact: true }).click();
-      await lead.getByRole("button", { name: "Finish & send report" }).click();
-      await lead.getByText(/Report published/).waitFor();
+      await Promise.all([lead, partner].map(async phone => {
+        await phone.getByRole("button", { name: "Submit my report" }).click();
+        await phone.getByText("Your report was received.").waitFor();
+      }));
+      expect(evts.filter(e => e.event === "report_sent")).toHaveLength(1);
       expect(resendSubjects.filter(s => s === "Your cleaning report is ready")).toHaveLength(1);
       const client = await context.newPage();
       client.setDefaultTimeout(10000);

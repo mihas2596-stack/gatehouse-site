@@ -58,7 +58,7 @@ type CleanerView = {
   entry_valid_until?: number;
   entry_changed_after_start?: boolean;
   reclean_entry_revision?: string;
-  team?: { role: "lead" | "partner"; your_name?: string; unfinished_rooms?: string[]; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
+  team?: { submitted?: boolean; role: "lead" | "partner"; your_name?: string; unfinished_rooms?: string[]; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
   checklist: Checklist;
   photos: Photo[];
   // MB-05: the revision the next checklist save/submit must echo back
@@ -295,12 +295,11 @@ const Cleaner = () => {
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const photoRoomNames = [...checklist.rooms.map(r => r.name), ...(data?.team?.other_rooms ?? [])];
   const partner = data?.team?.role === "partner";
-  const waitForPartner = data?.team?.role === "lead" && !data.team.partner_done;
   const awaitingDecision = !!checklist.concerns?.some((c) => !c.decision);
   const awaitingStart = !!checklist.free_cancellation && !checklist.started_at &&
     (data?.report_status === "none" || data?.report_status === "draft");
   const watchVisit = !!data && !data.cancelled && !error && !preview && (
-    data.email_pending || data.confirmed === false || (data.editable && (waitForPartner || awaitingDecision || (awaitingStart && data.visit.date === todayET)))
+    data.email_pending || data.confirmed === false || (data.editable && (!!data.team || awaitingDecision || (awaitingStart && data.visit.date === todayET)))
   );
   // Clear stale access even when autosaves pause the normal refresh timer.
   useEffect(() => {
@@ -538,7 +537,7 @@ const Cleaner = () => {
     }
     if (sending.current) return;
     if (needsPriorityReview) return;
-    if (allRoomsSkipped(checklist.rooms)) {
+    if (!data?.team && allRoomsSkipped(checklist.rooms)) {
       setSubmitError("No rooms were cleaned. Call Gatehouse. Do not send a completion report.");
       return;
     }
@@ -580,9 +579,10 @@ const Cleaner = () => {
         ...(revisionRef.current ? { checklist_revision: revisionRef.current } : {}),
       });
       if (r.ok) {
-        if (r.partner_done) {
-          setData(d => d?.team ? { ...d, team: { ...d.team, partner_done: true }, editable: false } : d);
-          await load();
+        if (data?.team) {
+          ++loadId.current;
+          hideEntry();
+          setData(d => d?.team ? { ...clearEntry(d), team: { ...d.team, submitted: true }, editable: false } : d);
           return;
         }
         setData((d) => d ? { ...d, editable: false, report_status: r.published ? "sent" : "submitted",
@@ -591,7 +591,7 @@ const Cleaner = () => {
         return;
       }
       if (r.error === "team_changed" || r.error === "partner_pending") {
-        setSubmitError(r.error === "partner_pending" ? "Wait for your teammate to finish, then refresh." : "Your teammate saved work. Check the updated rooms and try again.");
+        setSubmitError("Your visit changed. Check your rooms and try again.");
         await load(); return;
       }
       if (r.error === "priority_review_required") {
@@ -797,6 +797,17 @@ const Cleaner = () => {
   const roleLabel = data.team && <p className="font-semibold break-words">
     {partner ? "Second cleaner" : "Lead cleaner"}{data.team.your_name && <> · {data.team.your_name}</>}
   </p>;
+  if (data.team?.submitted || (partner && data.team?.partner_done)) return (
+    <div className="min-h-screen bg-background page-shell">
+      <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
+      <main className="cleaner-flow max-w-2xl mx-auto px-4 py-6 space-y-3 break-words">
+        {roleLabel}
+        <h1 role="status" className="font-heading text-3xl font-bold">Your report was received.</h1>
+        <p>{fmtDate(workDate)} · {v.service}</p>
+        <p>You’re done. Gatehouse will handle the combined report. You can close this page.</p>
+      </main>
+    </div>
+  );
   if (data.email_pending) return (
     <div className="min-h-screen bg-background page-shell">
       <Helmet><meta name="robots" content="noindex,nofollow" /></Helmet>
@@ -808,7 +819,7 @@ const Cleaner = () => {
           {roleLabel}
           <p>{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</p>
           {!!data.team.own_rooms?.length && <p><strong>Your rooms</strong> · {data.team.own_rooms.join(", ")}</p>}
-          <p>{partner ? "Confirm your availability directly with Gatehouse. Your lead starts the visit and sends the report." : "You start the visit and send one report when both cleaners finish."}</p>
+          <p>Confirm your availability directly with Gatehouse. Each cleaner submits a separate report.</p>
         </div>}
         {dispatch && !partner && !preview && dispatch.answer !== "accepted" && <div className="flex flex-wrap gap-3">
           <Button disabled={busy || dispatchPending || refreshError} onClick={() => void updateDispatch("accept")}>Accept job</Button>
@@ -866,7 +877,7 @@ const Cleaner = () => {
     !unsavedRooms.current.has(room.name) && !roomAwaitingOwner(room) &&
     !Object.values(uploads).some((u) => u.room === room.name)).length;
   const allRoomsReady = checklist.rooms.length > 0 && unfinished.length === 0;
-  const noWork = allRoomsSkipped(checklist.rooms);
+  const noWork = !data.team && allRoomsSkipped(checklist.rooms);
   const scopeReview = scopeReviewRooms(checklist.rooms).length > 0 || data.team?.review_required === true;
   const waitingForOwner = noWork || awaitingDecision || checklist.rooms.some((r) => skipNeedsOwner(r, checklist.concerns));
   const uploadingCount = Object.values(uploads).filter((u) => u.status === "working").length;
@@ -899,7 +910,7 @@ const Cleaner = () => {
       {data.email_only ? (!locked && !inside && <p className="rounded-xl bg-sage/25 p-3 font-semibold">
         {authorized ? <>{data.client_confirmed_entry ? "The client confirmed entry for today." : "Gatehouse confirmed entry by email."} Wait for the go-ahead from Gatehouse before traveling. If you can’t get in, contact Gatehouse right away and don’t start the visit.</>
           : "Do not travel yet. Refresh and check with Gatehouse."}
-      </p>) : partner ? (!inside && !authorized && <p className="font-semibold">Do not travel until your lead confirms entry.</p>) : dispatch && !preview && (!v.date || v.date >= todayET) ? (
+      </p>) : partner ? (!inside && !authorized && <p className="font-semibold">Do not travel until Gatehouse confirms entry.</p>) : dispatch && !preview && (!v.date || v.date >= todayET) ? (
         <CleanerDispatch
           key={dispatch.version}
           dispatch={dispatch} confirmed={data.confirmed} entryReady={data.entry_ready}
@@ -1012,7 +1023,7 @@ const Cleaner = () => {
         {preview && <p role="status" className="mb-2 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Preview only. Open your assigned link to make changes.</p>}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="font-heading text-3xl font-bold mb-1">Your cleaning job</h1>
-          {!data.email_only && !partner && <VisitGuide />}
+          {!data.email_only && !data.team && <VisitGuide />}
         </div>
         <p className="mt-1 font-heading text-xl font-bold text-sage-foreground">
           {`${fmtDate(workDate)}${windowLabel && !data.reclean ? ` · ${windowLabel}` : ""}`}
@@ -1021,19 +1032,17 @@ const Cleaner = () => {
         {data.team && <section role="status" className="mt-3 rounded-xl border bg-card p-4 space-y-2">
           {roleLabel}
           <h2 className="text-lg font-semibold">{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</h2>
-          {data.team.partner_done && partner ? <p>Your rooms are saved. Your lead sends the combined report.</p>
-            : <p>{partner ? (data.email_only ? "Wait for Gatehouse before traveling. Your lead starts the visit and sends one report. Finish only your rooms." : "Check with your lead before traveling. Your lead starts the visit and sends one report. Finish only your rooms.")
-              : data.email_only ? "Gatehouse coordinates entry. You start the visit and send one report after both sets of rooms are ready." : "Confirm both cleaners can attend. You handle entry and send one report after both sets of rooms are ready."}</p>}
+          {!inside && <p>Wait for Gatehouse to confirm access before traveling. {partner ? "Gatehouse coordinates your arrival." : "You handle entry and start the visit."}</p>}
+          <p>Submit only your own work. Gatehouse combines both reports automatically.</p>
           <p>Team progress · {data.team.completed} of {data.team.total} rooms marked</p>
-          {!locked && !inside && <p className="font-medium">Before starting, walk through the home together. Match each bedroom and bathroom to its number and check photo restrictions. Ask Gatehouse if anything is unclear.</p>}
+          {!locked && !inside && <p className="font-medium">Before starting, check the room list. Match each bedroom and bathroom to its number and check photo restrictions. Ask Gatehouse if anything is unclear.</p>}
           <details open={needsStart && !locked}><summary className="cursor-pointer py-2 font-semibold">Room assignments</summary>
             <p>Your rooms · {checklist.rooms.map(r => r.name).join(", ")}</p>
             <p>{data.team.teammate} · {data.team.other_rooms.join(", ")}</p>
           </details>
-          {waitForPartner && <p>Waiting for your teammate to finish. Refresh to check progress.</p>}
           {!partner && data.team.partner_done && (data.team.review_required
             ? <p role="alert" className="rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">
-                Your teammate reported unfinished work{data.team.unfinished_rooms?.length ? " in " + data.team.unfinished_rooms.join(", ") : ""}. Check with them before leaving. Gatehouse must review the report.
+                Your teammate reported unfinished work{data.team.unfinished_rooms?.length ? " in " + data.team.unfinished_rooms.join(", ") : ""}. Gatehouse will review the report. Submit your own work as usual.
               </p>
             : <p>Your teammate finished their rooms.</p>)}
         </section>}
@@ -1126,7 +1135,7 @@ const Cleaner = () => {
             the address and entry are no longer needed, so the block
             hides. (Gated on report_status, not `locked`: an
             unconfirmed visit still needs its address/entry.) */}
-        {!(partner && data.team?.partner_done) && data.report_status !== "submitted" && data.report_status !== "sent" && (
+        {data.report_status !== "submitted" && data.report_status !== "sent" && (
           <div className="mt-2 space-y-3 rounded-2xl border border-border bg-card p-3 sm:p-5">
           {inside ? (
             <details>
@@ -1157,7 +1166,7 @@ const Cleaner = () => {
           )}
           {v.no_photo_zones && (
             <p className="text-base text-destructive"><span className="font-semibold">Do not photograph:</span> {v.no_photo_zones}
-              <span className="block">Confirm the room labels with {partner && !data.email_only ? "your lead" : entryContact} before taking pictures. If you’re unsure, skip the photo and mark it in the checklist.</span></p>
+              <span className="block">Confirm the room labels with {partner ? "Gatehouse" : entryContact} before taking pictures. If you’re unsure, skip the photo and mark it in the checklist.</span></p>
           )}
         </div>
         )}
@@ -1260,7 +1269,7 @@ const Cleaner = () => {
         )}
 
         {needsStart && partner && <section className="mt-4 rounded-xl border bg-card p-4">
-          <p className="font-semibold">Wait for your lead to start cleaning inside the home. Then refresh to open your rooms.</p>
+          <p className="font-semibold">Your rooms will open when the visit starts. Contact Gatehouse if you need help.</p>
           <details>
             <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
             <ReportChecklistView checklist={checklist} />
@@ -1353,7 +1362,7 @@ const Cleaner = () => {
           const open = openRoom === undefined ? (correctionRoom ? room.name === correctionRoom : i === 0) : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
             .find((candidate) => !roomAwaitingOwner(candidate) && (unfinished.includes(candidate) || roomHasFailedUpload(candidate.name)));
-          return <CleanerRoom key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
+          return <CleanerRoom team={!!data.team} key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
             photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} roomNames={roomNames} concerns={checklist.concerns ?? []}
             pendingSave={unsavedRooms.current.has(room.name) ? saveState : undefined}
@@ -1420,13 +1429,11 @@ const Cleaner = () => {
                   I reviewed the client’s priority ({priorityNames[checkPriority]}) and noted any missed work.
                 </label>
               )}
-              {scopeReview && <p className="my-2 font-semibold text-amber-900">{partner
-                ? "Tell your lead about unfinished work before leaving. Gatehouse will review the report."
-                : "Check any unfinished work with Gatehouse before leaving. The client will not receive the report until Gatehouse approves it."}</p>}
-              {waitForPartner ? <p className="my-2">Wait for your teammate to finish before securing the home or sending the report.</p>
-                : partner ? <p className="my-2">Gather your supplies and check out with your lead. Your lead handles lock-up.</p>
+              {scopeReview && <p className="my-2 font-semibold text-amber-900">Check any unfinished work with Gatehouse before leaving. The client will not receive the report until Gatehouse approves it.</p>}
+              {partner ? <p className="my-2">Gather your supplies. Gatehouse has assigned someone else to secure the home.</p>
                 : v.lockup_on ? (
                 <div className="my-3 space-y-2">
+                  {data.team && <p>Check with Gatehouse that everyone is out before locking up.</p>}
                   <p>Take your supplies outside, lock up as agreed and check the door. If you can’t lock up, contact {data.email_only ? "Gatehouse" : "the client and Gatehouse"} right away.</p>
                   <label className={needsLockup && allRoomsReady && !waitingForOwner
                     ? "flex min-h-12 items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 font-semibold text-amber-950"
@@ -1444,13 +1451,13 @@ const Cleaner = () => {
                 ? "Wait for the owner’s response. Check Room updates above."
                 : "Open the skipped room and contact Gatehouse before finishing."}</p>}
               {failedUploadCount > 0 && <p>Retry failed photos, or dismiss any you don't want to include.</p>}
-              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && !preview && !waitForPartner && <p>{partner ? "Your lead will send the full report." : needsOwnerReview ? "Gatehouse will review this report before it goes to the client." : "Ready to send. The client will get a private report link by email."}</p>}
+              {allRoomsReady && (saveState === "saved" || saveState === "idle") && !needsLockup && !needsPriorityReview && !removingPhoto && !verifyRemoval && !uploadingCount && !failedUploadCount && !waitingForOwner && !isFutureVisit && !preview && <p>{needsOwnerReview ? "Gatehouse will review this report before it goes to the client." : data.team ? "Your report is ready to submit." : "Ready to send. The client will get a private report link by email."}</p>}
             </div>
             {/* Item 12: the button itself states why it is disabled —
                 the cleaner must not have to guess. */}
-            <Button variant="hero" size="lg" className="w-full mt-4" disabled={waitForPartner || preview || busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
+            <Button variant="hero" size="lg" className="w-full mt-4" disabled={preview || busy || needsLockup || needsPriorityReview || verifyRemoval || saveState === "stale" || submitStale || isFutureVisit || !allRoomsReady || uploadingCount > 0 || failedUploadCount > 0 || waitingForOwner} onClick={() => void submit()}>
               {removingPhoto ? "Removing photo…" : verifyRemoval ? "Refresh photos before sending" : busy
-                ? partner ? "Finishing your rooms…" : "Sending report…"
+                ? "Sending report…"
                 : isFutureVisit
                   ? `Finish unlocks on ${fmtDateShort(workDate)}`
                   : uploadingCount > 0
@@ -1467,7 +1474,7 @@ const Cleaner = () => {
                           : !allRoomsReady
                             ? `Complete ${notReadyCount} more room${notReadyCount === 1 ? "" : "s"}`
                 : needsPriorityReview ? "Check the client’s priority"
-                            : partner ? "Finish my rooms" : waitForPartner ? "Waiting for teammate" : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
+                            : data.team ? "Submit my report" : scopeReview ? "Send to Gatehouse for review" : "Finish & send report"}
             </Button>
             <p className="text-base text-muted-foreground text-center mt-2">
               Your work saves automatically. Wait for confirmation after sending.

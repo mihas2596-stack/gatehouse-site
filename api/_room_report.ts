@@ -13,7 +13,11 @@ export type ChecklistRoom = {
 };
 export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_skipped"; note: string; decision?: string };
 export type Checklist = {
+  lead_done?: string;
   partner_done?: string;
+  team_correction?: boolean;
+  team_access_review?: boolean;
+  team_photo_review?: string[];
   partner_note?: string;
   team_note?: string; // Explicit customer instructions, never copied from Home entry.
   team_note_version?: string;
@@ -70,6 +74,19 @@ export function allRoomsSkipped(rooms?: ChecklistRoom[] | null): boolean {
 // A client-requested skip explains the reason, not consent to the full price.
 export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[] {
   return (Array.isArray(rooms) ? rooms : []).filter(r => r.result === "partial" || r.result === "skipped");
+}
+
+// Team submissions include an explicit task list. Older solo reports only
+// recorded a room result and cannot be interpreted from their task flags.
+export function teamReviewRooms(checklist?: Checklist | null): ChecklistRoom[] {
+  const rooms = checklist?.rooms ?? [];
+  if (!checklist?.lead_done && !checklist?.team_correction) return scopeReviewRooms(rooms);
+  return rooms.filter(r => r.result !== "complete" || r.items.some(item => !item.done) ||
+    checklist.team_photo_review?.includes(r.name));
+}
+
+export function teamApprovalOnly(checklist?: Checklist | null): boolean {
+  return !!checklist?.lead_done && (!!checklist.team_access_review || teamReviewRooms(checklist).length > 0);
 }
 
 export function reportSubmitted(row?: { report_status?: string | null; status?: string | null } | null): boolean {
