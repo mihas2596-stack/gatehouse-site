@@ -13,6 +13,7 @@ export type ChecklistRoom = {
 };
 export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_skipped"; note: string; decision?: string };
 export type Checklist = {
+  arrival_request?: import("../src/lib/arrivalPreference.js").ArrivalRequest;
   team_started_by?: "lead" | "partner";
   lead_done?: string;
   partner_done?: string;

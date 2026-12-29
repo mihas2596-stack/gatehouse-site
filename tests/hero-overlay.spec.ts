@@ -2,12 +2,12 @@ import { test, expect } from "@playwright/test";
 
 /**
  * Visual regression: the homepage hero image must never be covered by a
- * dark overlay. We sample the right-half region of the hero section across
+ * dark overlay. We sample the right-half region of the hero image across
  * mobile / tablet / desktop and assert average pixel brightness stays above
- * a threshold (i.e. the underlying photo is visible, not blacked out).
+ * a threshold (i.e. the underlying illustration is visible, not blacked out).
  *
  * Brightness is measured as the mean of the R/G/B channels (0-255) over the
- * sampled region. A pure black overlay would read ~0; the hero photo (warm,
+ * sampled region. A pure black overlay would read ~0; the hero illustration (warm,
  * sunlit interior) averages well above 120 even with a partial scrim.
  */
 
@@ -57,27 +57,17 @@ test.beforeAll(async ({ browser }) => {
 });
 
 for (const vp of VIEWPORTS) {
-  test(`hero photo is visible (not dark-overlayed) on ${vp.name}`, async ({ page }) => {
+  test(`hero illustration is visible (not dark-overlayed) on ${vp.name}`, async ({ page }) => {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.goto("/", { waitUntil: "networkidle" });
 
-    // Two copies of the hero image are mounted (mobile + desktop layouts),
-    // toggled by CSS. Grab whichever one is actually rendered.
-    const heroImg = page
-      .locator('img[alt*="Atlanta family"]')
-      .locator("visible=true")
-      .first();
-    await heroImg.waitFor({ state: "visible" });
-    await page.waitForFunction(() => {
-      const imgs = Array.from(
-        document.querySelectorAll<HTMLImageElement>('img[alt*="Atlanta family"]'),
-      );
-      return imgs.some((el) => el.complete && el.naturalWidth > 0 && el.offsetWidth > 0);
-    });
+    const heroImg = page.locator("#work-photo").getByRole("img", { name: /illustration of a sunlit kitchen/i });
+    await expect(heroImg).toBeVisible();
+    await expect(heroImg).toHaveAttribute("src", /hero-kitchen/);
+    await heroImg.evaluate((img: HTMLImageElement) => img.decode());
+    await heroImg.scrollIntoViewIfNeeded();
 
-    // Bounding box of the actually-rendered hero photo (mobile uses a split
-    // layout where the image lives in a 40vh band; desktop/tablet stretch it
-    // behind the section). Either way, sample the right ~40% of that box.
+    // Sample the right side of the rendered illustration at every breakpoint.
     const box = await heroImg.boundingBox();
     expect(box, "hero image should be in DOM").not.toBeNull();
     const { x, y, width, height } = box!;
@@ -96,7 +86,7 @@ for (const vp of VIEWPORTS) {
     expect(
       brightness,
       `hero right-side region averaged brightness ${brightness.toFixed(1)} on ${vp.name} ` +
-        `(threshold ${vp.minBrightness}). A value near 0 means a dark overlay is covering the photo.`,
+        `(threshold ${vp.minBrightness}). A value near 0 means a dark overlay is covering the illustration.`,
     ).toBeGreaterThan(vp.minBrightness);
   });
 }

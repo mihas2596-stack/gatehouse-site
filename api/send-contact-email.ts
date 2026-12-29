@@ -1,3 +1,4 @@
+import { arrivalChoices, arrivalLabel, type ArrivalRequest } from "../src/lib/arrivalPreference.js";
 import { unsafeEntryNote } from "./_entry_gate.js";
 import { agreedExtraKeys, selectedExtras, extraDescription } from "../src/config/deepAreas.js";
 import { lookupPromo, validPromoAmount } from "./_promo.js";
@@ -254,7 +255,7 @@ export function bidFromRequestId(requestId: string): string {
 export const NATURAL_DEDUP_WINDOW_MS = 60 * 60 * 1000;
 
 export type VisitDedupRow = {
-  checklist?: { email_only?: boolean; contact_receipt?: string; promo_receipt?: string } | null;
+  checklist?: { arrival_request?: ArrivalRequest; email_only?: boolean; contact_receipt?: string; promo_receipt?: string } | null;
   id: string;
   booking_id: string;
   client_name: string | null;
@@ -542,6 +543,7 @@ const ContactSchema = z.object({
   email: z.string().trim().max(255).optional().or(z.literal("")),
   service: z.string().max(255).optional().or(z.literal("")),
   date: z.string().max(50).optional().or(z.literal("")),
+  arrival_preference: z.enum(arrivalChoices).optional(),
   time: z.string().max(50).optional().or(z.literal("")),
   message: z.string().max(5000).optional().or(z.literal("")),
   entry_instructions: z.string().max(1000).optional().or(z.literal("")),
@@ -864,7 +866,7 @@ export default async function handler(req: Req, res: Res) {
       email,
       service,
       date,
-      time,
+      time: legacyTime,
       message,
       entry_instructions: _entry_instructions_ignored,
       notes,
@@ -885,6 +887,9 @@ export default async function handler(req: Req, res: Res) {
     } = parsed.data;
 
     const isQuote = parsed.data.source === "quote";
+    let arrival = isQuote && date && parsed.data.arrival_preference
+      ? { date, choice: parsed.data.arrival_preference } : undefined;
+    const time = arrival ? undefined : legacyTime;
     const requestFrequency = parsed.data.service_key === "deep" || parsed.data.service_key === "moveinout"
       ? "onetime" : parsed.data.frequency ?? "every2weeks";
     const siteOrigin = gatehouseSiteOrigin();
@@ -1189,7 +1194,7 @@ export default async function handler(req: Req, res: Res) {
               // stored in the row, Stripe metadata, or email.
               access_notes: null,
               amount_cents: serverFirst ? Math.round(parseFloat(serverFirst) * 100) : null,
-              checklist: { rooms, free_cancellation: true, ...(emailEntry ? {email_only:true} : {}),
+              checklist: { rooms, ...(arrival ? { arrival_request: arrival } : {}), free_cancellation: true, ...(emailEntry ? {email_only:true} : {}),
                 ...(promoReceipt ? { promo_receipt: promoReceipt } : {}), ...bookingPriority(parsed.data.visit_priority, rooms), ...(receipt ? { contact_receipt: receipt } : {}) },
               status: "requested",
               is_test: testScale || (process.env.VERCEL_ENV === "preview" &&
@@ -1252,6 +1257,8 @@ export default async function handler(req: Req, res: Res) {
                 (visitRow.window ?? "") !== naturalKey.window || visitRow.amount_cents !== naturalKey.amountCents || visitRow.address?.trim().toLowerCase() !== naturalKey.address ||
                 visitRow.client_email?.trim().toLowerCase() !== naturalKey.email || visitRow.status === "cancelled"))
               return json(409,{ok:false,errors:{invite:"This quote was already used. Open your original visit email."}});
+            // A retry must describe the winning request, even across deployments.
+            if (!createdByThisCall) arrival = visitRow.checklist?.arrival_request;
             visitRowId = visitRow.id;
             // Keep contact with this visit. Older versions only put the phone
             // in the owner email, so neither private portal could read it.
@@ -1409,7 +1416,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
     // inquiry) the email IS the record, so a failed send still fails the
     // submission.
     const quoteNotice = isQuote ? ownerRequestEmailBody({
-      visitId: visitRowId, name, email, phone, service, date, window: time,
+      visitId: visitRowId, name, email, phone, service, date: arrival?.date ?? date, preference: arrival && arrivalLabel(arrival.choice), window: time,
       address: [address, city && !address?.toLowerCase().includes(city.toLowerCase()) ? city : null,
         zip && !address?.includes(zip) ? zip : null].filter(Boolean).join(", "),
       amountCents: serverFirst && Number.isFinite(Number(serverFirst)) ? Math.round(Number(serverFirst) * 100) : null,
@@ -1554,7 +1561,8 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         const hasPrice = !needsCustomQuote && Boolean(serverFirst || price);
         const requestLines = [
           date && `Requested date: ${emailDate(date)}`,
-          time && `Arrival preference: ${emailArrivalWindow(time)}`,
+          arrival && `Arrival preference: ${arrivalLabel(arrival.choice)} (not confirmed)`,
+          !arrival && time && `Arrival preference: ${emailArrivalWindow(time)}`,
           `Service: ${serviceLabel} · Frequency: ${requestFrequency === "onetime" ? "One-time" : "Every other week"}`,
           promoOriginal && `Promo applied. Original first visit: ${fmtUsd(String(promoOriginal / 100))}. Your first visit: ${priceDisplay}.`,
           invite?.promo_amount_cents && `Original quote: ${fmtUsd(String(invite.amount_cents / 100))}. Promo discount: ${fmtUsd(String((invite.amount_cents - invite.promo_amount_cents) / 100))}.`,
@@ -1626,6 +1634,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
       success: true,
       customerEmailSent,
       ownerEmailSent,
+      ...(arrival ? { arrival_preference: arrival.choice } : {}),
       ...(isQuote ? { created: createdByThisCall } : {}),
       ...(isQuote && (testScale || cutScale || /^(sk|rk)_test_/.test(process.env["STRIPE_SECRET_KEY"] ?? ""))
         ? { test_traffic: true } : {}),
