@@ -89,6 +89,12 @@ describe("Quo worker", () => {
     vi.stubEnv("VERCEL_ENV",env); vi.stubEnv("QUO_SMS_MODE","live");
     expect(await dispatch()).toBe(503); expect(rpc).not.toHaveBeenCalled(); expect(provider).not.toHaveBeenCalled();
   });
+  it("keeps the email-only rehearsal inert even with a configured pilot phone", async () => {
+    vi.stubEnv("VERCEL_ENV", "preview");
+    expect(await dispatch()).toBe(200);
+    expect(rpc).not.toHaveBeenCalled();
+    expect(provider).not.toHaveBeenCalled();
+  });
   it("refuses a real-card Stripe environment for a pilot send", async () => {
     vi.stubEnv("STRIPE_SECRET_KEY","sk_live_fixture");
     expect(await dispatch()).toBe(503); expect(rpc).not.toHaveBeenCalled(); expect(provider).not.toHaveBeenCalled();

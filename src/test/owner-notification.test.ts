@@ -213,6 +213,7 @@ describe("owner notification for a new quote", () => {
     const owner = ownerCalls[0] as ResendCall;
     expect(owner.subject).toContain("New quote request");
     expect(owner.subject).toContain("Test Client");
+    expect(owner.subject).not.toContain("[TEST]");
     expect(owner.html).toContain("123 Test Street");
     expect(owner.html).toContain("Sugar Hill");
     expect(owner.html).toContain("Standard cleaning");
@@ -226,6 +227,22 @@ describe("owner notification for a new quote", () => {
     const notified = events.filter((e) => e.event === "owner_notification");
     expect(notified).toHaveLength(1);
     expect(events.filter((e) => e.event === "owner_notification_failed")).toHaveLength(0);
+  });
+
+  it("labels the first pilot notice at full price and links only to the test dashboard", async () => {
+    const pilot = "https://sms-pilot.gatehousehomecleaning.com";
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("QUO_SMS_MODE", "pilot");
+    vi.stubEnv("QUO_PILOT_SITE_ORIGIN", pilot);
+    expect((await submitQuote(quoteBody())).code).toBe(200);
+    expect(rows[0]).toMatchObject({ is_test: true });
+    const [owner] = resendCalls;
+    expect(owner.subject).toMatch(/^\[TEST\]/);
+    for (const part of [owner.text, owner.html]) {
+      expect(part).toContain("test dashboard");
+      expect(part).toContain(pilot + "/owner?visit=" + VISIT_ID);
+      expect(part).not.toContain(OWNER_URL);
+    }
   });
 
   it("keeps ordinary requests visible during the public test-price window", async () => {

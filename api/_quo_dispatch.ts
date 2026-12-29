@@ -39,7 +39,10 @@ async function finish(job: string, outcome: Outcome, code: string | null, provid
 
 export async function dispatchQuo() {
   // Email-only rehearsal: no outbound text or queue claim.
-  if (process.env.VERCEL_ENV === 'preview') return;
+  if (process.env.VERCEL_ENV === "preview") {
+    if (process.env.QUO_SMS_MODE === "live") throw new Error("quo_configuration");
+    return;
+  }
   const mode = process.env.QUO_SMS_MODE;
   if (mode !== "live" && mode !== "pilot") return;
   const apiKey = process.env.QUO_API_KEY;

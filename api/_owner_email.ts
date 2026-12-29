@@ -50,9 +50,16 @@ export type OwnerRequestNotice = {
 
 };
 
+export function isOwnerPilot(): boolean {
+  return process.env.VERCEL_ENV === "preview" && process.env.QUO_SMS_MODE === "pilot";
+}
+
 export function ownerRequestEmailBody(n: OwnerRequestNotice): { subject: string; html: string; text: string } {
-  const heading = n.isTest ? "TEST BOOKING — cleaning request" : "New cleaning request";
-  const next = n.needsCustomQuote
+  // Pilot bookings use normal prices but live in a separate dashboard.
+  const pilot = isOwnerPilot();
+  const heading = pilot ? "Test booking — test dashboard only" : n.isTest ? "TEST BOOKING — cleaning request" : "New cleaning request";
+  const next = pilot ? "This rehearsal is only in the test dashboard. No action is needed. Do not dispatch cleaners."
+    : n.needsCustomQuote
     ? "Review the scope and send a custom price before confirming."
     : n.scopeReview ? "Review the scope before confirming."
     : "Check the request. A card may not be ready yet.";
@@ -76,7 +83,7 @@ export function ownerRequestEmailBody(n: OwnerRequestNotice): { subject: string;
     firstName: "Gatehouse", heading, paragraphs: [next, details],
     action: { url, label: "Open request" }, linkNote: false, supportNote: false,
   });
-  const subject = `New quote request${n.isTest ? " [TEST]" : ""} — ${n.name || n.bookingId || "review"}${n.date ? `, ${emailDate(n.date)}` : ""}`;
+  const subject = `${pilot ? "[TEST] " : ""}New quote request${n.isTest && !pilot ? " [TEST]" : ""} — ${n.name || n.bookingId || "review"}${n.date ? `, ${emailDate(n.date)}` : ""}`;
   return { subject, html, text };
 }
 

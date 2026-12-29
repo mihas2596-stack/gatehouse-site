@@ -18,7 +18,7 @@ import { gatehouseSiteOrigin } from "./_origin.js";
 // signed upload URL (bytes never pass through this function).
 
 import { reportReplyAddress } from "./_report_reply.js";
-import { ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
+import { isOwnerPilot, ownerNotificationEmail, ownerPanelUrl } from "./_owner_email.js";
 import {
   dbConfigured,
   dbSelect,
@@ -1102,7 +1102,7 @@ async function sendOwnerEmail(visitId: string, subject: string, text: string): P
     const r = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: FROM_EMAIL, to: [ownerNotificationEmail()], subject, text: `${text}\n\nOpen visit: ${ownerPanelUrl(visitId)}` }),
+      body: JSON.stringify({ from: FROM_EMAIL, to: [ownerNotificationEmail()], subject: isOwnerPilot() ? `[TEST] ${subject}` : subject, text: `${text}\n\nOpen visit: ${ownerPanelUrl(visitId)}` }),
       signal: AbortSignal.timeout(15000),
     });
     return r.ok;
