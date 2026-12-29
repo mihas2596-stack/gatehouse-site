@@ -98,6 +98,11 @@ describe("owner two-person assignment", () => {
     fireEvent.click(preview);
     expect(preview.parentElement).toHaveTextContent("Alex · Kitchen");
     expect(preview.parentElement).toHaveTextContent("Bailey · Bathroom, Bedroom");
+    click("Swap entry duty and room assignments");
+    expect(screen.getByLabelText("Cleaner")).toHaveValue("b");
+    expect(screen.getByLabelText(partnerLabel)).toHaveValue("a");
+    expect(preview.parentElement).toHaveTextContent("Bailey · Kitchen");
+    expect(preview.parentElement).toHaveTextContent("Alex · Bathroom, Bedroom");
     expect(calls.some(c => c.action === "assign_confirm")).toBe(false);
   });
 
@@ -112,9 +117,9 @@ describe("owner two-person assignment", () => {
 
   it("fetches each private URL on demand and never mixes role links", async () => {
     const { calls, writeText } = await setup(true);
-    click("Copy second link · Bailey");
+    click("Copy link · Bailey");
     await screen.findByText(/Link copied for Bailey/);
-    click("Copy lead link · Alex");
+    click("Copy link · Alex");
     await screen.findByText(/Link copied for Alex/);
     expect(writeText.mock.calls).toEqual([[second], [lead]]);
     const request = { action: "get_cleaner_link", booking_id: "b1", expected_cleaner_id: "a", expected_partner_id: "b" };
@@ -124,7 +129,7 @@ describe("owner two-person assignment", () => {
 
   it.each(["", lead])("blocks an absent or duplicate second URL (%s)", async partner_url => {
     const { writeText } = await setup(true, { url: lead, partner_url });
-    click("Copy second link · Bailey");
+    click("Copy link · Bailey");
     await screen.findByText(/links couldn’t be verified/);
     expect(writeText).not.toHaveBeenCalled();
   });
@@ -132,7 +137,7 @@ describe("owner two-person assignment", () => {
   it("can remove a partner without changing the lead or leaving a private URL visible", async () => {
     const { calls, writeText } = await setup(true);
     writeText.mockRejectedValueOnce(new Error("Unavailable"));
-    click("Copy second link · Bailey");
+    click("Copy link · Bailey");
     expect(await screen.findByDisplayValue(second)).toBeInTheDocument();
     click("Change team");
     expect(screen.getByLabelText(partnerLabel)).toHaveValue("b");

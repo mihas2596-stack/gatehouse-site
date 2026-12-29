@@ -1,3 +1,4 @@
+import { teamApprovalOnly, type Checklist } from "./_room_report.js";
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } from "./_email_copy.js";
@@ -44,6 +45,7 @@ import { cleanupExpiredPhotos } from "./_photo_retention.js";
 // resolve the client by email and hydrate the customer's metadata from
 // the booking's own record before the charge/reminder selection runs.
 type BookingRow = {
+  checklist?: Checklist | null;
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; cleaner_name: string | null;
   client_email: string | null; report_sent_at: string | null;
@@ -135,16 +137,16 @@ async function reminderBouncedAfter(bookingId: string, afterIso: string, bounceE
 async function checkReminderVisit(bookingId: string | undefined, recipient: string): Promise<{ blocked: boolean; visitId: string | null }> {
   if (!bookingId || !dbConfigured()) return { blocked: false, visitId: null };
   // A verified reply can record an issue on the visit before Stripe reflects it.
-  const result = await dbSelectStrict<Pick<BookingRow, "id" | "issue_open" | "issue_ever" | "client_email">>(
+  const result = await dbSelectStrict<Pick<BookingRow, "id" | "issue_open" | "issue_ever" | "client_email" | "checklist">>(
     "gh_visits",
-    `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1&select=id,issue_open,issue_ever,client_email`,
+    `booking_id=eq.${encodeURIComponent(bookingId)}&order=visit_no.desc&limit=1&select=id,issue_open,issue_ever,client_email,checklist`,
   );
   const visit = result.rows[0];
   // A shared Stripe customer may have a different address from this visit.
   const address = visit?.client_email?.trim().toLowerCase();
   const mismatch = Boolean(address && address !== recipient.trim().toLowerCase());
   return {
-    blocked: !result.ok || mismatch || visit?.issue_open === true || visit?.issue_ever === true,
+    blocked: !result.ok || mismatch || teamApprovalOnly(visit?.checklist) || visit?.issue_open === true || visit?.issue_ever === true,
     visitId: visit?.id ?? null,
   };
 }

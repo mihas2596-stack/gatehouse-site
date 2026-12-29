@@ -45,6 +45,7 @@ export type AttentionVisit = {
   owner_notification?: string | null;
   confirmation_email?: string | null;
   cleaner_concern_open?: boolean;
+  team_attention?: boolean;
   entry_agreed?: boolean;
   visit_date?: string | null;
   window?: string | null;
@@ -251,6 +252,10 @@ export const ownerAlert = (v: AttentionVisit, paymentFailed = v.payment_failed):
     order: 2, label: "Review cleaner concern", reason: "Your cleaner needs an answer before finishing.",
     focus: "report", next: "Respond to the cleaner",
   };
+  if (v.team_attention) return {
+    order: 2, label: "Check team reports", focus: "cleaner",
+    reason: "Check entry, incomplete work or missing photos.", next: "Check each cleaner’s report",
+  };
   if (paymentFailed && !v.charge_waived) return {
     order: 2, label: "Review payment", focus: "payment",
     reason: v.payment_requires_action ? "The customer needs to confirm their card on the report page." : "A payment attempt failed.",
@@ -295,6 +300,7 @@ export const attentionItems = (v: AttentionVisit): AttentionItem[] => {
     return pendingSameCleaner(v) ? [{ label: "Check cleaner availability", focus: "summary" }] : [];
   }
   const items: AttentionItem[] = [];
+  if (v.team_attention) items.push({ label: "Check team reports", focus: "cleaner" });
   if (v.cleaner_concern_open) items.push({ label: "Open the cleaner’s concern", focus: "report" });
   if (v.issue_open) items.push({ label: "Open to resolve the issue", focus: "report" });
   const dispatch = dispatchAlert(v);

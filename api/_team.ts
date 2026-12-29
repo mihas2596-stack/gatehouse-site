@@ -21,6 +21,10 @@ export function partnerLinkUrl(primaryToken: string, partnerId: string): string 
   return "";
 }
 
+export function submittedBy(all: Checklist, role: TeamRole) {
+  return role === "partner" ? all.partner_done : all.lead_done;
+}
+
 export function teamScope(all: Checklist, role: TeamRole) {
   const partner = partnerRoomNames(all.rooms);
   const owns = (room: string) => partner.has(room) === (role === "partner");
@@ -28,7 +32,8 @@ export function teamScope(all: Checklist, role: TeamRole) {
     ...all, rooms: all.rooms.filter(r => owns(r.name)),
     concerns: all.concerns?.filter(c => owns(c.room)),
     problem_note: role === "partner" ? all.partner_note : all.problem_note,
-    partner_note: undefined, partner_done: undefined, team_revisions: undefined,
+    partner_note: undefined, partner_done: undefined, lead_done: undefined, team_revisions: undefined,
+    correction: all.correction && owns(all.correction.room) ? all.correction : undefined,
   };
 }
 

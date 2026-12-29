@@ -1,7 +1,7 @@
 import { issuePromo, validPromoAmount } from "./_promo.js";
 import { jobDispatch } from "./_job_response.js";
 import { loadQuoNotices } from "./_quo_owner.js";
-import { allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
+import { teamApprovalOnly, roomNeeds, allRoomsSkipped, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 import { createInvitation } from "./_invitation.js";
 import { accessState, grantAccess, readEntry } from "./_entry_gate.js";
 // Owner visit lists, private quote invitations and email access confirmation.
@@ -104,6 +104,7 @@ function annotateVisit(
   v: VisitRow,
   openedAt: string | null,
   entry?: AccessRow | null,
+  photos: { room: string; kind: string }[] = [],
 ): Record<string, unknown> {
   // Strip the token hash AND the v2 issuance metadata: the panel only
   // needs to know whether the link is reusable, never the internals.
@@ -124,10 +125,17 @@ function annotateVisit(
     typeof v["visit_date"] === "string" ? v["visit_date"] : null,
   );
   const gate = accessState(v, entry);
+  const work = v.checklist;
+  const rooms = work?.rooms ?? [];
+  const teamAttention = v.report_status === "draft" && !!(v.cleaner_profile as { partner?: unknown })?.partner &&
+    !v.reclean_status && (gate.changedAfterStart || work?.team_photo_review?.length ||
+      rooms.some(r => r.result && (r.result !== "complete" || r.items.some(item => !item.done) ||
+        roomNeeds(r, photos, typeof v.no_photo_zones === "string" ? v.no_photo_zones : null, rooms.map(room => room.name)))));
   const dispatch = jobDispatch(v);
   if (dispatch?.access === "confirmed" && !gate.confirmed) dispatch.access = null;
   return {
     ...rest,
+    ...(teamAttention ? { team_attention: true } : {}),
     dispatch,
     entry_ready: gate.ready, entry_authorized: gate.confirmed,
     entry_confirmed_by: gate.source, entry_changed_after_start: gate.changedAfterStart,
@@ -142,7 +150,7 @@ function annotateVisit(
     // the panel offers an explicit upgrade instead of silently replacing.
     cleaner_link_reusable: Boolean(cleaner_token_hash) && cleaner_link_version === "v2" && typeof cleaner_link_issuance === "string" && cleaner_link_issuance.length > 0,
     // Both list and detail need the same deadline after a refresh.
-    auto_charge_deadline: deadlineMs === null ? null : new Date(deadlineMs).toISOString(),
+    auto_charge_deadline: deadlineMs === null || teamApprovalOnly(work) ? null : new Date(deadlineMs).toISOString(),
   };
 }
 
@@ -365,7 +373,7 @@ export default async function handler(req: Req, res: Res) {
           reportSentAt: typeof visit["report_sent_at"] === "string" ? (visit["report_sent_at"] as string) : null,
           events: journalEvents,
           issueOpenRow: typeof visit["issue_open"] === "boolean" ? (visit["issue_open"] as boolean) : null,
-          issueEverRow: typeof visit["issue_ever"] === "boolean" ? (visit["issue_ever"] as boolean) : null,
+          issueEverRow: teamApprovalOnly(visit.checklist) || visit["issue_ever"] === true,
           // P02: same bounced input as the charge action — the panel
           // must not offer a timer charge the server would refuse.
           bounced: typeof visit["report_bounced"] === "boolean" ? (visit["report_bounced"] as boolean) : null,
@@ -406,7 +414,7 @@ export default async function handler(req: Req, res: Res) {
       return json(200, {
         ok: true,
         visit: {
-          ...annotateVisit(visit, openedAt, entryRead),
+          ...annotateVisit(visit, openedAt, entryRead, photos),
           sms_notices: sms.notices.get(visitId) ?? [],
           sms_latest: sms.delivery.get(visitId) ?? null,
           sms_status_unavailable: !sms.available,
@@ -473,6 +481,7 @@ export default async function handler(req: Req, res: Res) {
     const visits = page.slice(0, 100);
     const ids = visits.map((v) => v.id);
     const counts = new Map<string, number>();
+    const afterPhotos = new Map<string, {room: string; kind: string}[]>();
     // Cabinets audit (fix 2): report photos and the client's own
     // complaint attachments are counted separately — the list labels
     // them "Cleaning report: N photos" and "Issue attachments: N".
@@ -482,13 +491,18 @@ export default async function handler(req: Req, res: Res) {
     // oldest visits' signals). signalsTruncated is reported below.
     let signalsTruncated = false;
     if (ids.length > 0) {
-      const photosRes = await dbSelectPaged<{ visit_id: string; kind: string }>(
+      const photosRes = await dbSelectPaged<{ visit_id: string; kind: string; room: string }>(
         "gh_photos",
         `visit_id=in.(${ids.join(",")})`,
       );
       if (!photosRes.ok) return json(502, { ok: false, error: "db_error" });
       signalsTruncated ||= photosRes.truncated;
       for (const ph of photosRes.rows) {
+        if (ph.kind === "after") {
+          const group = afterPhotos.get(ph.visit_id) ?? [];
+          group.push(ph);
+          afterPhotos.set(ph.visit_id, group);
+        }
         if (ph.kind === "client") issuePhotoCounts.set(ph.visit_id, (issuePhotoCounts.get(ph.visit_id) ?? 0) + 1);
         else counts.set(ph.visit_id, (counts.get(ph.visit_id) ?? 0) + 1);
       }
@@ -694,7 +708,7 @@ export default async function handler(req: Req, res: Res) {
       next_offset: page.length > 100 ? offset + 100 : null,
       visits: [...visits.map((v) => {
         return {
-          ...annotateVisit(v, opened.get(v.id) ?? null, entries.get(v.id) ?? null),
+          ...annotateVisit(v, opened.get(v.id) ?? null, entries.get(v.id) ?? null, afterPhotos.get(v.id)),
           sms_notices: sms.notices.get(v.id) ?? [],
           ...(emailStatuses.statuses.get(v.id) ?? NO_EMAIL_STATUSES),
           photo_count: counts.get(v.id) ?? 0,

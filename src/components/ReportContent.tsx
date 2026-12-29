@@ -42,11 +42,12 @@ export function ReviewNotice({ report, children }: {
   const end = report.report_window_ends ?? (!blocked ? report.deadline : null);
   const date = !report.review_elapsed && end ? fmtDeadline(end) : "";
   const automatic = !blocked && !report.review_elapsed && report.deadline && children;
-  if (!date && !automatic && report.charge_timer_block_reason !== "issue_ever") return null;
+  if (!date && !automatic && report.charge_timer_block_reason !== "issue_ever" && report.charge_timer_block_reason !== "approval_required") return null;
   return (
     <div className="mb-4 space-y-1 rounded-xl bg-sage/20 p-3 text-left">
       {date && <p className="text-base text-sage-foreground">Review by <strong>{date}</strong> (Atlanta time).</p>}
       {automatic && <p className="text-sm">{children}</p>}
+      {report.charge_timer_block_reason === "approval_required" && <p className="text-sm font-medium">We’ll charge your card only if you approve this report.</p>}
       {report.charge_timer_block_reason === "issue_ever" && <p className="text-sm font-medium">Automatic payment is disabled for this visit because an issue was reported.</p>}
     </div>
   );

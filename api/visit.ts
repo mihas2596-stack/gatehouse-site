@@ -1,7 +1,7 @@
 import { accessState, grantAccess, readEntry, unsafeEntryNote, writeEntry } from "./_entry_gate.js";
 import { readPriority } from "./_visit_priority.js";
 import { freeCancellation } from "../src/config/cancellation.js";
-import { cleaningStarted, reportSubmitted } from "./_room_report.js";
+import { teamApprovalOnly, type Checklist, cleaningStarted, reportSubmitted } from "./_room_report.js";
 import { parseArrivalWindow, arrivalWindowDetail } from "../src/lib/arrivalWindow.js";
 import { pendingVisitDeadline } from "../src/lib/pending-visit.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
@@ -925,6 +925,8 @@ export default async function handler(req: Req, res: Res) {
     const atomicEntry = !!row && "entry_epoch" in row;
     const checklist = storedObject(row?.checklist);
     const emailOnly = checklist.email_only === true;
+    const timerReason = timerBlockReason({ ...issueStateFrom(events, row?.issue_open ?? null, row?.issue_ever ?? null), bounced: row?.report_bounced ?? false }) ??
+      (teamApprovalOnly(checklist as Checklist) ? "approval_required" : null);
     const profile = storedObject(row?.cleaner_profile);
     const partner = storedObject(profile.partner);
     const partnerId = typeof partner.id === "string" ? partner.id : "";
@@ -986,8 +988,8 @@ export default async function handler(req: Req, res: Res) {
         // on /visit and /report — a resolved dispute (issue_ever) or a
         // bounced report blocks the countdown too, never just an open
         // issue. The timer predicate here must match the charge gate.
-        charge_timer_blocked: timerBlockReason({ ...issueStateFrom(events, row?.issue_open ?? null, row?.issue_ever ?? null), bounced: row?.report_bounced ?? false }) !== null,
-        charge_timer_block_reason: timerBlockReason({ ...issueStateFrom(events, row?.issue_open ?? null, row?.issue_ever ?? null), bounced: row?.report_bounced ?? false }),
+        charge_timer_blocked: timerReason !== null,
+        charge_timer_block_reason: timerReason,
         cancel_fee_cents: fee,
         cancel_fee: money(fee) ?? "$0",
         cancelled_scope: meta["gh_cancel_scope"] ?? "",

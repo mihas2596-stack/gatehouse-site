@@ -1,6 +1,6 @@
 import { readPriority } from "./_visit_priority.js";
 import { authorizeSmsVisitScope, bookingReadToken, type SmsVisitScope } from "./_booking_links.js";
-import { customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
+import { teamApprovalOnly, customerRooms, roomPhotosBlocked, type Checklist } from "./_room_report.js";
 // /api/report — client-facing photo-report portal endpoint.
 //
 // The client reaches /report?bt=<booking token> from the "your report is
@@ -956,6 +956,7 @@ export default async function handler(req: Req, res: Res) {
       // handler re-reads both (refreshAfterCharge below) and the
       // rebuilt view must reflect the reopened issue / new payment
       // state, not the pre-charge snapshot.
+      const approvalOnly = teamApprovalOnly(row?.checklist);
       const timerIssue = issueStateFrom(events, row?.issue_open ?? null, row?.issue_ever ?? null);
       const timerBounced = (row?.report_bounced ?? false) || meta["gh_report_bounced"] === "1";
       // TASK 1 (fix6): the owner's latest decision on the issue, and
@@ -971,7 +972,7 @@ export default async function handler(req: Req, res: Res) {
       // only at midnight NY on the visit date, so showing sent + 24h
       // tells the client they will be charged days before the visit.
       // autoChargeDeadlineMs is max(visit-date start NY, sent + 24h).
-      const deadlineMs = sentAt && !timerBounced
+      const deadlineMs = sentAt && !timerBounced && !approvalOnly
         ? autoChargeDeadlineMs(sentAt, meta["gh_confirmed_date"] || row?.visit_date || "")
         : null;
       // Mirror both POST windows without using the customer's device clock.
@@ -1047,8 +1048,8 @@ export default async function handler(req: Req, res: Res) {
         // when the timer actually runs: an open issue, a resolved
         // dispute (ever) or a bounced report blocks it, and "sent"
         // never means delivered or read.
-        charge_timer_blocked: timerIssue.open || timerIssue.ever || timerBounced,
-        charge_timer_block_reason: timerIssue.open ? "issue_open" : (timerBounced ? "bounced" : (timerIssue.ever ? "issue_ever" : null)),
+        charge_timer_blocked: approvalOnly || timerIssue.open || timerIssue.ever || timerBounced,
+        charge_timer_block_reason: timerIssue.open ? "issue_open" : (timerBounced ? "bounced" : (timerIssue.ever ? "issue_ever" : approvalOnly ? "approval_required" : null)),
         // RA19: with a visit row, receipt and post-payment-issue flags
         // come ONLY from this visit (row + its journal). Shared
         // customer metadata may carry another booking's flags — a null

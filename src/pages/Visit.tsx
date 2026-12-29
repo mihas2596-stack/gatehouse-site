@@ -1172,7 +1172,7 @@ const Visit = () => {
       <div className="min-w-0 text-left">
         <p className="text-sm uppercase tracking-wide text-muted-foreground">{data.cleaner.lead_name ? "Your cleaning team" : "Your cleaner"}</p>
         <p className="font-heading text-xl font-bold break-words">{data.cleaner.name}</p>
-        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} is your lead cleaner{data.email_only ? ". Gatehouse coordinates access." : " and handles entry."}</p>}
+        {data.cleaner.lead_name && <p className="text-sm">{data.cleaner.lead_name} will take care of entry and lock-up if needed.{data.email_only && " Gatehouse coordinates access."}</p>}
         {!data.email_only && data.cleaner.phone && (
           <p className="text-sm">
             <a className="inline-flex min-h-11 items-center font-medium underline underline-offset-4" href={`tel:${data.cleaner.phone.replace(/\D/g, "")}`}>Call cleaner {data.cleaner.lead_name || data.cleaner.name}</a> · {data.cleaner.phone}
@@ -1435,7 +1435,7 @@ const Visit = () => {
                 {data.entry?.has_secret && <p className="mt-3 text-sm text-foreground">Entry details are saved for this visit.</p>}
                 <details className="mt-3 text-sm text-muted-foreground">
                   <summary className="cursor-pointer font-medium">Who can see entry details?</summary>
-                  <p className="mt-2">Your code is encrypted. Only your assigned lead cleaner can see it on the day of the visit, after access is confirmed. Access ends when the visit is finished or canceled.</p>
+                  <p className="mt-2">Your code is encrypted. Only the cleaner assigned to handle entry can see it on the day of the visit, after access is confirmed. Access ends when the visit is finished or canceled.</p>
                   <p className="mt-2">If your cleaner changes, check your entry settings. Removing a code here won’t disable it on your lock.</p>
                 </details>
                 </div>
@@ -1465,8 +1465,8 @@ const Visit = () => {
                 </details>}
                 <details className="mt-3 border-t border-border">
                   <summary className="cursor-pointer pt-3 pb-2 font-medium">{entryNote.trim() ? "Your note for the cleaner" : "Add a note for your cleaner"}</summary>
-                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">{data.team_note_version ? "Anything your lead cleaner should know about entry?" : "Anything we should know about access, pets, or rooms to clean last?"}</label>
-                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">{data.cleaner?.lead_name ? "Only the lead cleaner sees this entry note on the team." : "Gatehouse and your cleaner can see this note."} Put codes in encrypted Entry details only.</p>
+                  <label htmlFor="v-entry-note" className="block text-sm font-medium mb-1.5">{data.team_note_version ? "Anything your entry contact should know?" : "Anything we should know about access, pets, or rooms to clean last?"}</label>
+                  <p id="v-entry-note-help" className="text-sm text-muted-foreground mb-2">{data.cleaner?.lead_name ? "Only the cleaner assigned to handle entry sees this note on the team." : "Gatehouse and your cleaner can see this note."} Put codes in encrypted Entry details only.</p>
                   <textarea
                     id="v-entry-note" disabled={busy} value={entryNote} onChange={(e) => { setEntryNote(e.target.value); setNoteSaved(false); }} maxLength={500} rows={2}
                     aria-describedby="v-entry-note-help"

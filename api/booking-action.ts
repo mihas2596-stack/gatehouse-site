@@ -8,7 +8,7 @@ import { canReplayDelivery, retryReportEmail, sendReportEmail } from "./_report_
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { priceWithFrequency, type BookingFrequency } from "../src/lib/bookingFrequency.js";
-import { allRoomsSkipped, scopeReviewRooms, cleaningStarted, reportSubmitted, customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
+import { allRoomsSkipped, teamReviewRooms, teamApprovalOnly, cleaningStarted, reportSubmitted, customerRooms, roomNeeds, roomPhotosBlocked, skipNeedsOwner, type Checklist } from "./_room_report.js";
 // POST /api/booking-action
 //
 // Operator actions for a booking: approve | dispute | resolve | charge | status | confirm | send_report.
@@ -43,6 +43,7 @@ import {
   newCleanerToken, hashToken, tokenHashEquals, storageSignDownload,
   storageSignUpload, storageObjectInfo, storageRemove, ALLOWED_PHOTO_TYPES, MAX_PHOTO_BYTES,
 } from "./_db.js";
+import { partnerRoomNames } from "../src/lib/teamRooms.js";
 import { partnerLinkUrl } from "./_team.js";
 import { isOwnerAuth } from "./_owner_auth.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
@@ -1339,10 +1340,10 @@ function clearPriorLink(row: BookingRow) {
 // The existing primary roster ID remains authoritative for calls and entry.
 // A partner gets a dedicated link bound to this issuance and their roster ID.
 function activePartner(visit: VisitRowLite | BookingRow) {
-  // Returned reports and re-cleans are handled by one cleaner. This mirrors
+  // Published follow-ups are handled by one cleaner. This mirrors
   // the role check in cleaner.ts, including the resubmission phase.
   if (visit.reclean_status?.match(/^(scheduled|submitted|completed)$/) ||
-      visit.report_status === "returned" || visit.checklist?.previous_report) return undefined;
+      (visit.report_status === "returned" && !visit.checklist?.team_correction) || visit.checklist?.previous_report) return undefined;
   return parseCleanerProfile(visit.cleaner_profile).partner;
 }
 
@@ -3522,7 +3523,7 @@ export default async function handler(req: Req, res: Res) {
           return json(409, { ok: false, error: "visit_cancelled", status: visitRow.status });
         }
         if (allRoomsSkipped(visitRow.checklist?.rooms)) return json(409, { ok: false, error: "no_work_completed" });
-        if (visitRow.report_status === "submitted" && scopeReviewRooms(visitRow.checklist?.rooms).length && !parsed.data.reviewed_scope) {
+        if (visitRow.report_status === "submitted" && (teamReviewRooms(visitRow.checklist).length || visitRow.checklist?.team_access_review) && !parsed.data.reviewed_scope) {
           return json(409, { ok: false, error: "scope_review_required" });
         }
         if (visitRow.checklist?.concerns?.some((c) => !c.decision)) return json(409, { ok: false, error: "owner_decision_required" });
@@ -3793,7 +3794,9 @@ export default async function handler(req: Req, res: Res) {
           : visitRow.report_sent_at
             ? `id=eq.${visitRow.id}&report_sent_at=eq.${encodeURIComponent(visitRow.report_sent_at)}&status=eq.report_sent${issueGuard}`
             : `id=eq.${visitRow.id}&report_status=eq.sent&status=eq.report_sent${issueGuard}`;
-        const claimed = await dbUpdateCount("gh_visits", casMatch, {
+        const teamGuard = visitRow.checklist?.lead_done && visitRow.updated_at
+          ? `&updated_at=eq.${encodeURIComponent(visitRow.updated_at)}` : "";
+        const claimed = await dbUpdateCount("gh_visits", casMatch + teamGuard, {
           report_status: "sent",
           report_sent_at: sentAt,
           status: "report_sent",
@@ -3898,7 +3901,7 @@ export default async function handler(req: Req, res: Res) {
             frequency: await loadBookingFrequency(bookingId, { events }),
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
             deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
-            autoChargeBlocked: row ? issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",
+            autoChargeBlocked: row ? teamApprovalOnly(visitRow?.checklist) || issueStateFrom(events, row.issue_open ?? null, row.issue_ever ?? null).ever : meta["gh_issue_ever"] === "1",
           });
           try {
             const resp = await sendReportEmail(visitRow?.id ?? "", visitRow?.checklist ?? null, sentAt, RESEND_API_KEY, JSON.stringify({
@@ -4953,9 +4956,20 @@ export default async function handler(req: Req, res: Res) {
           if (!snapshot.ok) return json(502, { ok: false, error: "db_unavailable" });
           previous = { rooms: customerRooms(visit.checklist.rooms), paths: snapshot.rows.map((p) => p.storage_path) };
         }
-        corrected = { ...visit.checklist, previous_report: previous, delivery: undefined,
+        corrected = { ...visit.checklist, previous_report: previous, delivery: undefined, correction_note: undefined,
           ...(room ? { correction: { room, task: noteText } } : {}),
           rooms: visit.checklist.rooms.map((r) => r.name === room ? { ...r, result: undefined, client_requested_skip: undefined } : r) };
+      }
+      // An unpublished team correction reopens only the responsible
+      // cleaner. The other submission stays frozen, including on retries.
+      if (corrected && room && visit.report_status === "submitted" && !corrected.previous_report &&
+          activePartner(visit) && corrected.lead_done && corrected.partner_done) {
+        const role = partnerRoomNames(corrected.rooms).has(room) ? "partner" : "lead";
+        corrected.team_correction = true;
+        delete corrected.submitted_at;
+        if (role === "partner") delete corrected.partner_done;
+        else delete corrected.lead_done;
+        corrected.team_revisions = { ...corrected.team_revisions, [role]: randomBytes(16).toString("hex") };
       }
       // L1: claim the report state this return was decided on — a
       // concurrent return, or a return racing a cleaner re-publish,
