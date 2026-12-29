@@ -1,3 +1,4 @@
+import { arrivalLabel, type ArrivalRequest } from "../src/lib/arrivalPreference.js";
 import { authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
 import { pendingVisitDeadline, pendingVisitUpdate } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
@@ -17,6 +18,7 @@ import { measureVerifiedCard } from "./_card_measurement.js";
 // per-booking journal) are the source of truth for this booking's own
 // price, confirmation and email history.
 type BookingRow = {
+  checklist?: { arrival_request?: ArrivalRequest } | null;
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; service: string | null; visit_date: string | null;
   stripe_customer_id?: string | null;
@@ -787,6 +789,8 @@ export default async function handler(req: Req, res: Res) {
             if (row.amount_cents != null && row.amount_cents > 0) booking.first = (row.amount_cents / 100).toFixed(2);
             if (row.service) booking.service = row.service;
             if (row.visit_date) booking.date = row.visit_date;
+            const preference = row.checklist?.arrival_request;
+            if (preference && preference.date === row.visit_date) booking.arrival_preference = arrivalLabel(preference.choice);
           }
           const confirmEv = latestEvent(events, "visit_confirmed");
           const cust = await bookingCardCustomer(revisitKey, bookingId, p.email, row?.stripe_customer_id);

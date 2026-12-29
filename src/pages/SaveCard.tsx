@@ -16,6 +16,7 @@ type SavedCardOption = { id: string; brand: string; last4: string; exp_month?: n
 type BookingSummary = {
   request_received?: string; first?: string; recurring?: string; service?: string; first_service?: string; date?: string; frequency?: string | null;
   has_card?: string; card_confirmed?: string; card_brand?: string; card_last4?: string;
+  arrival_preference?: string;
   booking_confirmed?: string; confirmed_date?: string; confirmed_window?: string;
   visit_state?: string; auto_charge_blocked?: string; confirm_by?: string;
   cards?: SavedCardOption[];
@@ -205,6 +206,7 @@ export default function SaveCard() {
           {booking && (hasVisit || hasCard) && <dl className="rounded-xl border border-border bg-card p-4 text-left space-y-2 mb-4">
             {booking.service && <div><dt className="font-semibold">Service</dt><dd>{booking.service}</dd></div>}
             {(booking.confirmed_date || booking.date) && <div><dt className="font-semibold">{confirmed ? "Confirmed date" : "Requested date"}</dt><dd>{formatDateLong(booking.confirmed_date || booking.date)}</dd></div>}
+            {!confirmed && booking.arrival_preference && <div><dt className="font-semibold">Arrival preference (not confirmed)</dt><dd>{booking.arrival_preference}</dd></div>}
             {booking.first && <div><dt className="font-semibold">This visit</dt><dd>{priceWithFrequency(fmtMoney(booking.first), booking.frequency)}</dd></div>}
             {hasCard && <div><dt className="font-semibold">Card on file</dt><dd>{cardIdentified ? cardLabel : "Couldn't identify"}</dd></div>}
             {done && <div><dt className="font-semibold">Due today</dt><dd>$0</dd></div>}
