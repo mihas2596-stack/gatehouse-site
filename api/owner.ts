@@ -150,7 +150,7 @@ function annotateVisit(
     // the panel offers an explicit upgrade instead of silently replacing.
     cleaner_link_reusable: Boolean(cleaner_token_hash) && cleaner_link_version === "v2" && typeof cleaner_link_issuance === "string" && cleaner_link_issuance.length > 0,
     // Both list and detail need the same deadline after a refresh.
-    auto_charge_deadline: deadlineMs === null ? null : new Date(deadlineMs).toISOString(),
+    auto_charge_deadline: deadlineMs === null || teamApprovalOnly(work) ? null : new Date(deadlineMs).toISOString(),
   };
 }
 

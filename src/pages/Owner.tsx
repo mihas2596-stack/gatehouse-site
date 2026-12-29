@@ -112,6 +112,7 @@ type Visit = {
   entry_confirmed_by?: string | null; entry_changed_after_start?: boolean;
   lockup_on?: string | null;
   reclean_date?: string | null;
+  reclean_cleaner_name?: string | null;
   reclean_status?: string | null;
   entry_method?: string | null;
   entry_detail?: string | null;
@@ -206,9 +207,15 @@ function CleanerPicker({ roster, lead, partner, onLead, onPartner, changing = fa
             {partner && !candidates.some(c => c.id === partner) && <option disabled value={partner}>Choose another second cleaner</option>}
             {candidates.map(option)}
           </select>
-          {partner && <p className="mt-2 text-sm">Check availability with both cleaners. {emailOnly ? "Check today’s confirmation on the visit page. You confirm entry by email only if the client replies directly. The first cleaner handles entry and lock-up." : "The first cleaner confirms entry and handles lock-up."} Share each link privately. Each cleaner submits their own report.</p>}
+          {partner && <div className="mt-2 text-sm">
+            <p><strong>{active.find(r => r.id === lead)?.name || "The first cleaner"}</strong> handles entry and lock-up. {emailOnly && "You confirm entry by email only if the client replies directly. "}Either cleaner can start once inside. Each submits a separate report.</p>
+            {candidates.some(r => r.id === partner) && active.some(r => r.id === lead) &&
+              <button type="button" className="min-h-11 underline" onClick={() => { onLead(partner); onPartner(lead); }}>
+                Swap entry duty and room assignments
+              </button>}
+          </div>}
           {partner && rooms.length > 0 && <RoomSplit preview rooms={rooms}
-            lead={active.find(r => r.id === lead)?.name ?? "Lead cleaner"}
+            lead={active.find(r => r.id === lead)?.name ?? "Entry contact"}
             partner={candidates.find(r => r.id === partner)?.name ?? "Second cleaner"} />}
         </>
       )}
@@ -250,7 +257,7 @@ function TeamReports({ visit, photos, lead, partner }: { visit: Visit; photos: P
         missing.length > 0 || rooms.some(r => r.result && (r.result !== "complete" ||
           r.items.some(it => !it.done) || work.team_photo_review?.includes(r.name))) ||
         work.concerns?.some(c => !c.decision && rooms.some(r => r.name === c.room)));
-      const started = !!work.team_revisions?.[role] || own.length || rooms.some(r => r.result || r.items.some(it => it.done));
+      const started = work.team_started_by === role || !!work.team_revisions?.[role] || own.length || rooms.some(r => r.result || r.items.some(it => it.done));
       const state = needsReview ? "Needs attention" : submitted ? "Report submitted" : started ? "In progress" : "Not started";
       const note = role === "lead" ? work.problem_note : work.partner_note;
       return <details key={role} className="rounded-xl border p-3 break-words">
@@ -2119,7 +2126,7 @@ const Owner = () => {
           const declined = dispatch?.answer === "declined";
           const partner = v.cleaner_profile?.partner;
           const soloReturn = leadOnly(v);
-          const lead = v.cleaner_profile?.lead_name || v.cleaner_name || "Lead cleaner";
+          const lead = v.cleaner_profile?.lead_name || v.cleaner_name || "Entry contact";
           const activePair = (first: string, second: string) => Boolean(first && first !== second &&
             (!declined || (v.cleaner_id !== first && v.cleaner_id !== second)) &&
             roster.some(r => r.active && r.id === first) && (!second || roster.some(r => r.active && r.id === second)));
@@ -2230,7 +2237,7 @@ const Owner = () => {
                 <div className="rounded-xl border border-amber-500/60 bg-amber-50 p-4 mb-3" role="status">
                   <p className="text-sm font-semibold mb-1">{partner ? "Tell both cleaners" : "Tell the cleaner"}</p>
                   <p className="text-sm text-muted-foreground mb-2">
-                    {partner ? "Send the update to each cleaner separately before they leave. The contact buttons reach the lead only."
+                    {partner ? "Send the update to each cleaner separately before they leave. The contact buttons reach the entry contact only."
                       : tellCleaner.kind === "cancelled"
                       ? "The cleaner only finds out by opening their link. Send them this message so they don't travel for nothing."
                       : "The cleaner only finds out by opening their link. Send them this message so they don't travel on the old date."}
@@ -2268,7 +2275,7 @@ const Owner = () => {
                   </div>
                 </div>
                 <p className="mt-1">{v.service ?? "Cleaning"} · <strong>{money(v.amount_cents)}</strong></p>
-                {v.entry_changed_after_start && v.report_status === "draft" && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Home entry changed after cleaning started. Contact the lead now to check the exit and lock-up plan. Do not share a code by text or email.</p>}
+                {v.entry_changed_after_start && v.report_status === "draft" && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Home entry changed after cleaning started. Contact the cleaner handling entry now to check the exit and lock-up plan. Do not share a code by text or email.</p>}
                 {v.entry_status_stale && !scheduleLocked && <p role="alert" className="mt-3 rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">Couldn’t verify access. Refresh the visit before anyone travels.</p>}
                 {!v.entry_status_stale && v.checklist?.email_only && !isTerminal && (!scheduleLocked || v.reclean_status === "scheduled") &&
                   <OwnerEmailAccess key={[v.id, v.updated_at, v.visit_date, v.window, v.cleaner_id, partner?.id].join("|")}
@@ -2296,7 +2303,7 @@ const Owner = () => {
                 {dispatch && (
                   <div className="mt-2 text-sm" role="status">
                     <p className="font-medium">
-                      {partner && <span className="font-semibold">{lead} · Lead · </span>}
+                      {partner && <span className="font-semibold">{lead} · Entry contact · </span>}
                       {declined ? "Cleaner declined."
                         : dispatch.answer === "accepted" ? "Cleaner accepted."
                         : v.cleaner_link_opened_at ? "Link opened. Check for a reply by phone or message."
@@ -2703,7 +2710,7 @@ const Owner = () => {
                             {/* Cabinets audit (fix 4): a real 44px call
                                 button for the cleaner, only when the
                                 number is on file. */}
-                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>{partner ? "Call lead" : "Call cleaner"} {lead}</a>
+                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>{partner ? "Call" : "Call cleaner"} {lead}</a>
                             {" · "}{phone}
                           </p>
                         )}
@@ -2712,6 +2719,7 @@ const Owner = () => {
                     ) : (
                       <p className="text-sm text-muted-foreground">No cleaner assigned.</p>
                     )}
+                    {partner && v.report_status === "sent" && <TeamReports visit={v} photos={photos} lead={lead} partner={partner.name} />}
                     <p className="text-sm text-muted-foreground mt-2">This visit is {visitLabel(v.status).toLowerCase()} — cleaner changes no longer apply.</p>
                   </div>
                 ) : (
@@ -2781,7 +2789,7 @@ const Owner = () => {
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <p className="text-sm">{partner ? "Lead cleaner" : "Cleaner"} · <strong>{lead}</strong>. Edit the phone and photo here.</p>
+                      <p className="text-sm">{partner ? "Entry contact" : "Cleaner"} · <strong>{lead}</strong>. Edit the phone and photo here.</p>
                       <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Phone — optional" value={formPhone} onChange={(e) => setFormPhone(e.target.value)} />
                       <input type="text" className="w-full border border-border rounded-lg px-3 py-2 bg-background text-sm" placeholder="Photo URL — optional (https://)" value={formPhoto} onChange={(e) => setFormPhoto(e.target.value)} />
                       {formError && <p className="text-sm text-destructive" role="alert">{formError}</p>}
@@ -2813,7 +2821,7 @@ const Owner = () => {
                             {/* Cabinets audit (fix 4): a real 44px call
                                 button for the cleaner, only when the
                                 number is on file. */}
-                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>{partner ? "Call lead" : "Call cleaner"} {lead}</a>
+                            <a className="inline-flex min-h-[44px] items-center rounded-lg border border-border bg-background px-3 font-semibold" href={`tel:${digitsOnly(phone)}`}>{partner ? "Call" : "Call cleaner"} {lead}</a>
                             {" · "}{phone}
                           </p>
                         )}
@@ -2828,7 +2836,7 @@ const Owner = () => {
                       </Button>}
                     </div>
 
-                    {partner && soloReturn && <p className="text-sm mb-2">Only {lead} handles this follow-up. Send the lead link privately.</p>}
+                    {partner && soloReturn && <p className="text-sm mb-2">Only {v.reclean_cleaner_name || lead} handles this follow-up. Send the new link privately.</p>}
                     {partner && !soloReturn && <div className="text-sm mb-2 break-words">
                       <p>Coordinate arrival with each cleaner separately. Wait for confirmed access before clearing either cleaner to travel. <strong>{lead}</strong> handles entry and lock-up.</p>
                       <p className="mt-1">Each cleaner submits independently. Gatehouse combines the reports.</p>
@@ -2855,10 +2863,10 @@ const Owner = () => {
                       <div>
                         <div className="flex flex-wrap gap-2 mb-2">
                           <Button variant="hero" disabled={copyingLink || !!acting} className="w-full min-h-12 [overflow-wrap:anywhere]" onClick={() => void copyCleanerLink()}>
-                            <Copy aria-hidden="true" /> {partner ? `Copy lead link · ${lead}` : "Copy cleaner link"}
+                            <Copy aria-hidden="true" /> {partner ? `Copy link · ${lead}` : "Copy cleaner link"}
                           </Button>
                           {partner && !soloReturn && <Button variant="outline" disabled={copyingLink || !!acting} className="w-full min-h-12 [overflow-wrap:anywhere]" onClick={() => void copyCleanerLink(true)}>
-                            <Copy aria-hidden="true" /> Copy second link · {partner.name}
+                            <Copy aria-hidden="true" /> Copy link · {partner.name}
                           </Button>}
                         </div>
                         {/* C: one set of WhatsApp/SMS only — next to the
@@ -2869,7 +2877,7 @@ const Owner = () => {
                           <p className="text-base mb-2">Copy the link and send it privately to {v.cleaner_name}. Gatehouse doesn’t send it automatically.</p>
                         )}
                         <p className="text-sm">
-                          {partner && "Lead link · "}{v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
+                          {partner && <>{lead} · </>}{v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
                           {" · "}Access expires {fmtDateET(v.cleaner_link_expires)}
                         </p>
                         {!partner && !v.checklist?.email_only && <button type="button" className="text-sm underline text-muted-foreground min-h-11" onClick={() => void toggleViewLink()}>
@@ -2930,7 +2938,7 @@ const Owner = () => {
                       <div>
                         {linkIssued && (
                           <p className="text-sm mb-2">
-                            {partner && "Lead link · "}{v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
+                            {partner && <>{lead} · </>}{v.cleaner_link_opened_at ? <>Opened {fmtDateTimeET(v.cleaner_link_opened_at)}</> : "Not opened yet"}
                             {" · "}Access expires {fmtDateET(v.cleaner_link_expires)}
                           </p>
                         )}
@@ -3140,6 +3148,7 @@ const Owner = () => {
                     </Button>
                   </>}
                 </div>)}
+                {v.checklist?.correction_note && <p>Follow-up note · {v.checklist.correction_note}</p>}
                 {v.checklist?.problem_note && (
                   <div className="rounded-xl border border-amber-500/50 bg-amber-50 p-3 mb-3">
                     <p className="text-sm font-semibold">Cleaner&apos;s note</p>

@@ -22,11 +22,11 @@ function open(data: object) {
 describe("confirmed visit summary", () => {
   const team = { ...profile, name: "Taylor Morgan & Alex Lee", lead_name: profile.name };
 
-  it("shows both cleaners, the lead and email-only entry without SMS or phone instructions", async () => {
+  it("shows both cleaners, the entry assignment and email-only entry without SMS or phone instructions", async () => {
     const { container } = open({ ...confirmed, email_only: true, cleaner: team });
     const summary = await screen.findByRole("region", { name: "Confirmed visit details" });
     expect(within(summary).getByText(team.name)).toBeVisible();
-    expect(within(summary).getByText(/Taylor Morgan is your lead cleaner/)).toBeVisible();
+    expect(within(summary).getByText(/Taylor Morgan will take care of entry and lock-up if needed/)).toBeVisible();
     const entry = screen.getByRole("region", { name: "Home entry" });
     expect(within(entry).getByText(/Come back here on your visit day to confirm access/)).toBeVisible();
     expect(within(entry).queryByRole("button", { name: "Confirm access for today" })).toBeNull();
@@ -55,7 +55,7 @@ describe("confirmed visit summary", () => {
   it("keeps regular visits on the phone flow, using only the lead's contact for a team", async () => {
     const { container } = open({ ...confirmed, cleaner: team });
     expect(await screen.findByRole("link", { name: "Call cleaner Taylor Morgan" })).toHaveAttribute("href", "tel:7705550111");
-    expect(container).toHaveTextContent("Taylor Morgan is your lead cleaner and handles entry.");
+    expect(container).toHaveTextContent("Taylor Morgan will take care of entry and lock-up if needed.");
     expect(container).toHaveTextContent("Your cleaner will call");
     expect(container).not.toHaveTextContent(/Confirm entry by email|Confirm access for today|Come back here on your visit day/);
   });

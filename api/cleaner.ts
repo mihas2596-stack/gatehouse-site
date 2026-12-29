@@ -48,13 +48,12 @@ export { isFutureVisitDate };
 // M5: orphan accounting — objects signed for upload but never
 // registered are listed from Storage and counted against the cap.
 import { countUnregisteredObjects, storageListObjects, ORPHAN_LIST_MAX } from "./_storage-cleanup.js";
-import { teamReviewRooms, teamApprovalOnly } from "./_room_report.js";
 import { submittedBy, partnerIssuance, teamScope, combineTeamWork, type TeamRole, type TeamProfile } from "./_team.js";
 import { cleanerLinkSecretCandidates, mintCleanerLinkV2, verifyCleanerLinkV2 } from "./_cleaner_link.js";
 import { photoBlocked, isCleanerPhotoKind, CLEANER_PHOTO_URL_TTL_SECONDS, photoDownloadTtl, photoPublicationSentAt } from "./_photo_policy.js";
 import { loadPhotoPublications } from "./_photo_retention.js";
 import { buildWorkRooms } from "./_work_scope.js";
-import { allRoomsSkipped, scopeReviewRooms, roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
+import { allRoomsSkipped, scopeReviewRooms, teamReviewRooms, teamApprovalOnly, roomNeeds, skipNeedsOwner, roomPhotosBlocked, type Checklist, type ChecklistRoom, type CleanerConcern } from "./_room_report.js";
 import { emailReviewDeadline, reportEmail } from "./_email_copy.js";
 import { cleanerEntryView, deleteAccess } from "./_visit_access.js";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
@@ -176,10 +175,28 @@ export function sanitizeChecklist(raw: unknown): Checklist | null {
   return out;
 }
 
-// Re-checks and corrections are handled by the primary cleaner.
+// A published report gets a separate, single-cleaner follow-up. Before
+// publication only the person responsible for a returned room may edit it.
 function hasPair(v: VisitRow) {
   return !!v.cleaner_profile?.partner?.id && !v.reclean_status?.match(/^(scheduled|submitted|completed)$/) &&
     (v.report_status !== "returned" || !!v.checklist?.team_correction) && !v.checklist?.previous_report;
+}
+
+// One cleaner can be assigned a return visit after a complaint. The
+// original room split and all work outside the correction stay immutable.
+function workFor(all: Checklist, role?: TeamRole): Checklist {
+  if (role) return teamScope(all, role);
+  if (!all.lead_done || !all.previous_report || !all.correction) return all;
+  const room = all.correction.room;
+  return { ...all, rooms: all.rooms.filter(r => r.name === room), problem_note: all.correction_note,
+    concerns: all.concerns?.filter(c => c.room === room) };
+}
+
+function mergeSingleWork(all: Checklist, scope: Checklist, edits: Checklist): Checklist {
+  const part = mergeRoomWork(scope, edits);
+  if (scope === all) return part;
+  return { ...all, rooms: all.rooms.map(room => part.rooms.find(r => r.name === room.name) ?? room),
+    correction_note: part.problem_note };
 }
 
 function revisionFor(v: VisitRow, role?: TeamRole) {
@@ -523,13 +540,14 @@ export function effectiveGateDate(
 
 async function view(visit: VisitRow, restricted: boolean, role: TeamRole | undefined, token: string, preview: boolean) {
   const full = effectiveChecklist(visit);
-  const scope = role ? teamScope(full, role) : full;
+  const scope = workFor(full, role);
   const second = role === "partner";
   const done = !!role && !!(submittedBy(full, role) || full.submitted_at && !EDITABLE.has(visit.report_status));
   const otherRooms = role ? full.rooms.filter(r => !scope.rooms.includes(r)) : [];
-  const unfinished = role === "lead" && full.partner_done ? scopeReviewRooms(otherRooms).map(r => r.name) : [];
+  const teammateSubmitted = !!role && !!submittedBy(full, second ? "lead" : "partner");
+  const unfinished = teammateSubmitted ? scopeReviewRooms(otherRooms).map(r => r.name) : [];
   const team = role ? {
-    role, submitted: done, partner_done: !!full.partner_done,
+    role, submitted: done, teammate_submitted: teammateSubmitted, partner_done: !!full.partner_done,
     review_required: unfinished.length > 0,
     ...(unfinished.length ? { unfinished_rooms: unfinished } : {}),
     your_name: second ? visit.cleaner_profile?.partner?.name : visit.cleaner_profile?.lead_name,
@@ -603,7 +621,8 @@ async function view(visit: VisitRow, restricted: boolean, role: TeamRole | undef
   const storedPhotos = (await strictSelect<PhotoRow>(
     "gh_photos",
     `visit_id=eq.${visit.id}&order=created_at.asc&limit=200`,
-  )).filter((p) => (!role || scope.rooms.some(r => r.name === p.room)) && isCleanerPhotoKind(p.kind) && !roomPhotosBlocked(visit.checklist, visit.no_photo_zones, p.room));
+  )).filter((p) => (scope === full || scope.rooms.some(r => r.name === p.room)) &&
+    !(scope !== full && full.previous_report?.paths.includes(p.storage_path)) && isCleanerPhotoKind(p.kind) && !roomPhotosBlocked(visit.checklist, visit.no_photo_zones, p.room));
   const publications = storedPhotos.length ? await loadPhotoPublications(visit.id) : { ok: true, publications: [] };
   if (!publications.ok) degraded = true;
   const ttl = (p: PhotoRow) => photoDownloadTtl(p.created_at,
@@ -767,6 +786,7 @@ async function view(visit: VisitRow, restricted: boolean, role: TeamRole | undef
     ok: true,
     confirmed,
     ...(role ? { team } : {}),
+    ...(!role && scope !== full ? { team_follow_up: true, photo_room_names: full.rooms.map(r => r.name) } : {}),
     ...(gate.emailOnly ? { email_only: true, client_confirmed_entry: granted && gate.source === "client" } : {}),
     entry_authorized: granted,
     ...(!second ? { entry_ready: gate.ready, entry_requires_code: gate.requiresCode } : {}),
@@ -940,6 +960,11 @@ async function publishReportToClient(
   visit: VisitRow,
   photos: PhotoRow[],
 ): Promise<{ status: "published"; email_sent: boolean; version: number; sent_at: string } | { status: "already_published"; visit: VisitRow } | { status: "failed"; error: string; email_sent?: boolean }> {
+  if (visit.checklist.lead_done) {
+    // Verify that the combined report can actually serve the stored images.
+    const available = await Promise.all(photos.map(p => storageSignDownload(p.storage_path, 1)));
+    if (available.some(url => !url)) return { status: "failed", error: "report_photo_unavailable" };
+  }
   const STRIPE_SECRET_KEY = process.env["STRIPE_SECRET_KEY"];
   if (!STRIPE_SECRET_KEY) return { status: "failed", error: "stripe_not_configured" };
   const customer = await findCustomerByBooking(STRIPE_SECRET_KEY, visit.booking_id);
@@ -1161,7 +1186,7 @@ export default async function handler(req: Req, res: Res) {
     const role = resolved.role;
     const second = role === "partner";
     const full = effectiveChecklist(visit);
-    const part = role ? teamScope(full, role) : full;
+    const part = workFor(full, role);
     const expected = revisionFor(visit, role);
 
     // C12: a paid or cancelled visit is closed for cleaner work —
@@ -1176,7 +1201,8 @@ export default async function handler(req: Req, res: Res) {
     const dispatch = jobDispatch(visit);
     const reconfirm = action === "confirm_reclean_entry";
     const beforeStart = !visit.checklist?.started_at || visit.reclean_status === "scheduled";
-    const checkEntry = reconfirm || (beforeStart && (action === "start_cleaning" ||
+    const teamReturn = !role && part !== full && visit.reclean_status === "scheduled" && EDITABLE.has(visit.report_status);
+    const checkEntry = reconfirm || teamReturn || (beforeStart && (action === "start_cleaning" ||
       (action === "job_update" && body.choice === "entry_confirmed") ||
       (visit.checklist?.email_only && EDITABLE.has(visit.report_status))));
     const access = checkEntry ? await readEntry(visit.id) : null;
@@ -1185,13 +1211,16 @@ export default async function handler(req: Req, res: Res) {
         (action !== "job_update" && beforeStart && EDITABLE.has(visit.report_status) && !gate.confirmed))) {
       return json(409, { ok: false, error: "email_access_pending" });
     }
-    if (second && ["job_update", "sms_consent", "start_cleaning"].includes(action))
-      return json(403, { ok: false, error: "lead_only" });
+    // Access for the original team does not authorize a return trip.
+    if (teamReturn && !reconfirm && !gate.confirmed)
+      return json(409, { ok: false, error: "entry_not_confirmed" });
+    if (second && ["job_update", "sms_consent"].includes(action))
+      return json(403, { ok: false, error: "entry_contact_only" });
     if (role && submittedBy(full, role)) {
       if (action === "submit") return json(200, { ...submissionState(visit), submitted: true, partner_done: !!full.partner_done });
       return json(409, { ok: false, error: "report_locked" });
     }
-    if (role && ["photo_sign", "photo_register", "contact_gatehouse"].includes(action) &&
+    if (part !== full && ["photo_sign", "photo_register", "contact_gatehouse"].includes(action) &&
         !part.rooms.some(r => r.name === body.room)) return json(403, { ok: false, error: "invalid_room" });
     if (action === "job_update") {
       const choice = body["choice"];
@@ -1274,13 +1303,22 @@ export default async function handler(req: Req, res: Res) {
       }
       // Keep legacy, in-person visits without dispatch working. A stored
       // code or a dispatched visit always needs a current confirmation.
-      if (access === undefined || (("job_response" in visit || gate.requiresCode || gate.emailOnly) && !gate.confirmed)) {
+      if (access === undefined || ((role || "job_response" in visit || gate.requiresCode || gate.emailOnly) && !gate.confirmed)) {
         return json(409, { ok: false, error: "entry_not_confirmed" });
       }
       const guard = visit.updated_at ? `&updated_at=eq.${encodeURIComponent(visit.updated_at)}` : "";
       const saved = await dbUpdateCount("gh_visits",
         `id=eq.${visit.id}&status=eq.confirmed&report_status=in.(none,draft)${guard}`,
-        { report_status: "draft", checklist: { ...effectiveChecklist(visit), started_at: new Date().toISOString() } });
+        { report_status: "draft", checklist: { ...effectiveChecklist(visit), started_at: new Date().toISOString(),
+          ...(role ? { team_started_by: role } : {}) } });
+      if (role && saved === 0) {
+        // Both cleaners can start the same confirmed visit at the door.
+        const fresh = await resolveVisit(ct);
+        if (!("error" in fresh) && !fresh.restricted && fresh.role === role && fresh.visit.id === visit.id &&
+            fresh.visit.status === "confirmed" && fresh.visit.report_status === "draft" &&
+            fresh.visit.visit_date === visit.visit_date && fresh.visit.checklist?.started_at)
+          return json(200, { ok: true, already: true });
+      }
       if (saved !== 1) return json(saved < 0 ? 502 : 409, { ok: false, error: "visit_state_changed" });
       await logEvent(visit.id, visit.booking_id, "cleaner", "cleaning_started", {});
       return json(200, { ok: true });
@@ -1352,7 +1390,7 @@ export default async function handler(req: Req, res: Res) {
           const stamp = new Date(Math.max(Date.now(), Date.parse(current.updated_at) + 1)).toISOString();
           const rows = await dbUpdateReturning("gh_visits",
             `id=eq.${visit.id}&report_status=in.(none,draft,returned)&updated_at=eq.${encodeURIComponent(current.updated_at)}`,
-            { checklist: updated, report_status: "draft" }, stamp);
+            { checklist: updated, report_status: current.report_status === "returned" ? "returned" : "draft" }, stamp);
           if (!rows) return json(502, { ok: false, error: "db_error" });
           if (rows.length) return json(200, { ok: true, checklist_revision: next });
           const fresh = await resolveVisit(ct);
@@ -1378,7 +1416,7 @@ export default async function handler(req: Req, res: Res) {
       const previousMs = Date.parse(visit.updated_at ?? "");
       const nextRevision = new Date(Math.max(Date.now(), Number.isFinite(previousMs) ? previousMs + 1 : 0)).toISOString();
       const written = await dbUpdateReturning<{ updated_at: string }>("gh_visits", casFilter, {
-        checklist: mergeRoomWork(scope, checklist),
+        checklist: mergeSingleWork(full, scope, checklist),
         report_status: visit.report_status === "none" ? "draft" : visit.report_status,
       }, nextRevision);
       if (!written) return json(502, { ok: false, error: "db_error" });
@@ -1506,6 +1544,18 @@ export default async function handler(req: Req, res: Res) {
       // that appeared meanwhile means the register already landed
       // (already:true), never a second row.
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (part !== full) {
+          // The upload may have started before a submission or reassignment.
+          const latest = await resolveVisit(ct);
+          if ("error" in latest) return json(latest.status, { ok: false, error: latest.error });
+          const current = effectiveChecklist(latest.visit);
+          if (latest.restricted || latest.role !== role || latest.visit.id !== visit.id ||
+              !EDITABLE.has(latest.visit.report_status) || (role && submittedBy(current, role)) ||
+              !workFor(current, role).rooms.some(r => r.name === room) ||
+              roomPhotosBlocked(current, latest.visit.no_photo_zones, room) ||
+              (teamReturn && !accessState(latest.visit, await readEntry(visit.id)).confirmed))
+            return json(409, { ok: false, error: "visit_state_changed" });
+        }
         const claimed = await dbUpsert<PhotoRow>("gh_photos", newRow, "storage_path");
         if (claimed) return json(200, { ok: true, photo_id: claimed.id });
         const reread = await photosOf(visit.id);
@@ -1537,7 +1587,7 @@ export default async function handler(req: Req, res: Res) {
       // client issue photo (kind: "client") is the client's evidence
       // — it must survive even while the report is editable (e.g.
       // after a return for re-clean).
-      if ((role && !part.rooms.some(r => r.name === target.room)) || !isCleanerPhotoKind(target.kind) || visit.checklist?.previous_report?.paths.includes(target.storage_path)) {
+      if ((part !== full && !part.rooms.some(r => r.name === target.room)) || !isCleanerPhotoKind(target.kind) || visit.checklist?.previous_report?.paths.includes(target.storage_path)) {
         return json(403, { ok: false, error: "photo_not_allowed" });
       }
       // Serialize with submit on the visit row. Never remove storage bytes
@@ -1562,10 +1612,10 @@ export default async function handler(req: Req, res: Res) {
       return json(200, { ok: true, checklist_revision: role ? expected : result.revision });
     }
 
-    if (action === "submit") {
-      // Only retry a lost visit CAS. On every retry resolve the signed link
-      // again and validate this cleaner's revision against the new snapshot.
-      for (let attempt = 0; attempt < 5; attempt++) {
+    // Retry only a lost team CAS. Resolve the capability again and
+    // revalidate the submitted revision on every new snapshot.
+    for (let attempt = 0; action === "submit"; attempt++) {
+      if (attempt >= 5) return json(409, { ok: false, error: "team_changed" });
       const current = attempt === 0 ? resolved : await resolveVisit(ct);
       if ("error" in current) return json(current.status, { ok: false, error: current.error });
       const visit = current.visit;
@@ -1633,7 +1683,7 @@ export default async function handler(req: Req, res: Res) {
       // over a newer checklist.
       const submitRevision = typeof body["checklist_revision"] === "string" ? (body["checklist_revision"] as string) : null;
       const expected = revisionFor(visit, role);
-      const part = role ? teamScope(full, role) : full;
+      const part = workFor(full, role);
       if (role && (!visit.updated_at || visit.status !== resolved.visit.status ||
           visit.visit_date !== resolved.visit.visit_date || (full.free_cancellation && !full.started_at)))
         return json(409, { ok: false, error: "visit_state_changed" });
@@ -1680,7 +1730,7 @@ export default async function handler(req: Req, res: Res) {
       if (unknownLabels.length > 0) {
         return json(400, { ok: false, error: "invalid_checklist", unknown_labels: unknownLabels });
       }
-      checklist = mergeRoomWork(scope, checklist);
+      checklist = role ? mergeRoomWork(scope, checklist) : mergeSingleWork(full, scope, checklist);
       if (!role && allRoomsSkipped(checklist.rooms)) {
         return json(409, { ok: false, error: "no_work_completed" });
       }
@@ -1691,12 +1741,18 @@ export default async function handler(req: Req, res: Res) {
       if (!photoRead.ok) return json(502, { ok: false, error: "db_unavailable" });
       const publications = await loadPhotoPublications(visit.id);
       if (!publications.ok) return json(502, { ok: false, error: "db_unavailable" });
-      const photos = photoRead.rows.filter((p) => isCleanerPhotoKind(p.kind) &&
+      let photos = photoRead.rows.filter((p) => isCleanerPhotoKind(p.kind) &&
         !roomPhotosBlocked(role ? full : checklist, visit.no_photo_zones, p.room) &&
         photoDownloadTtl(p.created_at, photoPublicationSentAt(p.created_at, p.kind, visit.report_sent_at, publications.publications, p.id), 1) > 0);
       const missing = role
         ? checklist.rooms.filter(r => roomNeeds(r, photos, visit.no_photo_zones, full.rooms.map(room => room.name))).map(r => r.name)
         : missingRooms(checklist, photos, visit.no_photo_zones);
+      if (!role && scope !== full && full.correction && full.previous_report) {
+        const room = checklist.rooms.find(r => r.name === full.correction!.room);
+        const recent = photos.filter(p => !full.previous_report!.paths.includes(p.storage_path));
+        if (!room || (roomNeeds(room, recent, visit.no_photo_zones, full.rooms.map(r => r.name)) &&
+            !missing.includes(room.name))) missing.push(full.correction.room);
+      }
       if (missing.length > 0) {
         return json(400, { ok: false, error: "rooms_incomplete", missing });
       }
@@ -1750,9 +1806,7 @@ export default async function handler(req: Req, res: Res) {
         checklist = combined;
         if (checklist.concerns?.some(c => !c.decision) || checklist.rooms.some(r => skipNeedsOwner(r, checklist.concerns)))
           return json(409, { ok: false, error: "owner_decision_required" });
-        for (let i = photos.length - 1; i >= 0; i--) {
-          if (roomPhotosBlocked(combined, visit.no_photo_zones, photos[i].room)) photos.splice(i, 1);
-        }
+        photos = photos.filter(p => !roomPhotosBlocked(combined, visit.no_photo_zones, p.room));
       } else {
         if (requested) checklist.locked_on = requested;
         else if (recleanScheduled || checklist.locked_on !== gateDate) delete checklist.locked_on;
@@ -1815,12 +1869,12 @@ export default async function handler(req: Req, res: Res) {
       // holds the report in the review queue, and a failed publish falls
       // back to the same queue instead of starting an invisible clock.
       const review = teamReviewRooms(checklist);
-      const held = (role && (teamApprovalOnly(checklist) || missingRooms(checklist, photos, visit.no_photo_zones).length > 0)) ||
-        review.length > 0 || visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
+      const incomplete = !!role && missingRooms(checklist, photos, visit.no_photo_zones).length > 0;
+      const held = incomplete || teamApprovalOnly(checklist) || review.length > 0 || visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
       if (held) {
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
-          `The report is on hold. ${review.length ? "Check unfinished work in " + review.map(r => r.name).join(", ") + " and confirm the scope with the client before publishing." : "Review the issue or return visit before publishing."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to review the report.`,
+          `The report is on hold. ${checklist.team_access_review ? "Check entry and lock-up before publishing." : incomplete ? "Check missing photos before publishing." : review.length ? "Check unfinished work in " + review.map(r => r.name).join(", ") + " and confirm the scope with the client before publishing." : "Review the issue or return visit before publishing."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to review the report.`,
         );
         if (!emailed) {
           await logEvent(visit.id, visit.booking_id, "system", "owner_email_failed", {
@@ -1885,8 +1939,6 @@ export default async function handler(req: Req, res: Res) {
         });
       }
       return json(200, { ok: true, published: true, email_sent: published.email_sent });
-      }
-      return json(409, { ok: false, error: "team_changed" });
     }
 
     return json(400, { ok: false, error: "invalid_action" });

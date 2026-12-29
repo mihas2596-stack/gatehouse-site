@@ -13,9 +13,11 @@ export type ChecklistRoom = {
 };
 export type CleanerConcern = { id: string; room: string; kind: "damage" | "room_skipped"; note: string; decision?: string };
 export type Checklist = {
+  team_started_by?: "lead" | "partner";
   lead_done?: string;
   partner_done?: string;
   team_correction?: boolean;
+  correction_note?: string;
   team_access_review?: boolean;
   team_photo_review?: string[];
   partner_note?: string;
@@ -80,13 +82,13 @@ export function scopeReviewRooms(rooms?: ChecklistRoom[] | null): ChecklistRoom[
 // recorded a room result and cannot be interpreted from their task flags.
 export function teamReviewRooms(checklist?: Checklist | null): ChecklistRoom[] {
   const rooms = checklist?.rooms ?? [];
-  if (!checklist?.lead_done && !checklist?.team_correction) return scopeReviewRooms(rooms);
+  if (!checklist?.lead_done || !checklist?.partner_done) return scopeReviewRooms(rooms);
   return rooms.filter(r => r.result !== "complete" || r.items.some(item => !item.done) ||
     checklist.team_photo_review?.includes(r.name));
 }
 
 export function teamApprovalOnly(checklist?: Checklist | null): boolean {
-  return !!checklist?.lead_done && (!!checklist.team_access_review || teamReviewRooms(checklist).length > 0);
+  return !!checklist?.lead_done && !!checklist.partner_done && (!!checklist.team_access_review || teamReviewRooms(checklist).length > 0);
 }
 
 export function reportSubmitted(row?: { report_status?: string | null; status?: string | null } | null): boolean {

@@ -1340,7 +1340,7 @@ function clearPriorLink(row: BookingRow) {
 // The existing primary roster ID remains authoritative for calls and entry.
 // A partner gets a dedicated link bound to this issuance and their roster ID.
 function activePartner(visit: VisitRowLite | BookingRow) {
-  // Returned reports and re-cleans are handled by one cleaner. This mirrors
+  // Published follow-ups are handled by one cleaner. This mirrors
   // the role check in cleaner.ts, including the resubmission phase.
   if (visit.reclean_status?.match(/^(scheduled|submitted|completed)$/) ||
       (visit.report_status === "returned" && !visit.checklist?.team_correction) || visit.checklist?.previous_report) return undefined;
@@ -4956,7 +4956,7 @@ export default async function handler(req: Req, res: Res) {
           if (!snapshot.ok) return json(502, { ok: false, error: "db_unavailable" });
           previous = { rooms: customerRooms(visit.checklist.rooms), paths: snapshot.rows.map((p) => p.storage_path) };
         }
-        corrected = { ...visit.checklist, previous_report: previous, delivery: undefined,
+        corrected = { ...visit.checklist, previous_report: previous, delivery: undefined, correction_note: undefined,
           ...(room ? { correction: { room, task: noteText } } : {}),
           rooms: visit.checklist.rooms.map((r) => r.name === room ? { ...r, result: undefined, client_requested_skip: undefined } : r) };
       }

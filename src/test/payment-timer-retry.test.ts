@@ -68,6 +68,44 @@ const charge = (source: "timer_24h" | "client_approve" = "timer_24h") => chargeV
   nowMs: NOW, deps,
 });
 
+describe("combined report eligibility", () => {
+  const teamWork = () => ({ lead_done: SENT, partner_done: SENT, rooms: ["Kitchen", "Garage"].map(name => ({
+    name, result: "complete", items: [{ label: "Floor", done: true }],
+  })) });
+
+  it.each(["partial", "task", "entry", "photo exception"])("requires explicit approval after owner review: %s", async reason => {
+    const team = teamWork();
+    if (reason === "partial") team.rooms[1].result = "partial";
+    if (reason === "task") team.rooms[1].items[0].done = false;
+    row.checklist = { ...team, team_access_review: reason === "entry",
+      team_photo_review: reason === "photo exception" ? ["Garage"] : [] };
+    status = "succeeded";
+    expect(await charge()).toMatchObject({ outcome: "blocked", error: "visit_not_chargeable" });
+    expect(creates).toBe(0);
+    events.unshift({ event: "report_approved", detail: {}, created_at: new Date(NOW).toISOString() });
+    expect(await charge("client_approve")).toMatchObject({ outcome: "paid" });
+    expect(creates).toBe(1);
+  });
+
+  it("runs a single timer from the combined publication and still requires delivery", async () => {
+    row.checklist = teamWork();
+    status = "succeeded";
+    const recent = new Date(NOW - 23 * 3600000).toISOString();
+    row.report_sent_at = recent;
+    events[0].created_at = recent;
+    expect(await charge()).toMatchObject({ outcome: "blocked" });
+    row.report_sent_at = SENT;
+    events[0].created_at = SENT;
+    row.report_bounced = true;
+    expect(await charge()).toMatchObject({ outcome: "blocked" });
+    row.report_bounced = false;
+    expect(creates).toBe(0);
+    expect(await charge()).toMatchObject({ outcome: "paid" });
+    expect(await charge()).toMatchObject({ outcome: "blocked" });
+    expect(creates).toBe(1);
+  });
+});
+
 describe("payment attention after an automatic attempt", () => {
   it.each(["requires_action", "requires_payment_method"] as const)("notifies once for %s and waits for an explicit retry", async result => {
     status = result;

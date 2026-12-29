@@ -58,7 +58,9 @@ type CleanerView = {
   entry_valid_until?: number;
   entry_changed_after_start?: boolean;
   reclean_entry_revision?: string;
-  team?: { submitted?: boolean; role: "lead" | "partner"; your_name?: string; unfinished_rooms?: string[]; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
+  team_follow_up?: boolean;
+  photo_room_names?: string[];
+  team?: { teammate_submitted?: boolean; submitted?: boolean; role: "lead" | "partner"; your_name?: string; unfinished_rooms?: string[]; teammate: string; partner_done: boolean; own_rooms?: string[]; review_required?: boolean; other_rooms: string[]; completed: number; total: number };
   checklist: Checklist;
   photos: Photo[];
   // MB-05: the revision the next checklist save/submit must echo back
@@ -293,13 +295,13 @@ const Cleaner = () => {
   }, [load]);
 
   const todayET = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const photoRoomNames = [...checklist.rooms.map(r => r.name), ...(data?.team?.other_rooms ?? [])];
+  const photoRoomNames = data?.photo_room_names ?? [...checklist.rooms.map(r => r.name), ...(data?.team?.other_rooms ?? [])];
   const partner = data?.team?.role === "partner";
   const awaitingDecision = !!checklist.concerns?.some((c) => !c.decision);
   const awaitingStart = !!checklist.free_cancellation && !checklist.started_at &&
     (data?.report_status === "none" || data?.report_status === "draft");
   const watchVisit = !!data && !data.cancelled && !error && !preview && (
-    data.email_pending || data.confirmed === false || (data.editable && (!!data.team || awaitingDecision || (awaitingStart && data.visit.date === todayET)))
+    data.email_pending || data.confirmed === false || (data.editable && (!!data.team || data.team_follow_up || awaitingDecision || (awaitingStart && data.visit.date === todayET)))
   );
   // Clear stale access even when autosaves pause the normal refresh timer.
   useEffect(() => {
@@ -521,7 +523,7 @@ const Cleaner = () => {
     // landing after submit would hit report_locked and be lost from the
     // published report.
     if (Object.values(uploads).some((u) => u.status === "working")) {
-      setSubmitError("Photos are still uploading — please wait until they finish, then press Finish again.");
+      setSubmitError("Photos are still uploading. Wait for them to finish, then try again.");
       return;
     }
     if (Object.values(uploads).some((u) => u.status === "error")) {
@@ -590,7 +592,7 @@ const Cleaner = () => {
         await load();
         return;
       }
-      if (r.error === "team_changed" || r.error === "partner_pending") {
+      if (r.error === "team_changed") {
         setSubmitError("Your visit changed. Check your rooms and try again.");
         await load(); return;
       }
@@ -728,7 +730,7 @@ const Cleaner = () => {
   const workDate = data.reclean?.date || v.date;
   const needsLockup = Boolean(v.lockup_on && lockedOn !== v.lockup_on);
   const authorized = data.entry_authorized && !preview && !refreshError && workDate === todayET;
-  const mustConfirm = !authorized && !!(data.entry_requires_code || data.email_only ||
+  const mustConfirm = !authorized && !!(data.team || data.entry_requires_code || data.email_only ||
     (data.dispatch && data.dispatch.access !== "confirmed"));
   // Unconfirmed visits are read-only: the cleaner may look, but no
   // photos, checklist edits, or submit until the owner confirms. The
@@ -795,7 +797,7 @@ const Cleaner = () => {
     }
   };
   const roleLabel = data.team && <p className="font-semibold break-words">
-    {partner ? "Second cleaner" : "Lead cleaner"}{data.team.your_name && <> · {data.team.your_name}</>}
+    Cleaner{data.team.your_name && <> · {data.team.your_name}</>}
   </p>;
   if (data.team?.submitted || (partner && data.team?.partner_done)) return (
     <div className="min-h-screen bg-background page-shell">
@@ -817,7 +819,7 @@ const Cleaner = () => {
         <p role="status" className="rounded-xl bg-amber-50 text-amber-950 p-4 text-lg font-medium">Do not travel yet. Wait for Gatehouse to confirm access on the day of the visit. Check here before leaving.</p>
         {data.team && <div className="space-y-2 break-words">
           {roleLabel}
-          <p>{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</p>
+          <p>Your teammate · {data.team.teammate}</p>
           {!!data.team.own_rooms?.length && <p><strong>Your rooms</strong> · {data.team.own_rooms.join(", ")}</p>}
           <p>Confirm your availability directly with Gatehouse. Each cleaner submits a separate report.</p>
         </div>}
@@ -833,7 +835,8 @@ const Cleaner = () => {
       </div>
     </div>
   );
-  const needsStart = !locked && awaitingStart;
+  const needsRecleanAccess = data.team_follow_up && data.reclean?.status === "scheduled" && !authorized;
+  const needsStart = !locked && (awaitingStart || needsRecleanAccess);
   const startCleaning = async (reclean = false) => {
     if (preview || busy || refreshError || (!reclean && mustConfirm)) return;
     ++loadId.current;
@@ -1031,8 +1034,8 @@ const Cleaner = () => {
         {v.service && <p className="text-muted-foreground break-words">{`${v.service}${(v.client_name ?? v.client_first_name) ? ` · for ${v.client_name ?? v.client_first_name}` : ""}`}</p>}
         {data.team && <section role="status" className="mt-3 rounded-xl border bg-card p-4 space-y-2">
           {roleLabel}
-          <h2 className="text-lg font-semibold">{partner ? "Your lead" : "Your teammate"} · {data.team.teammate}</h2>
-          {!inside && <p>Wait for Gatehouse to confirm access before traveling. {partner ? "Gatehouse coordinates your arrival." : "You handle entry and start the visit."}</p>}
+          <h2 className="text-lg font-semibold">Your teammate · {data.team.teammate}</h2>
+          {!inside && <p>Wait for Gatehouse to confirm access before traveling. {partner ? "Gatehouse coordinates your arrival." : "You handle entry and lock-up if needed."}</p>}
           <p>Submit only your own work. Gatehouse combines both reports automatically.</p>
           <p>Team progress · {data.team.completed} of {data.team.total} rooms marked</p>
           {!locked && !inside && <p className="font-medium">Before starting, check the room list. Match each bedroom and bathroom to its number and check photo restrictions. Ask Gatehouse if anything is unclear.</p>}
@@ -1040,7 +1043,7 @@ const Cleaner = () => {
             <p>Your rooms · {checklist.rooms.map(r => r.name).join(", ")}</p>
             <p>{data.team.teammate} · {data.team.other_rooms.join(", ")}</p>
           </details>
-          {!partner && data.team.partner_done && (data.team.review_required
+          {data.team.teammate_submitted && (data.team.review_required
             ? <p role="alert" className="rounded-lg bg-amber-50 p-3 font-semibold text-amber-950">
                 Your teammate reported unfinished work{data.team.unfinished_rooms?.length ? " in " + data.team.unfinished_rooms.join(", ") : ""}. Gatehouse will review the report. Submit your own work as usual.
               </p>
@@ -1268,16 +1271,12 @@ const Cleaner = () => {
           </div>
         )}
 
-        {needsStart && partner && <section className="mt-4 rounded-xl border bg-card p-4">
-          <p className="font-semibold">Your rooms will open when the visit starts. Contact Gatehouse if you need help.</p>
-          <details>
-            <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
-            <ReportChecklistView checklist={checklist} />
-          </details>
-        </section>}
-        {needsStart && !partner && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
+        {needsStart && needsRecleanAccess && <p className="mt-4 rounded-xl border bg-card p-4 font-semibold">
+          Wait for entry confirmation before traveling. Your room will open once entry is confirmed for this re-clean.
+        </p>}
+        {needsStart && !needsRecleanAccess && <section className="mt-4 rounded-xl border bg-card p-4 space-y-3">
             <h2 className="font-heading text-xl font-bold">2. Start at the home</h2>
-            <p>Tap only when you’re inside and ready to clean. Wait for the checklist to open before starting. The client can cancel for free until then.</p>
+            <p>{data.team && "Either cleaner can start the visit. "}Tap only when you’re inside and ready to clean. Wait for the checklist to open before starting. The client can cancel for free until then.</p>
             <details>
               <summary className="cursor-pointer py-2 font-semibold">Preview rooms and tasks</summary>
               <ReportChecklistView checklist={checklist} />
@@ -1362,7 +1361,7 @@ const Cleaner = () => {
           const open = openRoom === undefined ? (correctionRoom ? room.name === correctionRoom : i === 0) : openRoom === room.name;
           const next = [...checklist.rooms.slice(i + 1), ...checklist.rooms.slice(0, i)]
             .find((candidate) => !roomAwaitingOwner(candidate) && (unfinished.includes(candidate) || roomHasFailedUpload(candidate.name)));
-          return <CleanerRoom team={!!data.team} key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
+          return <CleanerRoom team={!!data.team || !!data.team_follow_up} key={room.name} room={room} index={i} total={checklist.rooms.length} open={open}
             setOpen={() => open ? setOpenRoom(null) : selectRoom(room.name)} roomRef={(el) => { roomRefs.current[room.name] = el; }}
             photos={photos.filter((p) => p.room === room.name)} zones={v.no_photo_zones} roomNames={roomNames} concerns={checklist.concerns ?? []}
             pendingSave={unsavedRooms.current.has(room.name) ? saveState : undefined}

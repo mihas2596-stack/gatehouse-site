@@ -312,7 +312,7 @@ async function hydrateCustomerMeta(
     gh_visit_date: row.visit_date ?? "",
     gh_cleaner_name: row.cleaner_name ?? "",
     gh_issue_open: issueOpen ? "1" : "",
-    gh_issue_ever: issueEver || teamApprovalOnly(row.checklist) ? "1" : "",
+    gh_issue_ever: issueEver ? "1" : "",
     gh_reminded_at: remindedEv ? remindedEv.created_at : "",
     // C18: per-booking reminder flags (see the early/20h passes):
     // hydration from this booking's own journal rebuilds them after a
