@@ -1,3 +1,4 @@
+import { arrivalLabel } from "@/lib/arrivalPreference";
 import { OwnerPromoCode } from "@/components/OwnerPromoCode";
 import { OwnerQuoteInvite, OwnerEmailAccess } from "@/components/OwnerQuoteInvite";
 import { partnerRoomNames } from "@/lib/teamRooms";
@@ -2291,6 +2292,9 @@ const Owner = () => {
                     <dd className="font-semibold">{fmtVisitDate(v.visit_date)}{v.window && ` · ${formatArrivalWindow(v.window)}`}</dd>
                   </div>
                 </dl>
+                {v.checklist?.arrival_request && <p className="mt-1 text-sm">
+                  Original preference: {fmtVisitDate(v.checklist.arrival_request.date)} · {arrivalLabel(v.checklist.arrival_request.choice)}
+                </p>}
                 {v.lockup_on && v.lockup_on === (v.reclean_status === "scheduled" ? v.reclean_date : v.visit_date) &&
                   <p>Cleaner must confirm locking up before sending the report.</p>}
                 {v.checklist?.locked_on && v.reclean_status !== "scheduled" &&
@@ -3051,6 +3055,10 @@ const Owner = () => {
                     {scheduleRead === "ready" && scheduleChanged && (
                       <p role="status">The schedule changed. Check the date and arrival time before confirming.</p>
                     )}
+                    {v.checklist?.arrival_request && <p className="mb-2 text-sm">
+                      Requested {fmtVisitDate(v.checklist.arrival_request.date)} · {arrivalLabel(v.checklist.arrival_request.choice)}.
+                      {" "}Check availability and agree on the arrival window with the client before confirming.
+                    </p>}
                     <div className="grid gap-3 sm:grid-cols-[2fr_3fr] sm:items-end">
                       <label className="min-w-0 text-sm font-medium">Visit date
                         <input type="date" aria-label="Confirmed visit date" className="block w-full min-w-0 min-h-11 border border-border rounded-lg px-3 py-2 bg-background text-base" value={confirmDate} onChange={(e) => setConfirmDate(e.target.value)} />

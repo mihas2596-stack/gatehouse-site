@@ -1,3 +1,4 @@
+import { arrivalChoices, arrivalLabels, arrivalLabel, type ArrivalChoice } from "@/lib/arrivalPreference";
 import { AgreedExtras } from "@/components/AgreedExtras";
 import { agreedExtras, selectedExtras, type AgreedExtra } from "@/config/deepAreas";
 import { useBookingPromo } from "@/components/useBookingPromo";
@@ -86,6 +87,7 @@ type QuoteDraft = {
     phone: string;
     address: string;
     date: string;
+    arrival?: ArrivalChoice;
     city: string;
     state: string;
     apt: string;
@@ -347,6 +349,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     phone: draft.contact?.phone ?? "",
     address: draft.contact?.address ?? "",
     date: draft.contact?.date ?? "",
+    arrival: arrivalChoices.find(key => key === draft.contact?.arrival) ?? "flexible" as ArrivalChoice,
     website: "",
     termsConsent: false,
     photoConsent: false,
@@ -442,7 +445,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
       ...(extraChoices.length ? { agreedExtras: extraChoices } : {}),
       contact: {
         name: booking.name, email: booking.email, phone: emailEntry ? "" : booking.phone,
-        address: booking.address, date: booking.date, city: booking.city, state: booking.state, apt: booking.apt,
+        address: booking.address, date: booking.date, arrival: booking.arrival, city: booking.city, state: booking.state, apt: booking.apt,
       },
     };
     try {
@@ -729,6 +732,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         email: booking.email.trim(),
         service: SERVICE_LABEL_CALC[service],
         date: booking.date,
+        arrival_preference: booking.arrival,
         message: `${summary}\n\n${consentRecord}`,
         consent_record: consentRecord,
         bedrooms: String(bedrooms),
@@ -760,7 +764,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         sms_version: showSmsChoice ? smsDisclosure.version : undefined,
       };
       setSubmitError("");
-      const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; created?: boolean; test_traffic?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
+      const { response: res, data } = await requestJson<{ ok?: boolean; customerEmailSent?: boolean; duplicate?: boolean; arrival_preference?: ArrivalChoice; created?: boolean; test_traffic?: boolean; booking_id?: string; needs_custom_quote?: boolean; errors?: Record<string, string>; bt?: string; server_first?: string; server_recurring?: string }>("/api/send-contact-email", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -843,6 +847,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
           ...(promo.applied && !data.duplicate ? { originalCents } : {}),
           email: booking.email.trim(),
           date: booking.date,
+          ...(data.arrival_preference ? { window: arrivalLabel(data.arrival_preference) } : {}),
           status: "Request received — not confirmed yet",
           response: PENDING_VISIT_EMAIL,
         },
@@ -911,6 +916,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
         <div className="mb-3 sm:mb-4">
           {card?.active ? <div className="mx-auto max-w-xl break-words">
             <p className="font-medium">{fmtDate(booking.date)} · {fullAddress}</p>
+            <p>Arrival preference: {arrivalLabel(booking.arrival)}</p>
             <p>{booking.name} · {booking.email}</p>
             <Button variant="link" type="button" disabled={isSubmitting} className="min-h-11 px-0" onClick={editDetails}>Edit visit details</Button>
           </div> : offer ? <>
@@ -1285,6 +1291,19 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                     <p className="mt-1.5 text-sm text-muted-foreground">Selected date: {fmtDate(booking.date)}</p>
                   )}
                 </div>
+                <fieldset className="min-w-0 sm:col-span-2">
+                  <legend className="text-sm font-medium">Preferred arrival (Atlanta time)</legend>
+                  <p className="my-1.5 text-sm text-muted-foreground">This is a preference only. We’ll check availability and confirm by email.</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {arrivalChoices.map(choice => (
+                      <label key={choice} className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm has-[:checked]:border-primary">
+                        <input type="radio" name="arrival" value={choice} checked={booking.arrival === choice}
+                          onChange={() => setBooking(previous => ({ ...previous, arrival: choice }))} />
+                        {arrivalLabels[choice]}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
                 <h2 className="mt-1 border-t border-border pt-2 font-heading text-xl font-bold sm:col-span-2">Contact details</h2>
                 <div className="sm:col-span-2">
                   <label htmlFor="b-name" className="block text-sm font-medium mb-1.5">Your name *</label>
@@ -1503,6 +1522,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                     {!isLargeHome && visitPriority && <p className="mt-1">Your priority: <strong>{priorityNames[visitPriority]}</strong></p>}
                     {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-base leading-snug">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
                     <p className="mt-1 text-base leading-snug">Requested date: <strong>{dateAvailable ? fmtDate(booking.date) : <button type="button" className="min-h-11 text-left underline" onClick={() => refs.date.current?.focus()}>Choose an available date above</button>}</strong></p>
+                    <p className="mt-1">Arrival preference: {arrivalLabel(booking.arrival)}</p>
                   </div>
                   <div className="border-t border-border pt-2 sm:max-lg:max-w-[15rem] sm:max-lg:border-l sm:max-lg:border-t-0 sm:max-lg:pl-4 sm:max-lg:pt-0">
                     {offer?.promo_amount_cents && <p className="mb-1 text-sm">Quoted {fmt$(offer.amount_cents / 100)} · Promo applied · {fmt$((offer.amount_cents - offer.promo_amount_cents) / 100)} off</p>}

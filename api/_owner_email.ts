@@ -36,6 +36,7 @@ export type OwnerRequestNotice = {
   phone?: string | null;
   service?: string | null;
   date?: string | null;
+  preference?: string;
   window?: string | null;
   address?: string | null;
   amountCents?: number | null;
@@ -62,7 +63,8 @@ export function ownerRequestEmailBody(n: OwnerRequestNotice): { subject: string;
     n.phone && `Phone: ${n.phone}`,
     n.service && `Service: ${n.service}`,
     n.date && `Requested date: ${emailDate(n.date)}`,
-    n.window && `Arrival preference: ${emailArrivalWindow(n.window)}`,
+    n.preference && `Arrival preference: ${n.preference} (not confirmed)`,
+    !n.preference && n.window && `Arrival preference: ${emailArrivalWindow(n.window)}`,
     n.address && `Address: ${n.address}`,
     n.amountCents != null && `Server-verified estimate: $${(n.amountCents / 100).toFixed(2)}`,
     n.reducedPrice && !n.isTest && "Public test pricing applies; this is a regular request.",

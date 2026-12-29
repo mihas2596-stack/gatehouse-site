@@ -1,3 +1,4 @@
+import { arrivalLabel } from "../src/lib/arrivalPreference.js";
 import { unsafeEntryNote, writeEntry, readEntry } from "./_entry_gate.js";
 import { loadQuoNotices } from "./_quo_owner.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
@@ -1650,8 +1651,9 @@ export default async function handler(req: Req, res: Res) {
           email: visit.client_email ?? "",
           phone: phone ?? undefined,
           service: visit.service ?? "",
-          date: visit.visit_date ?? "",
-          window: visit.window ?? "",
+          date: visit.checklist?.arrival_request?.date ?? visit.visit_date ?? "",
+          preference: visit.checklist?.arrival_request && arrivalLabel(visit.checklist.arrival_request.choice),
+          window: visit.checklist?.arrival_request ? undefined : visit.window ?? "",
           address: visit.address ?? "",
           amountCents: visit.amount_cents ?? null,
           bookingId,

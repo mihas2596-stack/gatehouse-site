@@ -878,6 +878,21 @@ describe("two-cleaner visit through the real handlers", () => {
     expect(customers).toHaveLength(0);
   });
 
+  it.each([undefined, "morning", "midday", "evening", "flexible"])("keeps the original arrival preference (%s) separate on checkout retries", async choice => {
+    const code = await issuePromo();
+    expect((await submitPromo(code, { arrival_preference: "guaranteed" })).code).toBe(400);
+    expect(rows).toHaveLength(0);
+    const first = await submitPromo(code, { arrival_preference: choice });
+    expect(first.body).toMatchObject({ created: true, server_first: "300" });
+    const retry = await submitPromo(code, { arrival_preference: choice ? undefined : "morning" });
+    expect(retry.body.booking_id).toBe(first.body.booking_id);
+    expect(retry.body.arrival_preference).toBe(choice);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "requested", window: null, visit_date: nyDate(2) });
+    expect((rows[0].checklist as Row).arrival_request).toEqual(choice && { date: nyDate(2), choice });
+    expect(piCalls).toHaveLength(0);
+  });
+
   it("only adds agreed tasks to a matching one-time deep promo and binds retries to the selection", async () => {
     const code = await issuePromo();
     const selected = ["basement", "garage", "laundry", "all_windows", "details"];
@@ -2001,6 +2016,11 @@ describe("two-cleaner visit through the real handlers", () => {
       for (const [field, value] of Object.entries({
         date, name: "Casey Client", email: EMAIL, address: "123 Example St", city: "Sugar Hill",
       })) await page.locator("#b-" + field).fill(value);
+      const choice = emailOnly ? "evening" : "midday";
+      const label = emailOnly ? "Evening · 5 PM–7 PM ET" : "Midday · 11 AM–2 PM ET";
+      expect(await page.getByRole("radio", { name: "Flexible" }).isChecked()).toBe(true);
+      await page.locator('input[name="arrival"][value="' + choice + '"]').check();
+      expect(await page.locator("#b-date").inputValue()).toBe(date);
       if (emailOnly) {
         await page.locator("#b-email-entry").check();
         expect(await page.locator("#b-phone").isVisible()).toBe(false);
@@ -2027,6 +2047,11 @@ describe("two-cleaner visit through the real handlers", () => {
       await page.getByText("Card saved. $0 charged today.").waitFor();
       await page.getByRole("heading", { name: "Cleaning request received" }).waitFor();
       await page.locator("dd").filter({ hasText: /\$300/ }).waitFor();
+      await page.getByText(label, { exact: true }).waitFor();
+      expect(orders[0].arrival_preference).toBe(choice);
+      const notices = [...acceptedEmails.values()].map(m => JSON.parse(m.body).text as string);
+      expect(notices.filter(text => text.includes(`Arrival preference: ${label} (not confirmed)`))).toHaveLength(2);
+      expect(rows[0]).toMatchObject({ window: null, checklist: { arrival_request: { date, choice } } });
       expect(orders).toHaveLength(1);
       expect(orders[0]).not.toHaveProperty("invite");
       expect(orders[0].promo_code === code).toBe(true);
@@ -2074,6 +2099,9 @@ describe("two-cleaner visit through the real handlers", () => {
       const second = schedule.getByLabel("Second cleaner (optional)");
       await second.selectOption(partnerId);
       expect(await second.locator('option[value="' + CLEANER_ID + '"]').count()).toBe(0);
+      await schedule.getByText(label, { exact: false }).waitFor();
+      expect(await schedule.getByLabel("Arrival start").inputValue()).toBe("");
+      expect(await schedule.getByLabel("Arrival end").inputValue()).toBe("");
       await schedule.getByLabel("Confirmed visit date").fill(date);
       await schedule.getByLabel("Arrival start").fill("11:00");
       await schedule.getByLabel("Arrival end").fill("14:00");
