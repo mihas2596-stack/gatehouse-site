@@ -1,3 +1,4 @@
+import { OwnerInquiries } from "@/components/OwnerInquiries";
 import { OwnerPromoCode } from "@/components/OwnerPromoCode";
 import { OwnerQuoteInvite, OwnerEmailAccess } from "@/components/OwnerQuoteInvite";
 import { partnerRoomNames } from "@/lib/teamRooms";
@@ -1768,6 +1769,7 @@ const Owner = () => {
               className="size-11" aria-expanded={toolsOpen} aria-controls="owner-tools"
               onClick={() => setToolsOpen(open => !open)}><Ellipsis /></Button>
           </div>
+          {!selected && <OwnerInquiries headers={headers} />}
           <div id="owner-tools" hidden={!toolsOpen} className="mb-4 rounded-xl border border-border p-3">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="font-semibold">Owner tools</h2>

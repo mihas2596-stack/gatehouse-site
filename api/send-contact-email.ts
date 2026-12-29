@@ -1,3 +1,4 @@
+import { recordInquiry } from "./_inquiries.js";
 import { unsafeEntryNote } from "./_entry_gate.js";
 import { agreedExtraKeys, selectedExtras, extraDescription } from "../src/config/deepAreas.js";
 import { lookupPromo, validPromoAmount } from "./_promo.js";
@@ -1405,9 +1406,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
     // notification — the failure is journaled (owner_notification_failed,
     // visible in /owner Activity with a resend action) and the submission
     // still succeeds. Failing the whole submission would tell the client
-    // their request failed when it did not. Without a visit row (general
-    // inquiry) the email IS the record, so a failed send still fails the
-    // submission.
+    // their request failed when it did not. General inquiries can also survive a mail failure if stored.
     const quoteNotice = isQuote ? ownerRequestEmailBody({
       visitId: visitRowId, name, email, phone, service, date, window: time,
       address: [address, city && !address?.toLowerCase().includes(city.toLowerCase()) ? city : null,
@@ -1416,6 +1415,10 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
       bookingId, isTest: testScale, reducedPrice: testScale || cutScale, scopeReview: scope_review, scopeReasons: scope_reasons,
       needsCustomQuote, extraZones: ownerScope || undefined, attribution: parsed.data.attribution,
     }) : null;
+    const inquirySaved = !isQuote && dbConfigured() && await recordInquiry(parsed.data.request_id, {
+      name, email, phone, service, zip, message,
+    });
+    if (!isQuote && !inquirySaved) log("inquiry", "email_only");
     let ownerEmailSent = false;
     {
       let alreadyNotified = false;
@@ -1446,7 +1449,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
                 status: sent.status,
                 error: sent.data?.message ?? sent.data?.name ?? "provider_error",
               });
-            } else {
+            } else if (!inquirySaved) {
               return json(500, { ok: false, error: "server_error" });
             }
           } else {
@@ -1464,7 +1467,7 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
             await logEvent(visitRowId, bookingId, "system", "owner_notification_failed", {
               error: err instanceof Error ? err.message : String(err),
             });
-          } else {
+          } else if (!inquirySaved) {
             return json(500, { ok: false, error: "server_error" });
           }
         }
