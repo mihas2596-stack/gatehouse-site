@@ -1974,11 +1974,12 @@ describe("two-cleaner visit through the real handlers", () => {
       }
       expect(evts.filter(e => e.event === "confirmation_email_sent")).toHaveLength(1);
       await page.getByRole("link", { name: "Your visit", exact: true }).click();
+      const teamNote = "Bedroom 1 is next to the stairs. Clean it last.";
       const guestCode = "test-guest-code-41077";
       const confirmToday = page.getByRole("button", { name: "Confirm access for today", exact: true });
       const assertFits = async (user: typeof page, element: import("@playwright/test").Locator) => {
         await element.waitFor();
-        for (const width of [320, 430, 1440, 390]) {
+        for (const width of [320, 430, 820, 1440, 390]) {
           await user.setViewportSize({ width, height: 844 });
           expect(await user.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
           expect(await element.evaluate(el => {
@@ -1999,6 +2000,14 @@ describe("two-cleaner visit through the real handlers", () => {
       expect(access).toHaveLength(1);
       expect(String(access[0].entry_secret).startsWith("v1.")).toBe(true);
       expect(JSON.stringify(access).includes(guestCode)).toBe(false);
+      if (emailOnly) {
+        await page.getByText("Cleaning instructions for both cleaners", { exact: true }).click();
+        const field = page.getByLabel("Room locations, pets or cleaning order");
+        await field.fill(teamNote);
+        await assertFits(page, field);
+        await page.getByRole("button", { name: "Save team instructions" }).click();
+        await page.getByText("Instructions saved for both cleaners.", { exact: true }).waitFor();
+      }
       // Simulate the visit date. No external call or text is sent.
       const visitTime = new Date(date + "T16:00:00Z");
       const callTime = new Date(visitTime.getTime() - 90 * 60_000);
@@ -2076,6 +2085,10 @@ describe("two-cleaner visit through the real handlers", () => {
       }
       await lead.bringToFront();
       await assertFits(lead, lead.getByText(guestCode).first());
+      for (const phone of [lead, partner]) {
+        await assertFits(phone, phone.getByText(/Match each bedroom/));
+        if (emailOnly) await phone.getByText(teamNote).waitFor();
+      }
       await assertFits(partner, partner.getByRole("heading", { name: /Your lead.*Ana Torres/ }));
       for (const restricted of [partner, owner, page]) expect(await restricted.getByText(guestCode).count()).toBe(0);
       expect(JSON.stringify((await read(partnerToken)).body).includes(guestCode)).toBe(false);
@@ -3711,9 +3724,18 @@ describe("mobile visit through the real handlers", () => {
       await bath.getByLabel("What did you skip and why?").fill("The shower was out of service.");
       await bath.getByLabel("Gallery (after)").setInputFiles(file);
       await bath.getByAltText("Bathroom after").waitFor();
-      const finish = page.getByRole("button", { name: "Finish & send report" });
+      const finish = page.getByRole("button", { name: "Send to Gatehouse for review" });
       await finish.dblclick();
-      await page.getByText(/Report published/).waitFor();
+      await page.getByText(/waiting for the owner to review/).waitFor();
+      expect(rows[0]).toMatchObject({ report_status: "submitted", report_sent_at: null });
+      expect(reportEmailLink).toBe("");
+      expect(piCalls).toHaveLength(0);
+      await owner.reload();
+      await owner.getByText("Review unfinished work before billing").waitFor();
+      await owner.getByRole("button", { name: "Publish & notify customer" }).click();
+      expect(reportEmailLink).toBe("");
+      await owner.getByRole("alertdialog").getByRole("button", { name: "Yes, client agreed" }).click();
+      await vi.waitFor(() => expect(rows[0].report_status).toBe("sent"));
       expect(photos.map((p) => p.kind)).toEqual(["after", "after"]);
       expect(acceptedEmails.size).toBe(1);
       const sentAt = rows[0].report_sent_at;
@@ -3777,7 +3799,7 @@ describe("mobile visit through the real handlers", () => {
       await correction.getByLabel("Complete", { exact: true }).check();
       await correction.getByLabel("Gallery (after)").setInputFiles(file);
       await vi.waitFor(() => expect(photos.filter((p) => p.room === "Bathroom")).toHaveLength(2));
-      await page.getByRole("button", { name: "Finish & send report" }).click();
+      await page.getByRole("button", { name: "Send to Gatehouse for review" }).click();
       await page.getByText(/waiting for the owner to review/).waitFor();
       expect(rows[0]).toMatchObject({ issue_open: true, report_status: "submitted", amount_cents: 20000 });
       expect((await RPGET()).body.publication_id).toBe(data.body.publication_id);
@@ -3786,6 +3808,7 @@ describe("mobile visit through the real handlers", () => {
 
       await owner.reload();
       await owner.getByRole("button", { name: "Publish & notify customer" }).click();
+      await owner.getByRole("alertdialog").getByRole("button", { name: "Yes, client agreed" }).click();
       await owner.getByRole("alertdialog").getByRole("button", { name: "Publish report" }).click();
       await vi.waitFor(() => expect(resendSubjects.filter((s) => s === "Your cleaning report is ready")).toHaveLength(2));
       expect(rows[0]).toMatchObject({ issue_open: false, issue_ever: true, amount_cents: 20000 });
@@ -3849,8 +3872,14 @@ describe("mobile visit through the real handlers", () => {
       await bath.getByText("I will contact the client. You may finish.", { exact: true }).waitFor();
       await page.getByRole("button", { name: "Refresh", exact: true }).click();
       await bath.getByText("I will contact the client. You may finish.", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "Finish & send report" }).click();
-      await page.getByText(/Report published/).waitFor();
+      await page.getByRole("button", { name: "Send to Gatehouse for review" }).click();
+      await page.getByText(/waiting for the owner to review/).waitFor();
+      expect(rows[0].report_sent_at).toBeNull();
+      expect(reportEmailLink).toBe("");
+      await owner.reload();
+      await owner.getByRole("button", { name: "Publish & notify customer" }).click();
+      await owner.getByRole("alertdialog").getByRole("button", { name: "Yes, client agreed" }).click();
+      await vi.waitFor(() => expect(rows[0].report_status).toBe("sent"));
       expect(acceptedEmails.size).toBe(1);
       expect(JSON.stringify((await RPGET()).body)).not.toContain("soap dish");
       expect(piCalls).toHaveLength(0);
