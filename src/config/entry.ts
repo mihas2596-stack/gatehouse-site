@@ -64,4 +64,4 @@ export const CLEANER_NO_ENTRY = "Confirm entry with the client before leaving. N
 export const CLEANER_WAIT = `Wait ${ENTRY_WAIT} from your first call or text at the door. If the client still hasn’t responded, you may leave. Let Gatehouse know when you leave.`;
 export const CLIENT_CALL = `Your cleaner will call ${ENTRY_CALL_LEAD} before they plan to leave for your home. Please confirm how they’ll get in. If entry isn’t confirmed by departure time, the cleaner won’t travel and Gatehouse will cancel the visit.`;
 export const CLIENT_WAIT = `If your cleaner can’t get in, we’ll pause the visit and contact you. Your cleaner may leave if you don’t respond within ${ENTRY_WAIT} of their first call or text at the door.`;
-export const ENTRY_REMINDER = "If you opted in to texts and your visit is confirmed at least 24 hours in advance, look for a reminder the day before.";
+export const ENTRY_REMINDER = "For visits confirmed in advance, look for an email reminder about a day before arrival. A last-minute confirmation may be your only email before the visit. We only send texts if you opt in.";

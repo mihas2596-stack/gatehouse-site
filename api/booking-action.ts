@@ -3899,7 +3899,7 @@ export default async function handler(req: Req, res: Res) {
           const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
           const renderedReportEmail = reportEmail({
             firstName, link,
-            lockedUp: Boolean(visitRow?.checklist?.locked_on),
+            lockedUp: !!visitRow?.visit_date && visitRow.checklist?.locked_on === visitRow.visit_date && !visitRow.checklist?.team_access_review,
             frequency: await loadBookingFrequency(bookingId, { events }),
             amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
             deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),

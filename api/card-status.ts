@@ -1,3 +1,4 @@
+import { deepAreas } from "../src/config/deepAreas.js";
 import { arrivalLabel, type ArrivalRequest } from "../src/lib/arrivalPreference.js";
 import { authorizeSmsVisitScope, type SmsVisitScope } from "./_booking_links.js";
 import { pendingVisitDeadline, pendingVisitUpdate } from "../src/lib/pending-visit.js";
@@ -18,7 +19,7 @@ import { measureVerifiedCard } from "./_card_measurement.js";
 // per-booking journal) are the source of truth for this booking's own
 // price, confirmation and email history.
 type BookingRow = {
-  checklist?: { arrival_request?: ArrivalRequest } | null;
+  checklist?: { arrival_request?: ArrivalRequest; rooms?: Array<{ name: string; items?: { label: string }[] }> } | null;
   id: string; booking_id: string; status: string | null;
   amount_cents: number | null; service: string | null; visit_date: string | null;
   stripe_customer_id?: string | null;
@@ -26,6 +27,33 @@ type BookingRow = {
   issue_open?: boolean | null; issue_ever?: boolean | null;
   window?: string | null; is_test?: boolean | null;
 };
+// Only public checklist labels can become card-step copy. Do not return
+// room notes, decisions, user-supplied room names or the checklist itself.
+export function bookedWork(checklist: BookingRow["checklist"]): string {
+  const rooms = checklist?.rooms;
+  if (!Array.isArray(rooms)) return "";
+  const names = new Set(rooms.map(r => r?.name));
+  const labels = new Set(rooms.flatMap(r => Array.isArray(r?.items) ? r.items.map(i => i?.label) : []));
+  const selected: string[] = [];
+  for (const name of ["Bedroom", "Bathroom", "Half bathroom"]) {
+    const count = rooms.filter(r => r?.name === name || r?.name?.startsWith?.(name + " ")).length;
+    if (count) selected.push(count + " " + name.toLowerCase() + (count === 1 ? "" : "s"));
+  }
+  for (const { name } of Object.values(deepAreas)) if (names.has(name)) selected.push(name);
+  for (const appliance of ["oven", "fridge", "cabinets"]) {
+    if (labels.has("Inside " + appliance + " cleaned")) selected.push("Inside " + appliance);
+  }
+  if (labels.has("Baseboards and doors wiped")) selected.push("Detail work");
+  if (labels.has("All safely reachable interior windows cleaned")) selected.push("All reachable interior windows");
+  else for (const label of labels) {
+    const count = /^Interior windows cleaned — (\d{1,2}) windows$/.exec(label)?.[1];
+    if (count) selected.push(count + (count === "1" ? " interior window" : " interior windows"));
+  }
+  if (labels.has("Blinds and window sills cleaned")) selected.push("Blinds and sills");
+  if (labels.has("Extra pet-hair work completed (pet waste is not included)")) selected.push("Extra pet hair removal");
+  return selected.join(" · ");
+}
+
 type BookingEvent = { event: string; detail: Record<string, unknown> | null; created_at: string };
 async function latestBookingRow(bookingId: string): Promise<BookingRow | null> {
   if (!dbConfigured()) return null;
@@ -788,6 +816,8 @@ export default async function handler(req: Req, res: Res) {
             // (which adds its own "$").
             if (row.amount_cents != null && row.amount_cents > 0) booking.first = (row.amount_cents / 100).toFixed(2);
             if (row.service) booking.service = row.service;
+            const work = bookedWork(row.checklist);
+            if (work) booking.work = work;
             if (row.visit_date) booking.date = row.visit_date;
             const preference = row.checklist?.arrival_request;
             if (preference && preference.date === row.visit_date) booking.arrival_preference = arrivalLabel(preference.choice);

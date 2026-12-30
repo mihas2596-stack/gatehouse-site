@@ -101,8 +101,8 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     const preview = page.locator("#work-photo");
     const sample = preview.getByRole("link", { name: "See a sample photo report" });
     await expect(page.getByRole("heading", { level: 1 })).toContainText("before you pay.");
-    await expect(preview.getByText("AI illustration", { exact: true })).toBeVisible();
-    await expect(preview.getByRole("img", { name: /Illustration of a sunlit kitchen/ })).toBeVisible();
+    await expect(preview.getByText("After cleaning · Bedroom", { exact: true })).toBeVisible();
+    await expect(preview.getByRole("img", { name: /Sunlit bedroom with a made bed/ })).toBeVisible();
     await expect(preview.getByRole("link", { name: "Our Work" })).toHaveAttribute("href", "/gallery");
     await expect(preview.getByRole("listitem")).toHaveCount(0);
     await expect(sample).toHaveAttribute("aria-expanded", "false");
@@ -217,9 +217,44 @@ for (const [width, height] of [[320, 640], [390, 844], [430, 932], [820, 1180], 
     await expect(page.getByText(/within 15 minutes of their first call or text at the door/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await page.getByRole("button", { name: /When will my cleaner arrive/ }).click();
-    await expect(page.getByText(/If you opted in to texts and your visit is confirmed at least 24 hours/)).toBeVisible();
+    await expect(page.getByText(/look for an email reminder about a day before arrival/)).toBeVisible();
     await page.getByRole("button", { name: /if the cleaner can't make it/ }).click();
     await expect(page.getByText(/offer a new date or cancel at no charge/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
 }
+
+test("a personal quote can be requested without losing work or disclosing the form", async ({ page }) => {
+  for (const width of [320, 390, 430, 820, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    const hero = page.locator(".hero-section");
+    await expect(hero.locator("img")).toHaveAttribute("src", "/work/room-45.webp");
+    await hero.getByText("Who comes to my home?").click();
+    await expect(hero.getByRole("link", { name: "Email Nick directly" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+    await hero.locator("a[data-main-cta]").click();
+    await page.locator("#q-zip").fill("30518");
+    await page.getByText("Change cleaning type").click();
+    await page.getByRole("radio", { name: /^Deep For a lived-in home/ }).click();
+    await page.getByRole("button", { name: /Add extras/ }).click();
+    await page.locator("#q-garage").check();
+    const link = page.getByRole("link", { name: /No code.*custom quote/ });
+    await expect(link).toBeVisible();
+    await page.getByRole("button", { name: "Choose a date" }).click();
+    await page.locator("#b-email").fill("visitor@example.test");
+    await page.locator("#b-address").fill("19 Fixture Lane");
+    await page.locator("#b-email-entry").check();
+    await expect(page.locator("#b-phone")).toBeHidden();
+    await expect(page.getByRole("button", { name: "Send request", exact: true })).toBeDisabled();
+    const mail = new URL((await link.getAttribute("href"))!);
+    expect(mail.searchParams.get("body")).toContain("Garage");
+    expect(mail.searchParams.get("body")).not.toMatch(/Fixture|visitor|30518/);
+    await page.reload();
+    await expect(page.locator("#b-email")).toHaveValue("visitor@example.test");
+    await expect(page.locator("#b-address")).toHaveValue("19 Fixture Lane");
+    await expect(page.locator("#b-email-entry")).toBeChecked();
+    await expect(link).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width + 1);
+    await page.evaluate(() => sessionStorage.clear());
+  }
+});

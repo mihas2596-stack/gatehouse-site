@@ -572,6 +572,7 @@ describe("cancellation policy fixed at booking", () => {
     expect((await CL(start)).body.ok).toBe(true);
     expect((await CL(start)).body.already).toBe(true);
     expect(evts.filter(e => e.event === "cleaning_started")).toHaveLength(1);
+    expect(resendSubjects.filter(s => s.includes("Your cleaning has started"))).toHaveLength(1);
     expect((await VSGET()).body).toMatchObject({ schedule_locked: true, cleaning_started: true, report_preparing: false });
     expect((await VS({ action: "cancel", scope: "once", expected_fee_cents: 0 })).body.error).toBe("cleaning_started");
     expect((await BA({ action: "owner_cancel", booking_id: BID, cancellation_requested_by: "client", expected_fee_cents: 0 })).body.error).toBe("cleaning_started");
@@ -1988,7 +1989,11 @@ describe("two-cleaner visit through the real handlers", () => {
           if (body.source === "quote") orders.push(body);
         }
       });
-      await page.goto(origin + "/quote?service=deep");
+      await page.goto(origin + "/");
+      await page.locator(".hero-section a[data-main-cta]").click();
+      await page.getByText("Change cleaning type").click();
+      await page.getByRole("radio", { name: /^Deep For a lived-in home/ }).click();
+      await page.getByText("Change cleaning type").click();
       await page.locator("#q-zip").fill("30518");
       for (const [field, value] of Object.entries({ bed: "4", fullba: "3", halfba: "1" })) {
         await page.locator("#q-" + field).selectOption(value);
@@ -2033,6 +2038,12 @@ describe("two-cleaner visit through the real handlers", () => {
         expect(await page.locator("#b-sms").isChecked()).toBe(false);
         await texts.click();
       }
+      const ask = page.getByRole("link", { name: /No code.*custom quote/ });
+      const draftLink = new URL((await ask.getAttribute("href"))!);
+      expect(draftLink.protocol).toBe("mailto:");
+      expect(draftLink.searchParams.get("body")).toContain("Finished basement");
+      expect(draftLink.searchParams.get("body")).toContain("Garage");
+      expect(draftLink.href).not.toContain(code);
       await page.getByLabel(/Promo code/).fill(code);
       await page.getByRole("button", { name: "Apply", exact: true }).click();
       await page.getByText("Promo applied · $" + (total - 300).toFixed(2) + " off", { exact: true }).waitFor();
@@ -2240,6 +2251,7 @@ describe("two-cleaner visit through the real handlers", () => {
       await firstInside.getByRole("heading", { name: "2. Clean each room" }).waitFor();
       await teammate.getByRole("button", { name: "Refresh", exact: true }).click();
       expect(evts.filter(e => e.event === "cleaning_started")).toHaveLength(1);
+      expect(resendSubjects.filter(s => s.includes("Your cleaning has started"))).toHaveLength(1);
       const expectedRooms = [
         "Bedroom 1", "Bedroom 2", "Bedroom 3", "Bedroom 4", "Bathroom 1", "Bathroom 2", "Bathroom 3", "Half bathroom",
         "Kitchen", "Living room", "Finished basement", "Laundry room", "Garage", "Additional agreed work",
@@ -2548,6 +2560,7 @@ describe("full cabinet chain", () => {
     expect(message.text).toContain("locked up and left");
     expect(message.html).toContain("locked up and left");
     expect((await VSGET()).body.locked_on).toBe(VISIT_DATE);
+    expect(resendSubjects.filter(s => s.includes("Your visit has ended"))).toHaveLength(0);
     expect(rows[0].lockup_on).toBeNull();
     expect(access).toHaveLength(0);
     const detail = await call(ownerHandler, { method: "GET", headers: { authorization: AUTH },
@@ -2561,6 +2574,8 @@ describe("full cabinet chain", () => {
     Object.assign(rows[0], { lockup_on: VISIT_DATE, issue_open: true, issue_ever: true });
     const result = await CL({ ct, action: "submit", checklist: checklist(), locked_on: VISIT_DATE });
     expect(result.body.held).toBe(true);
+    expect(resendSubjects.filter(s => s.includes("Your visit has ended"))).toHaveLength(1);
+    expect([...acceptedEmails.values()].some(m => m.body.includes("confirmed the door was locked"))).toBe(true);
     expect((await VSGET()).body.locked_on).toBe(VISIT_DATE);
     expect(resendSubjects).not.toContain("Your cleaning report is ready");
     expect(rows[0].report_sent_at).toBeNull();
@@ -3270,9 +3285,9 @@ describe("mobile visit through the real handlers", () => {
     try {
       await page.goto(origin + "/");
       const hero = page.locator("#work-photo");
-      await hero.getByText("AI illustration", { exact: true }).waitFor();
+      await hero.getByText("After cleaning · Bedroom", { exact: true }).waitFor();
       await hero.locator("img").evaluate((img: HTMLImageElement) => img.decode());
-      expect(await hero.locator("img").getAttribute("src")).toContain("hero-kitchen");
+      expect(await hero.locator("img").getAttribute("src")).toContain("room-45.webp");
       await hero.getByRole("link", { name: "Our Work" }).click();
       await page.getByRole("heading", { level: 1, name: "Our Work" }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/gallery");
@@ -3622,7 +3637,7 @@ describe("mobile visit through the real handlers", () => {
       await page.getByText(/Your cleaner will call 60–90 minutes before they plan to leave for your home/).waitFor();
       const prep = page.getByText("Before your visit", { exact: true });
       await prep.click();
-      await page.getByText(/If you opted in to texts and your visit is confirmed at least 24 hours/).waitFor();
+      await page.getByText(/look for an email reminder about a day before arrival/).waitFor();
       await page.getByText(/within 15 minutes of their first call or text at the door/).waitFor();
       await fit();
       await prep.click();

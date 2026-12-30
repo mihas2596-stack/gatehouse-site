@@ -216,7 +216,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
       await expect(page.getByText("$254", { exact: true })).toBeVisible();
       await page.getByRole("radio", { name: "Every other week", exact: true }).click();
       await expect(oven).not.toBeChecked();
-      for (const [name, price] of [[/^Deep A deeper reset/i, "$329"], [/^Move-in.*For an empty home/i, "$369"]] as const) {
+      for (const [name, price] of [[/^Deep For a lived-in home/i, "$329"], [/^Move-in.*For an empty home/i, "$369"]] as const) {
         await page.getByRole("radio", { name }).click();
         await expect(page.getByRole("group", { name: "How often" })).toHaveCount(0);
         await expect(page.getByText(`${price}`, { exact: true })).toBeVisible();

@@ -1320,6 +1320,9 @@ const Visit = () => {
                     : data.entry?.method === "arrange" ? "Entry preference saved. We still need to confirm how your cleaner will get in."
                     : "Tell your cleaner how to get in before the visit."}
                 </p>
+                {entryReady && !data.cleaning_started && !refreshFailed && !data.email_access_confirmed && (
+                  <p className="mt-2 text-sm">Saving instructions doesn’t authorize entry. {data.email_only ? "Confirm access separately on the day of your visit." : "Confirm access when your cleaner calls."}</p>
+                )}
                 {data.email_only && !data.cleaning_started && !refreshFailed && (
                   <div className="mt-3 space-y-2 rounded-xl bg-sage/30 p-3">
                     {data.email_access_confirmed ? (
@@ -1336,7 +1339,7 @@ const Visit = () => {
                         </>
                       ) : <p>{entryDate === todayET
                         ? entryReady ? "Access is on hold. Please check with Gatehouse before the team leaves." : "Save your entry details first, then confirm access here."
-                        : "Come back here on your visit day to confirm access. Saving instructions alone doesn’t give permission to enter."}</p>}
+                        : "Come back here on your visit day to confirm access."}</p>}
                       <p className="text-sm">You can also {emailGatehouse} to confirm. Never email a code. Without confirmation, we’ll cancel at no charge.</p>
                     </>}
                   </div>
@@ -1619,10 +1622,10 @@ const Visit = () => {
                   <li>If anything about the arrival changes, we email you the same day.</li>
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
-                  {data.email_only ? <>
+                  {ENTRY_REMINDER} {data.email_only ? <>
                     {data.state === "awaiting_confirmation" && "Once booked, confirm access here or by email on your visit day before the team leaves. "}
                     If the team can’t get in, we’ll email you. The team may leave if you don’t reply within {ENTRY_WAIT} of that email.
-                  </> : <>{ENTRY_REMINDER} {(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}</>}
+                  </> : <>{(isPreview || !data.entry_available || data.state !== "confirmed") && CLIENT_CALL} {CLIENT_WAIT}</>}
                 </p>
               </details>
             )}

@@ -290,10 +290,10 @@ describe("booking contact persistence", () => {
 describe("short request confirmation and exact displayed price", () => {
   afterEach(() => vi.useRealTimers());
   it.each([
-    ["Friday for Saturday", "2026-12-04T20:00:00Z", "2026-12-05", "morning", false],
-    ["weekday morning", "2026-12-07T20:00:00Z", "2026-12-08", "morning", false],
-    ["ordinary later date", "2026-12-07T20:00:00Z", "2026-12-14", "", true],
-  ])("%s stays pending and uses one private destination", async (_label, submitted, date, time, keepDeadline) => {
+    ["Friday for Saturday", "2026-12-04T20:00:00Z", "2026-12-05", "morning"],
+    ["weekday morning", "2026-12-07T20:00:00Z", "2026-12-08", "morning"],
+    ["ordinary later date", "2026-12-07T20:00:00Z", "2026-12-14", ""],
+  ])("%s stays pending and uses one private destination", async (_label, submitted, date, time) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(submitted));
     const r = await call(base({ date, time, entry_method: undefined, entry_detail: undefined, entry_notes: undefined, reviewed_price_cents: 18900 }));
@@ -302,11 +302,8 @@ describe("short request confirmation and exact displayed price", () => {
     expect(inserts[0]).toMatchObject({ status: "requested", entry_method: null, entry_detail: null, entry_notes: null });
     const email = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"));
     for (const body of [email?.text, email?.html]) {
-      if (keepDeadline) expect(body).toContain("Tuesday, December 8 at 6:00 PM ET");
-      else {
-        expect(body).toContain("We’ll email you if we can confirm your requested date.");
-        expect(body).not.toMatch(/6:00 PM ET|within one business day/);
-      }
+      expect(body).toContain("We’ll email you if we can confirm your requested date.");
+      expect(body).not.toMatch(/6:00 PM ET|within one business day|an update by/);
       expect(body).toMatch(/\/visit\?bt=/);
     }
   });

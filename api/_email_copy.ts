@@ -78,7 +78,8 @@ export function reportEmail(options: {
     `Something wrong? ${ISSUE_STEPS} ${ISSUE_CONFIRMATION} It won’t restart on its own.`,
     "If you do neither within 24 hours after we send your report, we’ll charge your card at the next scheduled billing time.",
   ];
-  if (options.lockedUp) paragraphs.unshift("Your cleaner confirmed they locked up and left your home.");
+  paragraphs[0] += options.lockedUp ? "\nYour cleaner confirmed they locked up and left your home." :
+    "\nYour cleaner has finished the visit. Check each room for completed or skipped work.";
   return reviewMessage(options.firstName, options.link, "Your cleaning report is ready", paragraphs);
 }
 

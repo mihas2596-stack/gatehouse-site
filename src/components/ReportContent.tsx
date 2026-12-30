@@ -386,6 +386,12 @@ export function ReportContent({
         );
       })}
       {checklist && !results.size && <ReportChecklistView checklist={checklist} />}
+      <details className="my-3 border-t border-border text-base">
+        <summary className="cursor-pointer py-3 font-semibold">Was anything damaged?</summary>
+        <p>For a damage claim, <a className="underline" href="mailto:hello@gatehousehomecleaning.com?subject=Damage%20claim">email Gatehouse about the damage</a> within 48 hours after cleaning ends. Include a detailed description, photos and proof of value if applicable. Late claims are waived.</p>
+        <p className="mt-2">For missed cleaning, use “Report an issue” and send your message within 24 hours after we send the report. The damage claim deadline is separate.</p>
+        <a href="/terms" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center underline">Read sections 7 and 10 of our Terms</a>
+      </details>
     </>
   );
 }

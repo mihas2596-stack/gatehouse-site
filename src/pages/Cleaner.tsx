@@ -1,5 +1,5 @@
 import { priorityNames, readPriority, type VisitPriority } from "../../api/_visit_priority";
-import { CLEANER_CALL, CLEANER_NO_ENTRY, CLEANER_WAIT } from "@/config/entry";
+import { CLEANER_CALL, CLEANER_NO_ENTRY, CLEANER_WAIT, ENTRY_WAIT } from "@/config/entry";
 import { SMS_CLEANER, SMS_DETAILS, SMS_VERSION } from "@/lib/smsDisclosure";
 import { resolveLinkToken } from "@/lib/tokenStrip";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -911,7 +911,7 @@ const Cleaner = () => {
   const arrivalDetails = (
     <>
       {data.email_only ? (!locked && !inside && <p className="rounded-xl bg-sage/25 p-3 font-semibold">
-        {authorized ? <>{data.client_confirmed_entry ? "The client confirmed entry for today." : "Gatehouse confirmed entry by email."} Wait for the go-ahead from Gatehouse before traveling. If you can’t get in, contact Gatehouse right away and don’t start the visit.</>
+        {authorized ? <>{data.client_confirmed_entry ? "The client confirmed entry for today." : "Gatehouse confirmed entry by email."} Wait for the go-ahead from Gatehouse before traveling. If you can’t get in, contact Gatehouse right away. Don’t call the client, start cleaning or submit a report. Ask when Gatehouse emailed the client at the door. Wait {ENTRY_WAIT} from that email. If there’s no reply, you may leave. Tell Gatehouse when you leave.</>
           : "Do not travel yet. Refresh and check with Gatehouse."}
       </p>) : partner ? (!inside && !authorized && <p className="font-semibold">Do not travel until Gatehouse confirms entry.</p>) : dispatch && !preview && (!v.date || v.date >= todayET) ? (
         <CleanerDispatch

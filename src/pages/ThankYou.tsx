@@ -43,6 +43,7 @@ type CardStatusBooking = {
   recurring?: string;
   service?: string;
   first_service?: string;
+  work?: string;
   frequency?: string | null;
   date?: string;
   has_card?: string;
@@ -348,6 +349,7 @@ const ThankYou = () => {
             {summaryBooking?.first_service === "deep" ? " · First visit: Deep clean" : ""}
           </dd>
         </div>
+        {summaryBooking?.work && <div><dt className="font-semibold">Rooms and selected work</dt><dd>{summaryBooking.work}</dd></div>}
         {first !== null && recap.originalCents && recap.originalCents > Math.round(first * 100) && (
           <div className="rounded-lg bg-sage/30 p-3">
             <dt className="font-semibold">Promo applied</dt>
@@ -538,7 +540,7 @@ const ThankYou = () => {
         {summaryCard}
         <div className="mb-6 rounded-xl bg-sage/15 p-5 text-left">
           <h2 className="font-heading text-xl font-bold">What happens next</h2>
-          <p className="mt-2 text-lg">{card.kind === "confirmed" ? "Your cleaner arrives during the confirmed window. After cleaning, we email your photo report." : "We check availability. You can follow the status on Your visit."}</p>
+          <p className="mt-2 text-lg">{card.kind === "confirmed" ? "Your cleaner arrives during the confirmed window. After cleaning, we email your photo report." : "We check availability. Open Your visit to check the status, see who’s assigned or cancel your request. You can also reply to your request email."}</p>
         </div>
         {blocked ? cardTerms : (
           <p className="mb-6 text-base leading-relaxed">Nothing is charged today. After the clean, approve your photo report to pay. Report an issue within 24 hours after we send your report to stop automatic payment. If you do neither, we’ll charge your card at the next scheduled billing time after those 24 hours.</p>

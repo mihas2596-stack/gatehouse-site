@@ -8,8 +8,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import autoChargeHandler from "../../api/auto-charge";
 
-vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-14T02:00:00Z"));
-
 type Row = Record<string, unknown>;
 type Ev = { event: string; booking_id: string; detail: Record<string, unknown> | null; created_at: string };
 
@@ -32,12 +30,14 @@ function makeVisit(visitDate: string, i: number): Row {
   return {
     id: `visit-m9-${i}`, booking_id: `bid-m9-${i}`, client_email: `client-${i}@example.com`,
     client_name: "Casey Client", cleaner_name: "Taylor Allen", visit_date: visitDate,
-    window: "midday", status: "confirmed", report_sent_at: null,
+    window: i === 1 ? "10 PM–11 PM" : "midday", status: "confirmed", report_sent_at: null,
     entry_reminder_sent: null, entry_method: null,
   };
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-14T02:00:00Z"));
   vi.stubEnv("CRON_SECRET", "cron-secret");
   vi.stubEnv("RESEND_API_KEY", "re_test");
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
@@ -123,7 +123,7 @@ beforeEach(() => {
   }));
 });
 
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const call = async () => {
   const r = res();

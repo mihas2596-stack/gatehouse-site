@@ -7,7 +7,9 @@ import { ArrowDownRight, Images } from "lucide-react";
 import ReportShowcase from "@/components/ReportShowcase";
 import AskNick, { OwnerContactLinks } from "@/components/AskNick";
 import ownerPortrait from "@/assets/nik-founder.jpeg";
-import heroImage from "@/assets/hero-kitchen.webp";
+import { publishedPhotos } from "@/config/workPhotos";
+
+const example = publishedPhotos[0];
 
 import { CITIES } from "@/config/cities";
 
@@ -103,18 +105,24 @@ const Index = () => {
             </Button>
             <p id="price-hint" className="mt-2 w-full text-sm text-muted-foreground">No email or card needed to get started.</p>
             <AskNick />
+            <details className="mt-1 w-full max-w-md text-left text-sm leading-relaxed">
+              <summary className="cursor-pointer py-3 text-center font-semibold text-sage-foreground underline underline-offset-4 md:text-left">Who comes to my home?</summary>
+              <p>Nick, the owner, coordinates your cleaning. Check your private visit page for the name of your assigned cleaner or team.</p>
+              <p className="mt-2">Stripe handles card details. Only share door codes on your private visit page. Keep the link private.</p>
+              <a className="inline-flex min-h-11 items-center font-semibold underline" href="mailto:hello@gatehousehomecleaning.com">Email Nick directly</a>
+            </details>
           </div>
         </div>
         <figure id="work-photo" className="mx-auto w-full max-w-lg scroll-mt-24 rounded-2xl bg-card shadow-warm ring-1 ring-border/70 md:max-w-none">
           <div className="relative">
             <img
-              src={heroImage}
-              alt="Illustration of a sunlit kitchen with a clean quartz island and brass faucet"
-              width={1440} height={960}
+              src={example.src}
+              alt={example.alt}
+              width={1120} height={840}
               loading="eager"
               className="aspect-[16/9] h-auto w-full rounded-t-2xl object-cover object-center md:aspect-[5/4] lg:aspect-[16/10]"
             />
-            <span className="absolute bottom-3 left-3 rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-sage-foreground">AI illustration</span>
+            <span className="absolute bottom-3 left-3 rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-sage-foreground">After cleaning · {example.caption}</span>
           </div>
           <figcaption className="flex flex-wrap items-center justify-between gap-x-2 px-3 py-1.5 min-[370px]:px-4 md:px-5 lg:px-6">
             <Link to="/gallery" className="inline-flex min-h-11 items-center gap-1.5 rounded text-sm font-semibold text-sage-foreground underline underline-offset-4 lg:text-base">

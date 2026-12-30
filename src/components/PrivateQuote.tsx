@@ -153,7 +153,7 @@ export function PrivateQuote({ invite, children }: { invite: string; children: (
           <p className="mt-2 font-semibold">$0 due today</p>
           <p className="mt-1 text-sm">{cardStep ? "Enter your card details securely on Stripe. We never see your full card number." : "Review your private photo report before payment."}</p>
         </div>
-        {!cardStep && <div className="min-w-0 text-base leading-snug">
+        <div className="min-w-0 pt-3 text-base leading-snug">
           <h2 className="font-heading text-xl font-bold">What’s included · ZIP {quote.zip}</h2>
           <p className="mt-2 font-medium">{[count(quote.bedrooms, "bedroom"), count(quote.full_baths, "full bath"), quote.half_baths && count(quote.half_baths, "half bath")].filter(Boolean).join(" · ")}</p>
           <ul className="mt-2 list-disc space-y-1.5 pl-5">
@@ -163,7 +163,7 @@ export function PrivateQuote({ invite, children }: { invite: string; children: (
             {extras.map(item => <li key={item}>{item}</li>)}
           </ul>
           <p className="mt-3 text-sm">Need a change? Reply to your quote email before booking.</p>
-        </div>}
+        </div>
       </div>}
     </section>
     {ready && children({ ...quote, invite, promo_code: applied, extras }, quote.has_promo ? { active: cardStep, show: setCardStep } : undefined)}

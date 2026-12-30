@@ -127,8 +127,17 @@ function latestSent(events: ObligationEvent[]): ObligationEvent | null {
 // charged at +25h for a report the client never received).
 function currentDeliveryProven(events: ObligationEvent[], publishedAt: string | null): boolean {
   const sent = latestSent(events);
-  return sent?.detail?.["email_sent"] === true && !!publishedAt &&
-    Date.parse(sent.created_at) >= Date.parse(publishedAt);
+  if (!publishedAt || sent?.detail?.email_sent !== true ||
+      !(Date.parse(sent.created_at) >= Date.parse(publishedAt))) return false;
+  // Check this publication's latest required reminder again immediately
+  // before creating/confirming a payment. Late callbacks for an older send
+  // must not block its replacement. A delay alone is not a hard bounce.
+  const reminder = events.find(e => e.event === "reminder_sent" &&
+    Date.parse(e.created_at) >= Date.parse(publishedAt));
+  const id = reminder?.detail?.email_id;
+  if (!id) return true;
+  const has = (event: string) => events.some(e => e.event === event && e.detail?.email_id === id);
+  return !has("reminder_bounced") && (!has("reminder_delayed") || has("reminder_delivered"));
 }
 
 function latestReturnedAfterSent(events: ObligationEvent[]): boolean {
