@@ -37,8 +37,10 @@ export function bookedWork(checklist: BookingRow["checklist"]): string {
   const selected: string[] = [];
   for (const name of ["Bedroom", "Bathroom", "Half bathroom"]) {
     const count = rooms.filter(r => r?.name === name || r?.name?.startsWith?.(name + " ")).length;
-    if (count) selected.push(count + " " + name.toLowerCase() + (count === 1 ? "" : "s"));
+    if (count) selected.push(count + " " + (name === "Bathroom" ? "full bathroom" : name.toLowerCase()) + (count === 1 ? "" : "s"));
+    else if (names.has(name + "s")) selected.push(name + "s");
   }
+  for (const name of ["Kitchen", "Living room"]) if (names.has(name)) selected.push(name);
   for (const { name } of Object.values(deepAreas)) if (names.has(name)) selected.push(name);
   for (const appliance of ["oven", "fridge", "cabinets"]) {
     if (labels.has("Inside " + appliance + " cleaned")) selected.push("Inside " + appliance);

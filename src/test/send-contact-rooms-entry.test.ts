@@ -4,6 +4,7 @@
 // stored on the visit row — never as a secret.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import handler from "../../api/send-contact-email";
+import { bookedWork } from "../../api/card-status";
 import { QUOTE_SMS_TEXT, QUO_QUOTE_SMS, QUO_QUOTE_SMS_TEXT } from "../lib/smsDisclosure";
 
 vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-30T00:00:00Z"));
@@ -140,6 +141,18 @@ describe("booking lead time", () => {
 });
 
 describe("send-contact rooms and entry", () => {
+  it("summarizes the booked rooms and extras for the card step without private free text", () => {
+    const summary = bookedWork({ rooms: [
+      { name: "Kitchen", items: [{ label: "Inside oven cleaned" }, { label: "Private instructions" }] },
+      { name: "Living room" }, { name: "Bedroom 1" }, { name: "Bedroom 2" },
+      { name: "Bathroom" }, { name: "Half bathroom" }, { name: "Finished basement" },
+      { name: "Private custom room" }, { name: "Additional agreed work", items: [
+        { label: "Interior windows cleaned — 3 windows" }, { label: "Blinds and window sills cleaned" },
+      ] },
+    ] });
+    expect(summary).toBe("2 bedrooms · 1 full bathroom · 1 half bathroom · Kitchen · Living room · Finished basement · Inside oven · 3 interior windows · Blinds and sills");
+  });
+
   it("customer email shows readable request details and the complete payment rule", async () => {
     const r = await call(base());
     expect(r.code).toBe(200);
@@ -201,6 +214,7 @@ describe("send-contact rooms and entry", () => {
     }));
     expect(r.code).toBe(200);
     expect(roomNames()).toEqual(["Kitchen", "Bathrooms", "Bedrooms", "Living room", "Home office", "Garage"]);
+    expect(bookedWork(inserts[0].checklist as Parameters<typeof bookedWork>[0])).toContain("Bedrooms · Bathrooms · Kitchen · Living room · Garage");
     expect(roomNames().every((n) => n.length > 1)).toBe(true);
     expect(inserts[0]["entry_method"]).toBe("home");
     // A detail without arrange_before is dropped, not stored stale.
