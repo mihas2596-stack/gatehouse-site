@@ -66,6 +66,3 @@ if (target !== "preview" || !isIsolatedProject || !testStripe || mode !== "pilot
   }));
   console.log("Booking and configured messaging storage checks passed.");
 }
-
-// Test-only preflight after all existing isolation checks. No application route.
-await import("./qa31-providers.mjs");
