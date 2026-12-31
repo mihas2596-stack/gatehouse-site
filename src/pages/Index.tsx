@@ -120,7 +120,7 @@ const Index = () => {
               alt={example.alt}
               width={1120} height={840}
               loading="eager"
-              className="aspect-[16/9] h-auto w-full rounded-t-2xl object-cover object-center md:aspect-[5/4] lg:aspect-[16/10]"
+              className="aspect-[16/9] h-auto w-full rounded-t-2xl object-cover object-center md:max-lg:aspect-[5/4]"
             />
             <span className="absolute bottom-3 left-3 rounded-md bg-background/95 px-2 py-1 text-xs font-medium text-sage-foreground">After cleaning · {example.caption}</span>
           </div>

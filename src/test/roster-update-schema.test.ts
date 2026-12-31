@@ -39,7 +39,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 async function update(patch: Record<string, unknown>) {
-  const res = { code: 0, body: {} as Record<string, any>, status(code: number) { this.code = code; return this; }, json(body: Record<string, any>) { this.body = body; }, setHeader() {}, end() {} };
+  const res = { code: 0, body: {} as unknown, status(code: number) { this.code = code; return this; }, json(body: unknown) { this.body = body; }, setHeader() {}, end() {} };
   await handler({ method: "POST", headers: { authorization: "Bearer fixture-admin" }, body: { action: "roster_update", cleaner_id: id, ...patch } }, res);
   return res;
 }

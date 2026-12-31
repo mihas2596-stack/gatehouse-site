@@ -1901,8 +1901,10 @@ export default async function handler(req: Req, res: Res) {
       if (published.status === "failed" && published.error === "issue_open") {
         // M3: an issue opened between the held-check and the publish
         // claim — the report stays in the owner review queue, exactly
-        // as if the issue had been open at submit time. Nothing was
-        // emailed to the client and no clock started.
+        // as if the issue had been open at submit time. The visit has
+        // ended, but no report was sent and no review clock started.
+        if (visit.report_status !== "returned" && !recleanScheduled)
+          await notifyVisitProgress(visit, "visit_finished", !!requested && checklist.locked_on === requested && !checklist.team_access_review);
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
           `The cleaner submitted the photo report, but it is HELD for review: an issue is open on this visit.\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to resolve the issue and send the report.`,

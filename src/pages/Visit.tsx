@@ -1496,7 +1496,7 @@ const Visit = () => {
                 {b.confirmed_date ? <>This visit date has passed. If your cleaner didn’t arrive or couldn’t get in, {data.email_only ? emailGatehouse : <a className="font-semibold underline" href="tel:+17705258599">call Gatehouse at (770) 525-8599</a>} before choosing a new date or cancelling.</> : <>
                   The date for this visit has already passed, so nothing is booked for that day and
                   no card is needed. Pick a new date below or review your cancellation options.
-                  If you have any questions, email us and we&apos;ll reply within one business day.
+                  If you have any questions, {emailGatehouse}.
                 </>}
               </p>
             )}
@@ -1604,9 +1604,8 @@ const Visit = () => {
                     </Button>
                   </div>
                   <p className="text-base text-muted-foreground mt-2 mb-4">
-                    {data.state === "date_passed"
-                      ? "Your old date has already passed — pick any future date and we'll confirm it within one business day."
-                      : "We confirm or offer the closest alternative within one business day. Your old date stays until the new one is confirmed."}
+                    We’ll check availability and email you. The new date isn’t booked until we confirm it.
+                    {b.confirmed_date && data.state !== "date_passed" && " Your current visit stays scheduled until then."}
                   </p>
                 </details>
               </section>
@@ -1619,7 +1618,7 @@ const Visit = () => {
                   <li>Tidy surfaces so the visit goes to cleaning, not sorting.</li>
                   <li>Secure pets, or add a note in Home entry about where they&apos;ll be.</li>
                   <li>You&apos;re welcome to meet your cleaner on your first visit. If someone will be there to let them in, no entry codes are needed.</li>
-                  <li>If anything about the arrival changes, we email you the same day.</li>
+                  <li>Check this page for the latest arrival window.</li>
                 </ul>
                 <p className="text-sm text-muted-foreground mt-3">
                   {ENTRY_REMINDER} {data.email_only ? <>

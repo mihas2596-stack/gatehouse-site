@@ -15,6 +15,8 @@ import { mintCleanerLinkV2 } from "../../api/_cleaner_link";
 import { hashToken } from "../../api/_db";
 import { buildWorkRooms } from "../../api/_work_scope";
 import { scopeReviewRooms } from "../../api/_room_report";
+import { sendVisitReminders } from "../../api/_visit_notices";
+import { atlantaArrivalMs } from "../../api/_visit_date";
 
 // End-to-end cabinet scenarios on ONE shared mocked world (Stripe customers
 // + Supabase rows + gh_events journal), so the chain is tested as a chain:
@@ -271,7 +273,16 @@ async function fetchMock(url: string, init?: { method?: string; body?: unknown; 
     const table = u.pathname.split("/").pop() ?? "";
     if (method === "GET") {
       if (table === "gh_visit_access") return res(200, applyFilters(access, u));
-      if (table === "gh_visits") return res(200, applyFilters(rows, u));
+      if (table === "gh_visits") {
+        const visits = applyFilters(rows, u);
+        if (u.searchParams.get("select")?.includes("email_only:checklist->email_only")) {
+          return res(200, visits.map(v => ({
+            ...v, email_only: (v.checklist as Row | null)?.email_only,
+            started_at: (v.checklist as Row | null)?.started_at,
+          })));
+        }
+        return res(200, visits);
+      }
       if (table === "gh_events") {
         const events = applyFilters(evts, u);
         if (u.searchParams.get("select") === "visit_id,event,email_id:detail->>email_id") {
@@ -2158,11 +2169,23 @@ describe("two-cleaner visit through the real handlers", () => {
         await page.getByRole("button", { name: "Save team instructions" }).click();
         await page.getByText("Instructions saved for both cleaners.", { exact: true }).waitFor();
       }
+      // Use the confirmed window, not the time requested by the client.
+      const visitTime = new Date(atlantaArrivalMs(date, 11 * 60));
+      const reminderAt = visitTime.getTime() - 24 * 3600_000;
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(reminderAt);
+      expect(await sendVisitReminders(reminderAt - 1)).toBe(0);
+      expect(await sendVisitReminders(reminderAt)).toBe(1);
+      expect(await sendVisitReminders(reminderAt + 300_000)).toBe(0);
+      const reminders = acceptedClientMail().filter(m => /Your upcoming cleaning|Entry details for your cleaning/.test(m.subject));
+      expect(reminders).toHaveLength(1);
+      expect(reminders[0].to).toEqual([EMAIL]);
+      expect(reminders[0].text).toMatch(/11(:00)? AM/i);
+      expect(reminders[0].text).toContain(emailOnly ? "by replying to Gatehouse" : "when your cleaner calls");
+      expect(JSON.stringify(reminders)).not.toContain(guestCode);
       // Simulate the visit date. No external call or text is sent.
-      const visitTime = new Date(date + "T16:00:00Z");
       const callTime = new Date(visitTime.getTime() - 90 * 60_000);
       await context.clock.setFixedTime(callTime);
-      vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(callTime);
       const tokens = new Set<string>();
       for (const [name, phone] of [["Ana Torres", lead], ["Lee Smith", partner]] as const) {
@@ -3244,6 +3267,26 @@ it("acknowledges a paid concern immediately even if the receipt could not be sen
   expect(piCalls).toHaveLength(1);
 });
 
+function acceptedClientMail() {
+  return [...acceptedEmails.values()].map(message => JSON.parse(message.body));
+}
+
+function expectHeldVisitNotice() {
+  expect(acceptedClientMail()).toEqual([expect.objectContaining({
+    to: [EMAIL], subject: expect.stringMatching(/^Your visit has ended/),
+    text: expect.stringContaining("Your report is under review."),
+  })]);
+  expect(acceptedClientMail()[0].text).not.toMatch(/door was locked|#report|approve & pay/i);
+  expect(reportEmailLink).toBe("");
+}
+
+function expectReleasedReport() {
+  expect(acceptedClientMail().map(m => m.subject)).toEqual([
+    expect.stringMatching(/^Your visit has ended/), "Your cleaning report is ready",
+  ]);
+  expect(reportEmailLink).toContain("#report");
+}
+
 describe("mobile visit through the real handlers", () => {
   it.runIf(process.env.GATEHOUSE_MOBILE_URL)("routes a declined job to owner review without changing the visit", async () => {
     confirmedWorld();
@@ -3271,12 +3314,17 @@ describe("mobile visit through the real handlers", () => {
       await page.goto(origin + "/owner");
       await page.getByRole("button", { name: "Check arrival: Casey Client" }).click();
       await page.getByText("Next: Contact the cleaner to confirm arrival", { exact: true }).waitFor();
+      expect(acceptedEmails.size).toBe(0);
       expect((await CL({ ct, action: "start_cleaning" })).body.ok).toBe(true);
       await context.clock.fastForward(46_000);
       await page.getByText("Next: Waiting for the cleaner’s report", { exact: true }).waitFor();
       expect(await page.getByText("Next: Contact the cleaner to confirm arrival", { exact: true }).count()).toBe(0);
       expect(piCalls).toHaveLength(0);
-      expect(acceptedEmails.size).toBe(0);
+      expect(acceptedClientMail()).toEqual([expect.objectContaining({
+        to: [EMAIL], subject: expect.stringMatching(/^Your cleaning has started/),
+        text: expect.stringContaining("Your cleaner marked the visit as started."),
+      })]);
+      expect(reportEmailLink).toBe("");
     } finally { await browser.close(); }
   }, 45000);
 
@@ -3898,7 +3946,7 @@ describe("mobile visit through the real handlers", () => {
       await finish.dblclick();
       await page.getByText(/waiting for the owner to review/).waitFor();
       expect(rows[0]).toMatchObject({ report_status: "submitted", report_sent_at: null });
-      expect(reportEmailLink).toBe("");
+      expectHeldVisitNotice();
       expect(piCalls).toHaveLength(0);
       await owner.reload();
       await owner.getByText("Review unfinished work before billing").waitFor();
@@ -3907,7 +3955,7 @@ describe("mobile visit through the real handlers", () => {
       await owner.getByRole("alertdialog").getByRole("button", { name: "Yes, client agreed" }).click();
       await vi.waitFor(() => expect(rows[0].report_status).toBe("sent"));
       expect(photos.map((p) => p.kind)).toEqual(["after", "after"]);
-      expect(acceptedEmails.size).toBe(1);
+      expectReleasedReport();
       const sentAt = rows[0].report_sent_at;
       expect((await CL({ ct, action: "submit" })).body.already).toBe(true);
       expect(rows[0].report_sent_at).toBe(sentAt);
@@ -4045,12 +4093,12 @@ describe("mobile visit through the real handlers", () => {
       await page.getByRole("button", { name: "Send to Gatehouse for review" }).click();
       await page.getByText(/waiting for the owner to review/).waitFor();
       expect(rows[0].report_sent_at).toBeNull();
-      expect(reportEmailLink).toBe("");
+      expectHeldVisitNotice();
       await owner.reload();
       await owner.getByRole("button", { name: "Publish & notify customer" }).click();
       await owner.getByRole("alertdialog").getByRole("button", { name: "Yes, client agreed" }).click();
       await vi.waitFor(() => expect(rows[0].report_status).toBe("sent"));
-      expect(acceptedEmails.size).toBe(1);
+      expectReleasedReport();
       expect(JSON.stringify((await RPGET()).body)).not.toContain("soap dish");
       expect(piCalls).toHaveLength(0);
     } finally { await browser.close(); }

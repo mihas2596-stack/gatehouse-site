@@ -115,20 +115,26 @@ export function latestCurrentEvent(
   }) ?? null;
 }
 
-// N29: a bounced reminder is not a delivered reminder. True when a
-// <bounceEvent> journal event exists for this booking after <afterIso>
-// (the time the reminder flag was set). The caller then clears the flag
-// so the next run re-sends the reminder instead of skipping the client.
+// A callback can arrive after a replacement has already been delivered.
+// Ignore it only if both provider IDs prove it belongs to another send.
+// Legacy records without IDs retain the conservative timestamp check.
+function bouncedSince(events: BookingEvent[], sent: BookingEvent | null, bounceEvent: string, afterIso: string) {
+  const id = sent?.detail?.email_id;
+  return events.some(e => e.event === bounceEvent &&
+    Date.parse(e.created_at) >= Date.parse(afterIso) &&
+    (!id || !e.detail?.email_id || e.detail.email_id === id));
+}
+
 async function reminderBouncedAfter(bookingId: string, afterIso: string, bounceEvent: string): Promise<boolean> {
   if (!dbConfigured() || !bookingId) return false;
   try {
-    const rows = await dbSelect<{ created_at: string; event: string }>(
+    const sentEvent = bounceEvent.replace(/_bounced$/, "_sent");
+    const rows = await dbSelect<BookingEvent>(
       "gh_events",
-      `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.${bounceEvent}&order=created_at.desc&limit=1`,
+      `booking_id=eq.${encodeURIComponent(bookingId)}&event=in.(${sentEvent},${bounceEvent},reminders_rearmed,report_sent)&order=created_at.desc,id.desc&limit=30`,
     );
-    const hit = rows.find((r) => r.event === bounceEvent);
-    const at = hit?.created_at ?? "";
-    return Boolean(at) && at > afterIso;
+    const sent = latestCurrentEvent(rows, [sentEvent]);
+    return bouncedSince(rows, sent, bounceEvent, afterIso);
   } catch {
     return false;
   }
@@ -823,9 +829,8 @@ export default async function handler(req: Req, res: Res) {
           let firstReminder = remindedThisRun.has(item.bookingId);
           if (!firstReminder) {
             try {
-              // N29 + G3: the latest reminder event decides — a bounce
-              // after the send means the client was never reminded, so
-              // the charge waits for a fresh reminder — AND the reminder
+              // N29 + G3: a bounce for the latest reminder means
+              // the charge waits for a fresh reminder. The reminder
               // must belong to the CURRENT publication
               // (latestCurrentEvent): a reminder sent for a publication
               // that was later replaced never satisfies the guard.
@@ -834,10 +839,10 @@ export default async function handler(req: Req, res: Res) {
               // for a reminder.
               const prior = await dbSelectStrict<{ created_at: string; event: string; detail: Record<string, unknown> | null }>(
                 "gh_events",
-                `booking_id=eq.${encodeURIComponent(item.bookingId)}&event=in.(reminder_sent,reminder_bounced,reminders_rearmed,report_sent)&order=created_at.desc&limit=10`,
+                `booking_id=eq.${encodeURIComponent(item.bookingId)}&event=in.(reminder_sent,reminder_bounced,reminders_rearmed,report_sent)&order=created_at.desc,id.desc&limit=30`,
               );
-              const latest = prior.ok ? latestCurrentEvent(prior.rows, ["reminder_sent", "reminder_bounced"]) : null;
-              firstReminder = !latest || latest.event === "reminder_bounced";
+              const latest = prior.ok ? latestCurrentEvent(prior.rows, ["reminder_sent"]) : null;
+              firstReminder = !latest || bouncedSince(prior.rows, latest, "reminder_bounced", latest.created_at);
             } catch {
               firstReminder = true;
             }

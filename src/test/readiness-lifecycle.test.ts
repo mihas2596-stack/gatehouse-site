@@ -13,11 +13,16 @@ import report from "../../api/report";
 import visit from "../../api/visit";
 import autoCharge from "../../api/auto-charge";
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown> & {
+  metadata?: Record<string, string>; detail?: Record<string, unknown>;
+  booking?: { frequency?: string; first?: string };
+  text?: string; subject?: string; idem?: string; report_sent_at?: string;
+  id?: string | number; booking_id?: string; url?: string; upload_url?: string;
+};
 const ORIGIN = "https://www.gatehousehomecleaning.com";
 const TODAY = "2026-12-04T15:00:00.000Z";
 const VISIT_DATE = "2026-12-05";
-const JSON_COPY = (value: any) => JSON.parse(JSON.stringify(value));
+const JSON_COPY = (value: unknown) => JSON.parse(JSON.stringify(value));
 let tables: Record<string, Row[]>;
 let customers: Row[], sessions: Row[], intents: Row[], emails: Row[];
 let unknownRequests: string[], uploads: Set<string>;
@@ -208,7 +213,9 @@ async function providerFetch(input: string | URL | Request, init: RequestInit = 
 function response() {
   return { code: 0, body: {} as Row, status(code: number) { this.code = code; return this; }, json(body: Row) { this.body = body; }, setHeader: vi.fn(), end: vi.fn() };
 }
-async function call(handler: any, body?: Row, options: { query?: Row; owner?: boolean } = {}) {
+type FixtureHandler = typeof book | typeof checkout | typeof cardStatus | typeof ownerAction
+  | typeof cleaner | typeof report | typeof visit | typeof autoCharge;
+async function call(handler: FixtureHandler, body?: Row, options: { query?: Record<string, string>; owner?: boolean } = {}) {
   vi.setSystemTime(Date.now() + 1000);
   const out = response();
   await handler({ method: body ? "POST" : "GET", headers: { origin: ORIGIN, "x-forwarded-for": `203.0.113.${seq}`, ...(options.owner ? { authorization: handler === autoCharge ? "Bearer fixture-cron" : "Bearer fixture-admin" } : {}) }, body, query: options.query }, out);
@@ -259,9 +266,10 @@ async function requestedAndSaved(overrides: Row = {}) {
   // External Stripe UI is deliberately simulated, then application-side
   // validation processes the exact session/SetupIntent/payment-method IDs.
   cardsSaved = true; Object.assign(sessions[0], { status: "complete", setup_intent: "seti_fixture" });
-  expect((await call(cardStatus, undefined, { query: { bt, session_id: sessions[0].id } })).body).toMatchObject({ ok: true, verified: true, status: "saved" });
+  const session_id = String(sessions[0].id);
+  expect((await call(cardStatus, undefined, { query: { bt, session_id } })).body).toMatchObject({ ok: true, verified: true, status: "saved" });
   const cardEmailCount = emails.length;
-  expect((await call(cardStatus, undefined, { query: { bt, session_id: sessions[0].id } })).body).toMatchObject({ ok: true, verified: true, status: "saved" });
+  expect((await call(cardStatus, undefined, { query: { bt, session_id } })).body).toMatchObject({ ok: true, verified: true, status: "saved" });
   expect(emails).toHaveLength(cardEmailCount);
   return { bt, bid: tables.gh_visits[0].booking_id as string };
 }

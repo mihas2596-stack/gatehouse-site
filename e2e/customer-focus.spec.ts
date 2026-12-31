@@ -229,7 +229,7 @@ test("a personal quote can be requested without losing work or disclosing the fo
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     const hero = page.locator(".hero-section");
-    await expect(hero.locator("img")).toHaveAttribute("src", "/work/room-45.webp");
+    await expect(hero.locator("#work-photo img")).toHaveAttribute("src", "/work/room-45.webp");
     await hero.getByText("Who comes to my home?").click();
     await expect(hero.getByRole("link", { name: "Email Nick directly" })).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
     await hero.locator("a[data-main-cta]").click();

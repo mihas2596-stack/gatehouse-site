@@ -35,7 +35,15 @@ for (const width of [320, 390, 430, 820, 1440]) {
       await ask.click();
     } else {
       await expect(hero.getByRole("button")).toHaveCount(0);
-      await expect(hero.locator('a[href^="sms:"], a[href^="mailto:"]')).toHaveCount(0);
+      const direct = hero.locator('a[href^="sms:"], a[href^="mailto:"]');
+      await expect(direct).toHaveCount(1);
+      await expect(direct).toBeHidden();
+      const intro = hero.getByText("Who comes to my home?", { exact: true });
+      await intro.click();
+      await expect(direct).toBeVisible();
+      await expect(direct).toHaveAttribute("href", "mailto:hello@gatehousehomecleaning.com");
+      await intro.click();
+      await expect(direct).toBeHidden();
       await expect(owner).toContainText("Owner of Gatehouse");
     }
     const contacts = compact ? page.getByRole("dialog") : owner;
