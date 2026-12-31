@@ -80,11 +80,14 @@ beforeEach(() => {
         const bid = u.searchParams.get("booking_id");
         if (bid) { const dot = bid.indexOf("."); out = out.filter((r) => String(r["booking_id"] ?? "") === decodeURIComponent(bid.slice(dot + 1))); }
         const ev = u.searchParams.get("event");
-        if (ev) { const dot = ev.indexOf("."); out = out.filter((r) => String(r["event"] ?? "") === decodeURIComponent(ev.slice(dot + 1))); }
+        if (ev) {
+          const names = ev.startsWith("in.(") ? ev.slice(4, -1).split(",") : [ev.slice(ev.indexOf(".") + 1)];
+          out = out.filter(r => names.includes(String(r.event)));
+        }
         const st = u.searchParams.get("report_status");
         if (st) { const dot = st.indexOf("."); out = out.filter((r) => String(r["report_status"] ?? "") === decodeURIComponent(st.slice(dot + 1))); }
         const order = u.searchParams.get("order");
-        if (order) { const [field, dir] = order.split("."); out.sort((a, b) => { const c = String(a[field] ?? "").localeCompare(String(b[field] ?? "")); return dir === "desc" ? -c : c; }); }
+        if (order) { const [field, dir] = order.split(",")[0].split("."); out.sort((a, b) => { const c = String(a[field] ?? "").localeCompare(String(b[field] ?? "")); return dir === "desc" ? -c : c; }); }
         const limit = u.searchParams.get("limit");
         if (limit) out = out.slice(0, parseInt(limit, 10));
         return sbRes(out);
@@ -392,8 +395,10 @@ describe("one reminder per report publication and stage", () => {
   it("a verified bounce or a replacement report permits a distinct attempt", async () => {
     arrange(5);
     await autoChargeHandler(cronReq(), response());
+    expect(requests()).toHaveLength(1);
     dbEvents.push({ event: "early_reminder_bounced", created_at: hoursAgo(-0.001), booking_id: "bid-early" });
     await autoChargeHandler(cronReq(), response());
+    expect(requests()).toHaveLength(2);
     arrange(6);
     await autoChargeHandler(cronReq(), response());
     expect(new Set(requests().map(call => call.key)).size).toBe(3);

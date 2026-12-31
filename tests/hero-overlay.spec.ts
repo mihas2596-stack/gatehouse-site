@@ -4,10 +4,10 @@ import { test, expect } from "@playwright/test";
  * Visual regression: the homepage hero image must never be covered by a
  * dark overlay. We sample the right-half region of the hero image across
  * mobile / tablet / desktop and assert average pixel brightness stays above
- * a threshold (i.e. the underlying illustration is visible, not blacked out).
+ * a threshold (i.e. the underlying photograph is visible, not blacked out).
  *
  * Brightness is measured as the mean of the R/G/B channels (0-255) over the
- * sampled region. A pure black overlay would read ~0; the hero illustration (warm,
+ * sampled region. A pure black overlay would read ~0; the hero photograph (warm,
  * sunlit interior) averages well above 120 even with a partial scrim.
  */
 
@@ -57,17 +57,17 @@ test.beforeAll(async ({ browser }) => {
 });
 
 for (const vp of VIEWPORTS) {
-  test(`hero illustration is visible (not dark-overlayed) on ${vp.name}`, async ({ page }) => {
+  test(`hero photograph is visible (not dark-overlayed) on ${vp.name}`, async ({ page }) => {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.goto("/", { waitUntil: "networkidle" });
 
-    const heroImg = page.locator("#work-photo").getByRole("img", { name: /illustration of a sunlit kitchen/i });
+    const heroImg = page.locator("#work-photo").getByRole("img", { name: /Sunlit bedroom with a made bed/i });
     await expect(heroImg).toBeVisible();
-    await expect(heroImg).toHaveAttribute("src", /hero-kitchen/);
+    await expect(heroImg).toHaveAttribute("src", /\/work\/room-45\.webp$/);
     await heroImg.evaluate((img: HTMLImageElement) => img.decode());
     await heroImg.scrollIntoViewIfNeeded();
 
-    // Sample the right side of the rendered illustration at every breakpoint.
+    // Sample the right side of the rendered photograph at every breakpoint.
     const box = await heroImg.boundingBox();
     expect(box, "hero image should be in DOM").not.toBeNull();
     const { x, y, width, height } = box!;
@@ -86,7 +86,7 @@ for (const vp of VIEWPORTS) {
     expect(
       brightness,
       `hero right-side region averaged brightness ${brightness.toFixed(1)} on ${vp.name} ` +
-        `(threshold ${vp.minBrightness}). A value near 0 means a dark overlay is covering the illustration.`,
+        `(threshold ${vp.minBrightness}). A value near 0 means a dark overlay is covering the photograph.`,
     ).toBeGreaterThan(vp.minBrightness);
   });
 }

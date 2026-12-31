@@ -2342,7 +2342,7 @@ const Owner = () => {
                         <Button className="mt-2 block min-h-11 h-auto whitespace-normal" variant="outline" disabled={!!acting}
                           onClick={() => void cancelVisit(v, "gatehouse", true)}>Cancel for free — entry not confirmed</Button>
                       </li>
-                      <li>Can’t get in? Pause the visit. {v.checklist?.email_only ? "Email the client." : "Contact the client."} If the client hasn’t responded within {ENTRY_WAIT} of {v.checklist?.email_only ? "your email at arrival" : "the cleaner’s first attempt to reach them at the door"}, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
+                      <li>Can’t get in? Pause the visit. {v.checklist?.email_only ? "Email the client at arrival and tell the team when you sent it. Don’t include entry details." : "Contact the client."} If the client hasn’t responded within {ENTRY_WAIT} of {v.checklist?.email_only ? "your email at arrival" : "the cleaner’s first attempt to reach them at the door"}, the cleaner may leave. Arrange a new date with the client. Leave the report unsent.</li>
                       <li>Cleaner didn’t arrive? Call the cleaner and update the client. Offer a new date or use “Gatehouse needs to cancel” under More actions for a free cancellation.</li>
                     </ul>
                   </details>

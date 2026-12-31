@@ -81,9 +81,9 @@ async function matchNonReportBounce(emailId: string): Promise<NonReportBounce | 
     "gh_events",
     `event=in.(reminder_sent,early_reminder_sent)&detail->>email_id=eq.${encodeURIComponent(emailId)}&order=created_at.desc&select=visit_id,booking_id,event,detail&limit=1`,
   );
-  const remRow = reminders.ok
-    ? reminders.rows.find((r) => (r.event === "reminder_sent" || r.event === "early_reminder_sent") && (r.detail as Record<string, unknown> | null)?.["email_id"] === emailId)
-    : undefined;
+  if (!reminders.ok) throw new Error("reminder_lookup_unavailable");
+  const remRow = reminders.rows.find(r =>
+    (r.event === "reminder_sent" || r.event === "early_reminder_sent") && r.detail?.email_id === emailId);
   if (remRow) {
     const early = remRow.event === "early_reminder_sent";
     return { kind: early ? "early_reminder" : "reminder", visitId: remRow.visit_id, bookingId: remRow.booking_id, bounceEvent: early ? "early_reminder_bounced" : "reminder_bounced" };
@@ -217,7 +217,9 @@ async function handleResendEvent(
     const result = await processReportReply(event.data);
     return { status: result.status, body: result.body };
   }
-  if (event.type !== "email.bounced" && event.type !== "email.failed") {
+  const delayed = event.type === "email.delivery_delayed";
+  const delivered = event.type === "email.delivered";
+  if (!delayed && !delivered && event.type !== "email.suppressed" && event.type !== "email.bounced" && event.type !== "email.failed") {
     return { status: 200, body: { ok: true, ignored: true } };
   }
   const emailId = event.data?.email_id;
@@ -232,17 +234,27 @@ async function handleResendEvent(
     return { status: 503, body: { ok: false, error: "visit_lookup_unavailable" } };
   }
   const visit = matched.rows[0];
+  // An eventual delivery cannot undo a report hold or shorten the review
+  // period. The owner must re-send a held report through the existing flow.
+  if (visit && delivered) return { status: 200, body: { ok: true, ignored: true } };
   if (!visit) {
     // N29: before giving up, try the other emails that carry their
     // own Resend ids — a bounced reminder, receipt or fee receipt.
     const other = await matchNonReportBounce(emailId);
     if (other) {
-      const already = await bounceAlreadyLogged(other.bookingId, other.bounceEvent, emailId);
-      if (!already) {
-        await logEvent(other.visitId, other.bookingId, "system", other.bounceEvent, { email_id: emailId });
-      }
-      return { status: 200, body: { ok: true, bounced: true, kind: other.kind, ...(already ? { already: true } : {}) } };
+      if ((delayed || delivered) && other.kind !== "reminder" && other.kind !== "early_reminder")
+        return { status: 200, body: { ok: true, ignored: true } };
+      const outcome = delayed ? "delayed" : delivered ? "delivered" : "bounced";
+      const name = delayed || delivered ? other.kind + "_" + outcome : other.bounceEvent;
+      const already = await bounceAlreadyLogged(other.bookingId, name, emailId);
+      if (!already && !await logEventStrict(other.visitId, other.bookingId, "system", name, { email_id: emailId }))
+        return { status: 503, body: { ok: false, error: "email_event_not_saved" } };
+      return { status: 200, body: { ok: true, [outcome]: true, kind: other.kind, ...(already ? { already: true } : {}) } };
     }
+    if (event.data?.tags?.gh_report_reminder === "1")
+      return { status: 503, body: { ok: false, error: "reminder_email_not_linked" } };
+    if (delivered || (delayed && event.data?.tags?.gh_report !== "1" && event.data?.subject !== "Your cleaning report is ready"))
+      return { status: 200, body: { ok: true, ignored: true } };
     // Confirmations can be resent. Attach a failure only to the exact
     // provider message, never to an address or the most recent visit.
     const confirmation = await dbSelectStrict<{
@@ -283,6 +295,10 @@ async function handleResendEvent(
   ].join("&"), { report_bounced: true });
   if (saved !== 1) {
     return { status: 503, body: { ok: false, error: "delivery_block_not_saved" } };
+  }
+  if (delayed) {
+    await logEvent(visit.id, visit.booking_id, "system", "report_delivery_delayed", { email_id: emailId });
+    return { status: 200, body: { ok: true, delayed: true } };
   }
   await logEvent(visit.id, visit.booking_id, "system", "report_bounced", { email_id: emailId });
   return { status: 200, body: { ok: true, bounced: true } };

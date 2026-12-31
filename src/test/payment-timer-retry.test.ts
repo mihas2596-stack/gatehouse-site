@@ -68,6 +68,19 @@ const charge = (source: "timer_24h" | "client_approve" = "timer_24h") => chargeV
   nowMs: NOW, deps,
 });
 
+it("waits on a delayed final reminder and ignores recovery for a different email", async () => {
+  status = "succeeded";
+  const add = (event: string, email_id: string) => events.unshift({ event, detail: { email_id }, created_at: new Date(NOW - 5000).toISOString() });
+  add("reminder_sent", "current");
+  add("reminder_delayed", "current");
+  add("reminder_delivered", "old");
+  expect(await charge()).toMatchObject({ outcome: "blocked" });
+  expect(creates).toBe(0);
+  add("reminder_delivered", "current");
+  expect(await charge()).toMatchObject({ outcome: "paid" });
+  expect(creates).toBe(1);
+});
+
 describe("combined report eligibility", () => {
   const teamWork = () => ({ lead_done: SENT, partner_done: SENT, rooms: ["Kitchen", "Garage"].map(name => ({
     name, result: "complete", items: [{ label: "Floor", done: true }],

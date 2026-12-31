@@ -898,6 +898,20 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
     ...areaNames,
     pets ? `Pets +${fmt$(dispPrice(ADDONS.pets.price))} ${addonNote}` : "",
   ].filter(Boolean);
+  // Only structured choices. Keep contact information, dates, free text and codes out of the URL.
+  const requestScope = [
+    "Hi Nick, could you send me a custom quote and a code for this deep cleaning?",
+    homeSummary, extrasSummary, emailEntry ? "I’d like to arrange entry by email." : "",
+  ].filter(Boolean).join("\n");
+  const requestCode = requirePromo && !promo.applied && (
+    <div className="mt-2 rounded-xl bg-sage/15 px-4 pb-3 text-left text-base">
+      <a className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4"
+        href={"mailto:hello@gatehousehomecleaning.com?subject=Custom%20cleaning%20quote&body=" + encodeURIComponent(requestScope)}>
+        No code? Email Nick for a custom quote
+      </a>
+      <p className="text-sm leading-relaxed">Send the draft or email <span className="break-all">hello@gatehousehomecleaning.com</span> with your selections. Return to this tab to apply your code. This won’t book a visit.</p>
+    </div>
+  );
   // Shown next to a total only when the test cap lowered it.
   const capNote = capApplied ? (
     <p className="mt-2 text-sm font-medium text-amber-900">
@@ -1248,8 +1262,9 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   <p className="mt-2 text-center text-sm text-muted-foreground">Earliest date you can request: {typeof window === "undefined" ? "tomorrow" : fmtDate(minDate)}</p>
                 </div>}
               </div>
-              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">{requirePromo && !promo.applied ? "Apply your code on the next step to see your total for all agreed work." : <>Your price is locked in when you send your request. Next, enter your address and phone number.{publicQuote && !promo.applied && " You can apply a promo code before saving your card."}</>}</p>}
+              {showPrice && <p className="mt-3 border-t border-border pt-2 text-sm text-muted-foreground">{requirePromo && !promo.applied ? "Apply your code on the next step to see your total for all agreed work." : <>Your price is locked in when you send your request. Next, enter your address and contact details.{publicQuote && !promo.applied && " You can apply a promo code before saving your card."}</>}</p>}
             </div>}
+            {requestCode}
             {isRecurring && <p className="mt-2 text-sm text-muted-foreground">Regular upkeep, arranged with you every other week. We confirm each visit’s date, arrival window and cleaner.</p>}
             {includedAddons.length > 0 && (
               <p className="mt-2 text-sm">Included in your price: inside the oven, fridge, and cabinets.</p>
@@ -1332,7 +1347,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   {offer && <p className="mt-1.5 text-sm text-muted-foreground" id="b-email-hint">Use the email address that received your private quote.</p>}
                   {bookingErrors.email && <p id="b-email-error" role="alert" className="mt-1 text-sm text-destructive">{bookingErrors.email}</p>}
                 </div>
-                {canChooseAreas && (requirePromo || promo.entered) && <div>
+                {canChooseAreas && <div>
                   <label className="flex min-h-11 cursor-pointer items-center gap-3 font-medium" htmlFor="b-email-entry">
                     <input id="b-email-entry" type="checkbox" className="size-5 shrink-0 accent-primary"
                       checked={emailEntry} onChange={e => {
@@ -1342,7 +1357,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                       }} />
                     Confirm entry by email instead of a call
                   </label>
-                  <p className="pl-8 text-sm text-muted-foreground">{emailEntry ? "On the day of your visit, confirm access on your visit page or by email." : "For visits arranged with Gatehouse using a promo code."}</p>
+                  <p className="pl-8 text-sm text-muted-foreground">{emailEntry ? "On the day of your visit, confirm access on your visit page or by email." : "Already arranged an email-only visit? Choose this and apply your promo code below. No phone number is needed."}</p>
                 </div>}
                 {!offer && !emailEntry && <div>
                   {isLargeHome && !booking.phone && !bookingErrors.phone && !showOptionalPhone ?
@@ -1518,6 +1533,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                 <div className="grid gap-x-5 gap-y-2 sm:grid-cols-[1fr_auto] sm:items-start lg:grid-cols-1">
                   <div className="min-w-0">
                     <p className="text-base font-semibold">{serviceAndFrequency}</p>
+                    {!offer && <p className="text-sm">{SERVICE_OPTIONS.find(option => option.key === service)?.tagline}</p>}
                     <p className="text-base leading-snug">{homeSummary} · ZIP {zip}</p>
                     {!isLargeHome && visitPriority && <p className="mt-1">Your priority: <strong>{priorityNames[visitPriority]}</strong></p>}
                     {priceBlockAddons.length > 0 && <ul aria-label="Selected add-ons" className="mt-2 space-y-1 text-base leading-snug">{priceBlockAddons.map((item) => <li key={item}>{item}</li>)}</ul>}
@@ -1538,6 +1554,7 @@ const QuoteForm = ({ draftKey, offer, card }: { draftKey: string | null; offer?:
                   {isRecurring ? reviewPrice : <>Your total: {fmt$(mainPrice)}</>}
                 </p>}
                 {requirePromo && !promo.applied && <p className="mb-3 text-sm font-medium">{emailEntry ? "Apply your promo code to request a visit without a phone call." : "Apply your code to include these extras, or go back to price to remove them."}</p>}
+                {requestCode}
                 {saveWithRequest && <CardTerms />}
                 <Button variant="hero" size="xl" type="submit" disabled={!canSubmit} aria-describedby={isLargeHome ? undefined : saveWithRequest ? "card-terms-text" : "booking-next-step"} className="h-auto min-h-[48px] w-full whitespace-normal py-3">
                   {isSubmitting

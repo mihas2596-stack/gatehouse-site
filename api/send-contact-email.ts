@@ -5,7 +5,7 @@ import { lookupPromo, validPromoAmount } from "./_promo.js";
 import { addAgreedRooms, readInvitation, promoMatches, quotePreview } from "./_invitation.js";
 import { bookingPriority, visitPriorities } from "./_visit_priority.js";
 import { RECLEAN_TERMS_VERSIONS } from "../src/config/reclean.js";
-import { pendingVisitDeadline, PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
+import { PENDING_VISIT_EMAIL } from "../src/lib/pending-visit.js";
 import { gatehouseSiteOrigin, isAllowedOrigin } from "./_origin.js";
 import { normalizePhone } from "./_sms.js";
 import { QUOTE_SMS, QUOTE_SMS_TEXT, QUO_QUOTE_SMS, QUO_QUOTE_SMS_TEXT } from "../src/lib/smsDisclosure.js";
@@ -1553,8 +1553,6 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
             }
           } catch { /* lookup is best-effort; the save-card email variant stays the default */ }
         }
-        const received = new Date();
-        const deadline = needsCustomQuote ? confirmDeadlineLabel(received) : pendingVisitDeadline(date, received, received);
         const scopeNote = scope_review && !needsCustomQuote
           ? "We may ask about the work first. Your price won’t change without your approval."
           : "";
@@ -1576,13 +1574,13 @@ ${isQuote && scope_review ? row("Scope review", `YES — ${escapeHtml(scope_reas
         const action = !needsCustomQuote && visitUrl ? { url: visitUrl, label: cardOnFile ? "Choose a card" : "Save a card" } : undefined;
         const heading = needsCustomQuote ? "Custom quote requested" : "Cleaning request received";
         const nextStep = needsCustomQuote
-          ? `We’ll email you about pricing by ${deadline}, before you choose a card. No action needed now.`
+          ? `We’ll email you about pricing before you choose a card. No action needed now.`
           : action ? "Your visit is not confirmed yet. $0 due today."
           : "Your visit is not confirmed yet. Reply to this email for help with your card.";
         const paragraphs = [
           nextStep,
           requestLines,
-          !needsCustomQuote && (deadline ? `If your card is ready, we’ll email you an update by ${deadline}.` : PENDING_VISIT_EMAIL),
+          !needsCustomQuote && PENDING_VISIT_EMAIL,
           scopeNote,
           testNote.trim(),
           deepPara.trim(),

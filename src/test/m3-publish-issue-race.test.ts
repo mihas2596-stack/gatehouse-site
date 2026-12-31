@@ -11,7 +11,7 @@ beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("M3 publish vs concurrent issue", () => {
-  it("an issue opened mid-publish holds the report and sends no client email", async () => {
+  it("an issue opened mid-publish holds the report and only tells the client the visit ended", async () => {
     const env = installEnv({ photos: makePhotos() });
     // Simulate the race: the issue lands after the submit read the
     // row (issue_open=false) and before the publish claim runs — the
@@ -24,7 +24,9 @@ describe("M3 publish vs concurrent issue", () => {
     expect(r.body["ok"]).toBe(true);
     expect(r.body["published"]).toBe(false);
     expect(r.body["held"]).toBe(true);
-    // The client never got the report email; only the owner was told.
+    const clientMail = env.resendCalls.filter(c => Array.isArray(c.to) && c.to.includes("client@example.com"));
+    expect(clientMail.map(c => c.subject)).toEqual([expect.stringMatching(/^Your visit has ended/)]);
+    expect(env.rows[0]["report_sent_at"] ?? null).toBeNull();
     expect(env.resendCalls.some((c) => c.subject === "Your cleaning report is ready")).toBe(false);
     expect(env.resendCalls.some((c) => String(c.subject).startsWith("Report ready for review"))).toBe(true);
     // The row was claimed as submitted, never as sent.

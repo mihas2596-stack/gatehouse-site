@@ -31,4 +31,4 @@ export function pendingVisitDeadline(requestedDate: string | null | undefined, c
 }
 
 export const pendingVisitUpdate = (deadline?: string) =>
-  deadline ? "We’ll email you an update by " + deadline + "." : PENDING_VISIT_EMAIL;
+  deadline ? "We’ll email you an update after we check availability. Your requested date is still pending." : PENDING_VISIT_EMAIL;

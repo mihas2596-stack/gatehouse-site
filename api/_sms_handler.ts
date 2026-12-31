@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { dbRpc } from "./_db.js";
 import { clientVisitLink } from "./_booking_links.js";
 import { cleanerLinkSecretCandidates, mintCleanerLinkV2 } from "./_cleaner_link.js";
+import { sendVisitReminders } from "./_visit_notices.js";
 import { dispatchQuo } from "./_quo_dispatch.js";
 import { linkMac, normalizePhone, same, validSignature, type Payload } from "./_sms.js";
 
@@ -57,7 +58,13 @@ export default async function handler(req: Req, res: Res) {
     if (req.method === "GET" && url.search === "?sms=1") {
       const secret = process.env.SMS_CRON_SECRET || process.env.CRON_SECRET;
       if (!secret || !same(String(req.headers.authorization ?? ""), "Bearer " + secret)) return end(403);
-      await dispatchQuo(); return end(200);
+      // Reuse the authenticated minute tick without depending on a text
+      // job, phone number, opt-in or successful Quo call. Never run the
+      // production email sweep on a pilot wake-up.
+      const now = Date.now();
+      const emailTick = process.env.VERCEL_ENV === "production" && Math.floor(now / 60000) % 5 === 0;
+      const results = await Promise.allSettled([dispatchQuo(), emailTick ? sendVisitReminders(now) : 0]);
+      return end(results.some(r => r.status === "rejected") ? 503 : 200);
     }
     if (req.method !== "POST") return end(405);
     const fields = form(req.body);

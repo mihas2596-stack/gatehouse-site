@@ -231,6 +231,8 @@ describe("two cleaners with email-only entry", () => {
     expect(screen.getByText(/Match each bedroom/)).toBeVisible();
     expect(screen.getByText("Room assignments").closest("details")).toHaveAttribute("open");
     expect(container).not.toHaveTextContent(/contact the client|with the client before/i);
+    expect(container).toHaveTextContent("Wait 15 minutes from that email.");
+    expect(container).toHaveTextContent("Don’t call the client");
     expect(screen.getByRole("button", { name: "Start cleaning" })).toBeEnabled();
     expect(container).not.toHaveTextContent(/lead cleaner|your lead|second cleaner/i);
     mock.mockResolvedValue({ ok: true, json: async () => ({ ...active, checklist: { ...active.checklist, started_at: today } }) });

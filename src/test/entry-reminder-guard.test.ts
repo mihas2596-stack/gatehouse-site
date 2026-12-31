@@ -1,8 +1,6 @@
 // @vitest-environment node
-// Entry reminder guard: the quote-time choice settles the reminder —
-// meeting choices and arrange-before WITH saved details get no reminder;
-// decide_later, unsettled and arrange-before WITHOUT details get exactly
-// one (CAS + journal dedupe).
+// All confirmed visits get a reminder. Only unsettled entry needs a prompt.
+import { reminderDue } from "../../api/_visit_notices";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import autoChargeHandler from "../../api/auto-charge";
 
@@ -13,7 +11,7 @@ type Acc = Record<string, unknown>;
 let visitRows: Row[];
 let events: Ev[];
 let accessRows: Acc[];
-let resendCalls: { to: string[]; subject: string }[];
+let resendCalls: { to: string[]; subject: string; text: string }[];
 
 function res() {
   return {
@@ -34,16 +32,17 @@ function makeVisit(over: Row = {}): Row {
     id: "visit-1", booking_id: "bid-rem", client_email: "client@example.com",
     cleaner_name: "Taylor Allen", visit_date: "2026-10-29", window: "midday",
     status: "confirmed", report_sent_at: null, entry_reminder_sent: null,
-    entry_method: null, entry_detail: null, entry_notes: null,
+    updated_at: "2026-10-27T10:00:00.000Z", entry_method: null, entry_detail: null, entry_notes: null,
     ...over,
   };
 }
 
 beforeEach(() => {
-  // The fixture clock: 2026-10-28 10:00 UTC = 06:00 Atlanta, so the
+  // The fixture clock: 2026-10-28 15:00 UTC = 11:00 Atlanta, so the
   // fixture visit (2026-10-29) is "tomorrow". Re-installed here
   // because afterEach restores all mocks.
-  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-28T10:00:00Z"));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.parse("2026-10-28T15:00:00Z"));
   vi.stubEnv("CRON_SECRET", "cron-secret");
   vi.stubEnv("RESEND_API_KEY", "re_test");
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
@@ -60,8 +59,8 @@ beforeEach(() => {
     const method = init?.method ?? "GET";
     const okRes = (data: unknown) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
     if (u.hostname === "api.resend.com") {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { to?: string[]; subject?: string };
-      resendCalls.push({ to: body.to ?? [], subject: body.subject ?? "" });
+      const body = JSON.parse(String(init?.body ?? "{}")) as { to?: string[]; subject?: string; text: string };
+      resendCalls.push({ to: body.to ?? [], subject: body.subject ?? "", text: body.text ?? "" });
       return okRes({ id: "email-1" });
     }
     if (u.hostname === "api.stripe.com") {
@@ -129,7 +128,7 @@ beforeEach(() => {
     return { ok: false, status: 404, json: async () => ({}) };
   }));
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const call = async () => {
   const r = res();
@@ -148,23 +147,28 @@ describe("entry reminder guard", () => {
     expect(resendCalls[0].subject).toContain("Entry details for your cleaning");
   });
 
-  it("skips meeting choices (home / other_person)", async () => {
+  it("reminds meeting choices without asking for entry details", async () => {
     for (const m of ["home", "other_person"]) {
       visitRows = [makeVisit({ entry_method: m })];
       events = [confirmed()];
       resendCalls = [];
       const r = await call();
-      expect(r.body["entry_reminded"]).toBe(0);
-      expect(resendCalls).toHaveLength(0);
+      expect(r.body["entry_reminded"]).toBe(1);
+      expect(resendCalls).toHaveLength(1);
+      expect(resendCalls[0].text).not.toContain("Arrange entry");
     }
   });
 
   it("skips arrange_before with saved details, reminds without them", async () => {
     visitRows = [makeVisit({ entry_method: "arrange_before" })];
     accessRows = [{ visit_id: "visit-1", entry_method: "arrange", entry_secret: "enc-blob" }];
-    expect((await call()).body["entry_reminded"]).toBe(0);
-    expect(resendCalls).toHaveLength(0);
+    expect((await call()).body["entry_reminded"]).toBe(1);
+    expect(resendCalls).toHaveLength(1);
+    expect(resendCalls[0].subject).toContain("Your upcoming cleaning");
+    expect(resendCalls[0].text).not.toMatch(/Side gate|1234|enc-blob|Arrange entry/);
+    events = [confirmed()];
 
+    visitRows[0].entry_reminder_sent = false;
     accessRows = [];
     resendCalls = [];
     expect((await call()).body["entry_reminded"]).toBe(1);
@@ -197,10 +201,14 @@ describe("entry reminder guard", () => {
 
   it("settles 'other' with an instruction, reminds without one", async () => {
     visitRows = [makeVisit({ entry_method: "arrange_before", entry_detail: "other", entry_notes: "Side gate, code 1234" })];
-    expect((await call()).body["entry_reminded"]).toBe(0);
-    expect(resendCalls).toHaveLength(0);
+    expect((await call()).body["entry_reminded"]).toBe(1);
+    expect(resendCalls).toHaveLength(1);
+    expect(resendCalls[0].subject).toContain("Your upcoming cleaning");
+    expect(resendCalls[0].text).not.toMatch(/Side gate|1234|enc-blob|Arrange entry/);
+    events = [confirmed()];
 
     visitRows = [makeVisit({ entry_method: "arrange_before", entry_detail: "other" })];
+    visitRows[0].entry_reminder_sent = false;
     accessRows = [];
     resendCalls = [];
     expect((await call()).body["entry_reminded"]).toBe(1);
@@ -209,6 +217,7 @@ describe("entry reminder guard", () => {
 
   // Item 9: the reminder is bound to the visit AND its date.
   it("reminds again after the visit moves to a new date", async () => {
+    vi.setSystemTime(new Date("2026-10-29T15:00:00Z"));
     visitRows = [makeVisit({ visit_date: "2026-10-30", entry_reminder_sent: true })];
     events = [confirmed(), ev("entry_reminder_sent", "2026-10-28T09:00:00.000Z", { visit_date: "2026-10-29" })];
     const r = await call();
@@ -221,6 +230,7 @@ describe("entry reminder guard", () => {
   // the morning of the visit; the dedup (not a date check) is what
   // stops a second one.
   it("reminds a same-day visit when no reminder went out yet", async () => {
+    vi.setSystemTime(new Date("2026-10-28T10:00:00Z"));
     visitRows = [makeVisit({ visit_date: "2026-10-28" })];
     events = [confirmed()];
     expect((await call()).body["entry_reminded"]).toBe(1);
@@ -231,4 +241,33 @@ describe("entry reminder guard", () => {
     expect((await call()).body["entry_reminded"]).toBe(0);
     expect(resendCalls).toHaveLength(0);
   });
+});
+
+it("matches the actual Atlanta start (including both DST transitions) and never reminds after arrival", () => {
+  for (const [day, start] of [["2027-03-14", "11:00"], ["2027-11-07", "12:00"]]) {
+    const at = Date.parse(day + "T" + start + ":00Z");
+    expect(reminderDue(day, "morning", at - 86400001)).toBe(false);
+    expect(reminderDue(day, "morning", at - 86400000)).toBe(true);
+    expect(reminderDue(day, "morning", at)).toBe(false);
+    expect(reminderDue(day, "flexible", at - 100)).toBe(false);
+  }
+});
+
+it("uses email alone, waits after a short-notice confirmation, then sends once across competing runs", async () => {
+  visitRows = [makeVisit({ visit_date: "2026-10-28", window: "afternoon", email_only: true, entry_method: "home" })];
+  events = [ev("visit_confirmed", "2026-10-28T14:58:00Z")];
+  await call();
+  expect(resendCalls).toHaveLength(0);
+  vi.setSystemTime(new Date("2026-10-28T16:00:00Z"));
+  await Promise.all([call(), call()]);
+  expect(resendCalls).toHaveLength(1);
+  expect(resendCalls[0].text).toContain("by replying to Gatehouse");
+  expect(resendCalls[0].text).not.toMatch(/calls|tomorrow|24 hours/i);
+});
+
+it.each([{ status: "cancelled" }, { started_at: "2026-10-28" }, { report_sent_at: "2026-10-28" },
+  { visit_date: "2026-10-28", window: "morning" }])("does not send stale reminders for %j", async change => {
+  visitRows = [makeVisit(change)];
+  await call();
+  expect(resendCalls).toHaveLength(0);
 });

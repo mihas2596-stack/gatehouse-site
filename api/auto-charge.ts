@@ -1,7 +1,7 @@
 import { teamApprovalOnly, type Checklist } from "./_room_report.js";
 import { sendPreparedClientEmail } from "./_email_delivery.js";
 import { clientVisitLink } from "./_booking_links.js";
-import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } from "./_email_copy.js";
+import { reportReminderEmail } from "./_email_copy.js";
 // /api/auto-charge — the server-side 24h timer for "Approve, then pay".
 //
 // Invoked by Vercel Cron (see vercel.json) or manually by the operator.
@@ -28,11 +28,11 @@ import { emailDate, emailArrivalWindow, emailDocument, reportReminderEmail } fro
 
 import { timingSafeEqual, createHash } from "crypto";
 import { sendReceiptEmailOnce, sendPaymentFailedEmailOnce, bookingEmailContact } from "./booking-action.js";
-import { applyEarlierDispute, dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdate, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
+import { applyEarlierDispute, dbConfigured, dbSelect, dbSelectStrict, dbDeleteCount, dbUpdateCount, logEvent, logEventStrict } from "./_db.js";
 import { chargeVisit } from "./_payment_obligation.js";
 import { isFutureVisitDate } from "./_visit_date.js";
 import { pickCustomerByEmail, pickCard, resolveCustomerByRowId } from "./_stripe_customer.js";
-import { loadAccess, entryIsSettled } from "./_visit_access.js";
+import { sendVisitReminders } from "./_visit_notices.js";
 import { cleanupOrphanPhotos } from "./_storage-cleanup.js";
 import { reconcileIntent, confirmIntent, getIntent, verifyIntentForObligation } from "./_payment_intent.js";
 import { listCustomerCards } from "./card-status.js";
@@ -115,20 +115,26 @@ export function latestCurrentEvent(
   }) ?? null;
 }
 
-// N29: a bounced reminder is not a delivered reminder. True when a
-// <bounceEvent> journal event exists for this booking after <afterIso>
-// (the time the reminder flag was set). The caller then clears the flag
-// so the next run re-sends the reminder instead of skipping the client.
+// A callback can arrive after a replacement has already been delivered.
+// Ignore it only if both provider IDs prove it belongs to another send.
+// Legacy records without IDs retain the conservative timestamp check.
+function bouncedSince(events: BookingEvent[], sent: BookingEvent | null, bounceEvent: string, afterIso: string) {
+  const id = sent?.detail?.email_id;
+  return events.some(e => e.event === bounceEvent &&
+    Date.parse(e.created_at) >= Date.parse(afterIso) &&
+    (!id || !e.detail?.email_id || e.detail.email_id === id));
+}
+
 async function reminderBouncedAfter(bookingId: string, afterIso: string, bounceEvent: string): Promise<boolean> {
   if (!dbConfigured() || !bookingId) return false;
   try {
-    const rows = await dbSelect<{ created_at: string; event: string }>(
+    const sentEvent = bounceEvent.replace(/_bounced$/, "_sent");
+    const rows = await dbSelect<BookingEvent>(
       "gh_events",
-      `booking_id=eq.${encodeURIComponent(bookingId)}&event=eq.${bounceEvent}&order=created_at.desc&limit=1`,
+      `booking_id=eq.${encodeURIComponent(bookingId)}&event=in.(${sentEvent},${bounceEvent},reminders_rearmed,report_sent)&order=created_at.desc,id.desc&limit=30`,
     );
-    const hit = rows.find((r) => r.event === bounceEvent);
-    const at = hit?.created_at ?? "";
-    return Boolean(at) && at > afterIso;
+    const sent = latestCurrentEvent(rows, [sentEvent]);
+    return bouncedSince(rows, sent, bounceEvent, afterIso);
   } catch {
     return false;
   }
@@ -185,6 +191,7 @@ async function sendReportReminder(
       body: JSON.stringify({
         from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
         to: [c.email], reply_to: "hello@gatehousehomecleaning.com",
+        tags: [{ name: "gh_report_reminder", value: "1" }],
         subject: stage === "early_reminder" ? "Your cleaning report is ready — a quick look" : "Reminder: your cleaning report is waiting",
         ...reminder,
       }),
@@ -822,23 +829,22 @@ export default async function handler(req: Req, res: Res) {
           let firstReminder = remindedThisRun.has(item.bookingId);
           if (!firstReminder) {
             try {
-              // N29 + G3: the latest reminder event decides — a bounce
-              // after the send means the client was never reminded, so
-              // the charge waits for a fresh reminder — AND the reminder
+              // N29 + G3: a bounce for the latest reminder means
+              // the charge waits for a fresh reminder. The reminder
               // must belong to the CURRENT publication
               // (latestCurrentEvent): a reminder sent for a publication
               // that was later replaced never satisfies the guard.
               // Filtered client-side too, so a backend that ignores the
               // `in.` filter cannot mistake an unrelated journal event
               // for a reminder.
-              const prior = await dbSelect<{ created_at: string; event: string; detail: Record<string, unknown> | null }>(
+              const prior = await dbSelectStrict<{ created_at: string; event: string; detail: Record<string, unknown> | null }>(
                 "gh_events",
-                `booking_id=eq.${encodeURIComponent(item.bookingId)}&event=in.(reminder_sent,reminder_bounced,reminders_rearmed,report_sent)&order=created_at.desc&limit=10`,
+                `booking_id=eq.${encodeURIComponent(item.bookingId)}&event=in.(reminder_sent,reminder_bounced,reminders_rearmed,report_sent)&order=created_at.desc,id.desc&limit=30`,
               );
-              const latest = latestCurrentEvent(prior, ["reminder_sent", "reminder_bounced"]);
-              firstReminder = !latest || latest.event === "reminder_bounced";
+              const latest = prior.ok ? latestCurrentEvent(prior.rows, ["reminder_sent"]) : null;
+              firstReminder = !latest || bouncedSince(prior.rows, latest, "reminder_bounced", latest.created_at);
             } catch {
-              firstReminder = false;
+              firstReminder = true;
             }
           }
           if (firstReminder) {
@@ -1170,13 +1176,7 @@ export default async function handler(req: Req, res: Res) {
       }
     } catch (err) { legacyPhotosFailed++; logErr("legacy_photo_retention", err); }
 
-    // --- Entry reminder + retention pass (spec A §5-6): one calm
-    // reminder per visit, never duplicated (journal event dedupes),
-    // and expired entry rows are deleted. Runs on the existing cron
-    // (twice daily), so a visit inside the next ~24-48h is caught.
-    // The email contains NO entry details — only the date, window,
-    // cleaner name and the instruction to choose on the visit page.
-    //
+    // Twice-daily fallback for the scheduled visit notices, plus access retention.
     let entryReminded = 0;
     let entryCleaned = 0;
     try {
@@ -1189,113 +1189,7 @@ export default async function handler(req: Req, res: Res) {
           const deleted = await dbDeleteCount("gh_visit_access", `id=eq.${encodeURIComponent(e.id)}&expires_at=lt.${encodeURIComponent(new Date(now).toISOString())}`);
           if (deleted > 0) entryCleaned++;
         }
-        // M9: the visit window is an ET window — "today"/"tomorrow"
-        // are America/New_York calendar dates, not UTC dates. Around
-        // midnight UTC a visit can be "tomorrow" in UTC while still
-        // "today" in Atlanta (and vice versa), so the UTC window
-        // reminded on the wrong day for the client. Tomorrow is
-        // calendar arithmetic on the NY date, so DST never skews it.
-        const nyDay = (ms: number) =>
-          new Intl.DateTimeFormat("en-CA", {
-            timeZone: "America/New_York",
-            year: "numeric", month: "2-digit", day: "2-digit",
-          }).format(new Date(ms));
-        const today = nyDay(now);
-        const [nyY, nyM, nyD] = today.split("-").map(Number);
-        const tomorrow = new Date(Date.UTC(nyY, nyM - 1, nyD + 1)).toISOString().slice(0, 10);
-        const rows = await dbSelect<{
-          id: string; booking_id: string; client_email: string | null; client_name?: string | null; cleaner_name: string | null;
-          visit_date: string | null; window: string | null; status: string | null; report_sent_at: string | null;
-          entry_reminder_sent: boolean | null;
-          entry_method: string | null; entry_detail: string | null; entry_notes: string | null;
-        }>(
-          "gh_visits",
-          `visit_date=gte.${today}&visit_date=lte.${tomorrow}&limit=50`,
-        );
-        const RESEND_KEY = process.env["RESEND_API_KEY"];
-        for (const r of rows) {
-          if (!r.booking_id || !r.client_email || !r.cleaner_name) continue;
-          if (r.status === "cancelled" || r.report_sent_at) continue;
-          // Quote-time choice settles the reminder too: a meeting
-          // choice needs no code, so reminding would be noise.
-          if (r.entry_method === "home" || r.entry_method === "other_person") continue;
-          const evs = await bookingEvents(r.booking_id);
-          if (!evs.some((e) => e.event === "visit_confirmed")) continue;
-          // Item 9: the day-of run is the safety net, not a second
-          // reminder — the dedup below already stops it when the
-          // day-before reminder went out. A visit confirmed after
-          // the last day-before run (or a failed run the day before)
-          // still gets its one reminder on the morning of the visit.
-          // (A "confirmed today only" gate would have dropped exactly
-          // those late confirmations, so there is no date check here.)
-          // Item 9: the reminder is bound to the visit AND its date —
-          // a visit moved after a reminder gets a fresh reminder for
-          // the new date. An old event without a date is treated as
-          // sent for this date (never re-send on a guess).
-          const lastReminder = latestEvent(evs, "entry_reminder_sent");
-          const reminderDate = typeof lastReminder?.detail?.["visit_date"] === "string" ? lastReminder.detail["visit_date"] : undefined;
-          if (lastReminder && (reminderDate === undefined || reminderDate === r.visit_date)) continue;
-          if (r.entry_reminder_sent && lastReminder && reminderDate !== undefined && reminderDate !== r.visit_date) {
-            // Date moved after the reminder: release the flag so the
-            // CAS below can claim a fresh reminder for the new date.
-            await dbUpdate("gh_visits", `id=eq.${r.id}`, { entry_reminder_sent: false });
-          }
-          const acc = await loadAccess(r.id);
-          if (entryIsSettled(acc, r)) continue;
-          if (!RESEND_KEY) continue;
-          // N12: ATOMIC claim before sending. The two daily cron
-          // runs used to both see "no journal event" and both email.
-          // The winner claims entry_reminder_sent=true by CAS; the
-          // loser sees the claim and skips. If the send fails or its
-          // outcome is unknown, the claim is RELEASED (false) so a
-          // later run retries — an unknown send never becomes a
-          // duplicate and never becomes a lost reminder.
-          // Item 9: the old flag is NULL on old rows — `neq.true`
-          // never matches NULL in PostgREST, so those rows could
-          // never be claimed. Claim false OR null.
-          const claimed = await dbUpdateCount(
-            "gh_visits",
-            `id=eq.${r.id}&or=(entry_reminder_sent.is.null,entry_reminder_sent.eq.false)`,
-            { entry_reminder_sent: true },
-          );
-          if (claimed !== 1) continue;
-          // Item 9: re-check the entry state after the claim — the
-          // client may have saved entry details between the first
-          // read and the send. If settled now, release the claim.
-          const accAfterClaim = await loadAccess(r.id);
-          if (entryIsSettled(accAfterClaim, r)) {
-            await dbUpdate("gh_visits", `id=eq.${r.id}`, { entry_reminder_sent: false });
-            continue;
-          }
-          let sent = false;
-          try {
-            const link = clientVisitLink(STRIPE_SECRET_KEY, { bid: r.booking_id, email: r.client_email, name: r.client_name ?? "" });
-            const paragraphs = [
-              `${emailDate(r.visit_date ?? "")} · ${emailArrivalWindow(r.window ?? "")}\nCleaner: ${r.cleaner_name}`,
-              "Tell us who will let your cleaner in or add entry details on your visit page. Don’t email door codes.",
-            ];
-            const resp = await fetch("https://api.resend.com/emails", {
-              method: "POST",
-              headers: { Authorization: `Bearer ${RESEND_KEY}`, "Content-Type": "application/json" },
-              body: JSON.stringify({
-                from: "Gatehouse Home Cleaning <info@gatehousehomecleaning.com>",
-                to: [r.client_email],
-                reply_to: "hello@gatehousehomecleaning.com",
-                subject: `Entry details for your cleaning on ${emailDate(r.visit_date ?? "")}`,
-                html: emailDocument({ firstName: (r.client_name ?? "there").split(/\s+/)[0], heading: "How should your cleaner get in?", paragraphs, action: { url: link, label: "Arrange entry" }, supportNote: false }),
-                text: `How should your cleaner get in?\n\n${paragraphs.join("\n\n")}\n\nArrange entry:\n${link}\n\nGatehouse Home Cleaning\n`,
-              }),
-              signal: AbortSignal.timeout(15000),
-            });
-            sent = resp.ok;
-          } catch { sent = false; }
-          if (!sent) {
-            await dbUpdate("gh_visits", `id=eq.${r.id}`, { entry_reminder_sent: false });
-            continue;
-          }
-          await logEvent(r.id, r.booking_id, "system", "entry_reminder_sent", { visit_date: r.visit_date });
-          entryReminded++;
-        }
+        entryReminded = await sendVisitReminders(now);
       }
     } catch (err) {
       logErr("entry_reminder", err);

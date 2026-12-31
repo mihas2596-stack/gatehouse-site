@@ -118,6 +118,32 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(
 const bounce = (emailId: string) =>
   JSON.stringify({ type: "email.bounced", data: { email_id: emailId } });
 
+describe("report delivery holds", () => {
+  const deliver = async (type: string, email_id: string) => {
+    const r = res();
+    await resendWebhookHandler(svixReq(JSON.stringify({ type, data: { email_id } })) as never, r as never);
+    expect(r.code).toBe(200);
+  };
+  it.each(["email.delivery_delayed", "email.suppressed", "email.bounced"])("holds only the matched report for %s", async type => {
+    dbRows[0].report_email_id = "current";
+    await deliver(type, "old");
+    expect(dbRows[0].report_bounced).toBe(false);
+    await deliver(type, "current");
+    expect(dbRows[0].report_bounced).toBe(true);
+    await deliver("email.delivered", "current");
+    expect(dbRows[0].report_bounced).toBe(true);
+  });
+  it("distinguishes a delayed reminder from a bounce and tracks recovery on the same id", async () => {
+    await deliver("email.delivery_delayed", "rem-1");
+    await deliver("email.delivered", "rem-1");
+    expect(dbEvents.filter(e => e.event === "reminder_bounced")).toHaveLength(0);
+    for (const name of ["reminder_delayed", "reminder_delivered"]) {
+      expect(dbEvents).toContainEqual(expect.objectContaining({ event: name, detail: { email_id: "rem-1" } }));
+    }
+    expect(dbRows[0].report_bounced).toBe(false);
+  });
+});
+
 describe("N29 non-report bounce matching", () => {
   it("journals a bounced 20h reminder as reminder_bounced", async () => {
     const r = res();

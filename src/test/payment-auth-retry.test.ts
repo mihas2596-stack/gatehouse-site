@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chargeVisit } from "../../api/_payment_obligation";
 import { confirmAttemptKey } from "../../api/_payment_intent";
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 const BID = "authentication-retry";
 const NOW = Date.parse("2026-12-04T15:00:00Z");
-let row: Row, intent: Row, events: Row[];
+let row: Row, intent: Row & { id: string }, events: Row[];
 let confirmResults: Array<"succeeded" | "declined" | "validation" | "timeout" | "unavailable">;
 let requests: Array<{ key: string; params: Record<string, string> }>;
 let race: "none" | "issue" | "waived";

@@ -65,7 +65,7 @@ describe("fix7 — UX audit fixes", () => {
     fireEvent.change(screen.getByLabelText("ZIP code (service area check)"), { target: { value: "30024" } });
     showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^Deep/ }));
-    expect(screen.getByText("A deeper reset")).toBeVisible();
+    expect(screen.getByText(/For a lived-in home. Adds oven, fridge, cabinet and drawer interiors/)).toBeVisible();
     expect(screen.getByText(/Included in your price: inside the oven, fridge, and cabinets/)).toBeVisible();
     expect(screen.getByRole("link", { name: "See the full room-by-room list" })).toHaveAttribute("href", "/whats-included");
   });

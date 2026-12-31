@@ -633,13 +633,11 @@ const Report = () => {
           <div className="text-center">
             <Camera className="w-16 h-16 text-sage-foreground mx-auto mb-6" strokeWidth={1.5} aria-hidden="true" />
             <h1 className="font-heading text-3xl md:text-[44px] font-bold mb-4">
-              {data.delivery_failed ? "Your report email didn't arrive" : "Your report isn't ready yet"}
+              {data.delivery_failed ? "We couldn’t confirm report delivery" : "Your report isn't ready yet"}
             </h1>
             {data.delivery_failed ? (
               <p className="text-lg text-foreground mb-6">
-                We tried to email your photo report, but it couldn&apos;t be delivered — so the
-                24-hour window has <strong>not</strong> started and no charge will happen until the
-                report reaches you. Email{" "}
+                Automatic payment is paused. To get your report, email{" "}
                 <a href="mailto:hello@gatehousehomecleaning.com" className="underline">hello@gatehousehomecleaning.com</a>{" "}
                 and we&apos;ll resend it another way.
               </p>

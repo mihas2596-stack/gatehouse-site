@@ -4,6 +4,7 @@
 // stored on the visit row — never as a secret.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import handler from "../../api/send-contact-email";
+import { bookedWork } from "../../api/card-status";
 import { QUOTE_SMS_TEXT, QUO_QUOTE_SMS, QUO_QUOTE_SMS_TEXT } from "../lib/smsDisclosure";
 
 vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-30T00:00:00Z"));
@@ -140,6 +141,18 @@ describe("booking lead time", () => {
 });
 
 describe("send-contact rooms and entry", () => {
+  it("summarizes the booked rooms and extras for the card step without private free text", () => {
+    const summary = bookedWork({ rooms: [
+      { name: "Kitchen", items: [{ label: "Inside oven cleaned" }, { label: "Private instructions" }] },
+      { name: "Living room" }, { name: "Bedroom 1" }, { name: "Bedroom 2" },
+      { name: "Bathroom" }, { name: "Half bathroom" }, { name: "Finished basement" },
+      { name: "Private custom room" }, { name: "Additional agreed work", items: [
+        { label: "Interior windows cleaned — 3 windows" }, { label: "Blinds and window sills cleaned" },
+      ] },
+    ] });
+    expect(summary).toBe("2 bedrooms · 1 full bathroom · 1 half bathroom · Kitchen · Living room · Finished basement · Inside oven · 3 interior windows · Blinds and sills");
+  });
+
   it("customer email shows readable request details and the complete payment rule", async () => {
     const r = await call(base());
     expect(r.code).toBe(200);
@@ -201,6 +214,7 @@ describe("send-contact rooms and entry", () => {
     }));
     expect(r.code).toBe(200);
     expect(roomNames()).toEqual(["Kitchen", "Bathrooms", "Bedrooms", "Living room", "Home office", "Garage"]);
+    expect(bookedWork(inserts[0].checklist as Parameters<typeof bookedWork>[0])).toContain("Bedrooms · Bathrooms · Kitchen · Living room · Garage");
     expect(roomNames().every((n) => n.length > 1)).toBe(true);
     expect(inserts[0]["entry_method"]).toBe("home");
     // A detail without arrange_before is dropped, not stored stale.
@@ -290,10 +304,10 @@ describe("booking contact persistence", () => {
 describe("short request confirmation and exact displayed price", () => {
   afterEach(() => vi.useRealTimers());
   it.each([
-    ["Friday for Saturday", "2026-12-04T20:00:00Z", "2026-12-05", "morning", false],
-    ["weekday morning", "2026-12-07T20:00:00Z", "2026-12-08", "morning", false],
-    ["ordinary later date", "2026-12-07T20:00:00Z", "2026-12-14", "", true],
-  ])("%s stays pending and uses one private destination", async (_label, submitted, date, time, keepDeadline) => {
+    ["Friday for Saturday", "2026-12-04T20:00:00Z", "2026-12-05", "morning"],
+    ["weekday morning", "2026-12-07T20:00:00Z", "2026-12-08", "morning"],
+    ["ordinary later date", "2026-12-07T20:00:00Z", "2026-12-14", ""],
+  ])("%s stays pending and uses one private destination", async (_label, submitted, date, time) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(submitted));
     const r = await call(base({ date, time, entry_method: undefined, entry_detail: undefined, entry_notes: undefined, reviewed_price_cents: 18900 }));
@@ -302,11 +316,8 @@ describe("short request confirmation and exact displayed price", () => {
     expect(inserts[0]).toMatchObject({ status: "requested", entry_method: null, entry_detail: null, entry_notes: null });
     const email = (resendCalls as Row[]).find((m) => JSON.stringify(m.to).includes("test@example.com"));
     for (const body of [email?.text, email?.html]) {
-      if (keepDeadline) expect(body).toContain("Tuesday, December 8 at 6:00 PM ET");
-      else {
-        expect(body).toContain("We’ll email you if we can confirm your requested date.");
-        expect(body).not.toMatch(/6:00 PM ET|within one business day/);
-      }
+      expect(body).toContain("We’ll email you if we can confirm your requested date.");
+      expect(body).not.toMatch(/6:00 PM ET|within one business day|an update by/);
       expect(body).toMatch(/\/visit\?bt=/);
     }
   });

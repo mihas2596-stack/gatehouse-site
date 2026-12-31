@@ -72,7 +72,7 @@ describe("booking price confirmation", () => {
     showServiceChoices();
     fireEvent.click(screen.getByRole("radio", { name: /^One-time$/ }));
     expect(screen.getByText("$219")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: /^Deep A deeper reset/i }));
+    fireEvent.click(screen.getByRole("radio", { name: /^Deep For a lived-in home/i }));
     expect(screen.getByText("$329")).toBeInTheDocument();
     expect(screen.queryByText(/^Then \$/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Choose a date" }));

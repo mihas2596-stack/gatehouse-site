@@ -150,6 +150,22 @@ describe("N29 bounced reminder blocks the charge until a fresh reminder", () => 
     expect((fresh[1].detail as Record<string, unknown>)["email_id"]).toBe("email-1");
   });
 
+  it("ignores a delayed bounce for the earlier email after its replacement was delivered", async () => {
+    storeMeta["gh_reminded_at"] = hoursAgo(8);
+    events = [
+      reportSentEv(30),
+      { ...ev("reminder_sent", 10), detail: { email_id: "old" } },
+      { ...ev("reminder_sent", 8), detail: { email_id: "current" } },
+      { ...ev("reminder_delivered", 7), detail: { email_id: "current" } },
+      { ...ev("reminder_bounced", 1), detail: { email_id: "old" } },
+    ];
+    const r = await run();
+    expect(r.body["reminded"]).toBe(0);
+    expect(resendSubjects).not.toContain("Reminder: your cleaning report is waiting");
+    expect(r.body["charged"]).toBe(1);
+    expect(piCalls).toBe(1);
+  });
+
   it("bounce superseded by a later reminder: charges on time", async () => {
     storeMeta["gh_reminded_at"] = hoursAgo(23);
     events = [reportSentEv(30), ev("reminder_sent", 25), ev("reminder_bounced", 24), ev("reminder_sent", 23)];

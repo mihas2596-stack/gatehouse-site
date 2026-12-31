@@ -1,6 +1,7 @@
 import { accessState, confirmRecleanByPhone, readEntry } from "./_entry_gate.js";
 import { jobDispatch, dispatchChoices, dispatchWindow } from "./_job_response.js";
 import { readPriority } from "./_visit_priority.js";
+import { notifyVisitProgress } from "./_visit_notices.js";
 import { sendReportEmail } from "./_report_delivery.js";
 import { loadBookingFrequency } from "./_booking_frequency.js";
 import { gatehouseSiteOrigin } from "./_origin.js";
@@ -90,6 +91,7 @@ type VisitRow = {
   issue_ever?: boolean | null;
   amount_cents?: number | null;
   client_email?: string | null;
+  is_test?: boolean | null;
   lockup_on?: string | null;
   entry_changed_after_start?: boolean;
   entry_method?: string | null; entry_detail?: string | null; entry_notes?: string | null;
@@ -1044,7 +1046,7 @@ async function publishReportToClient(
     const link = `${gatehouseSiteOrigin()}/visit?bt=${token}#report`;
     const renderedReportEmail = reportEmail({
       firstName, link,
-      lockedUp: Boolean(visit.checklist?.locked_on),
+      lockedUp: !!visit.visit_date && visit.checklist?.locked_on === visit.visit_date && !visit.checklist?.team_access_review,
       frequency: await loadBookingFrequency(visit.booking_id),
       amount: `$${(amountCents / 100).toFixed(2).replace(/\.00$/, "")}`,
       deadline: emailReviewDeadline(Date.parse(sentAt) + 24 * 3600 * 1000),
@@ -1321,6 +1323,7 @@ export default async function handler(req: Req, res: Res) {
       }
       if (saved !== 1) return json(saved < 0 ? 502 : 409, { ok: false, error: "visit_state_changed" });
       await logEvent(visit.id, visit.booking_id, "cleaner", "cleaning_started", {});
+      await notifyVisitProgress(visit, "cleaning_started");
       return json(200, { ok: true });
     }
     if (needsStart && ["checklist", "photo_sign", "photo_register", "submit"].includes(action)) {
@@ -1872,6 +1875,8 @@ export default async function handler(req: Req, res: Res) {
       const incomplete = !!role && missingRooms(checklist, photos, visit.no_photo_zones).length > 0;
       const held = incomplete || teamApprovalOnly(checklist) || review.length > 0 || visit.issue_open === true || recleanScheduled || (visit.report_status === "returned" && !!visit.checklist?.previous_report);
       if (held) {
+        if (visit.report_status !== "returned" && !recleanScheduled)
+          await notifyVisitProgress(visit, "visit_finished", !!requested && checklist.locked_on === requested && !checklist.team_access_review);
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
           `The report is on hold. ${checklist.team_access_review ? "Check entry and lock-up before publishing." : incomplete ? "Check missing photos before publishing." : review.length ? "Check unfinished work in " + review.map(r => r.name).join(", ") + " and confirm the scope with the client before publishing." : "Review the issue or return visit before publishing."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to review the report.`,
@@ -1896,8 +1901,10 @@ export default async function handler(req: Req, res: Res) {
       if (published.status === "failed" && published.error === "issue_open") {
         // M3: an issue opened between the held-check and the publish
         // claim — the report stays in the owner review queue, exactly
-        // as if the issue had been open at submit time. Nothing was
-        // emailed to the client and no clock started.
+        // as if the issue had been open at submit time. The visit has
+        // ended, but no report was sent and no review clock started.
+        if (visit.report_status !== "returned" && !recleanScheduled)
+          await notifyVisitProgress(visit, "visit_finished", !!requested && checklist.locked_on === requested && !checklist.team_access_review);
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
           `The cleaner submitted the photo report, but it is HELD for review: an issue is open on this visit.\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}\n\nOpen the owner view to resolve the issue and send the report.`,
@@ -1918,6 +1925,8 @@ export default async function handler(req: Req, res: Res) {
         // re-sends to reconcile (no duplicate) instead of assuming
         // the client never got it.
         const emailMayHaveGoneOut = published.email_sent === true;
+        if (!emailMayHaveGoneOut && visit.report_status !== "returned" && !recleanScheduled)
+          await notifyVisitProgress(visit, "visit_finished", !!requested && checklist.locked_on === requested && !checklist.team_access_review);
         const emailed = await sendOwnerEmail(visit.id,
           `Report ready for review — ${visit.client_name ?? "client"}, ${visit.visit_date ?? ""}`,
           `${emailMayHaveGoneOut ? "The report is published, but email delivery could not be recorded. Open the visit and retry the report email." : "The report could not be published. Open the saved report in the owner panel and retry."}\n\nClient: ${visit.client_name ?? ""}\nDate: ${visit.visit_date ?? ""}\nPhotos: ${photos.length}\nCleaner note: ${checklist.problem_note ?? "—"}`,
